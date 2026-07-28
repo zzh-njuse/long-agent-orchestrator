@@ -17,16 +17,6 @@ from long_agent_orchestrator.autonomous_graph_handlers import (
 from long_agent_orchestrator.autonomous_graph_store import (
     run_autonomous_graph_control_step,
 )
-from long_agent_orchestrator.autonomous_state import (
-    STAGE_COMPLETE_MARKER,
-    TASK_COMPLETE_MARKER,
-    AutonomousLockAcquireError,
-    AutonomousState,
-    acquire_autonomous_lock,
-    load_autonomous_state,
-    release_autonomous_lock,
-    save_autonomous_state,
-)
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
     AutonomousPlanError,
@@ -48,9 +38,18 @@ from long_agent_orchestrator.autonomous_plan import (
     save_autonomous_plan,
     save_plan_runtime_snapshot,
 )
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousLockAcquireError,
+    AutonomousState,
+    acquire_autonomous_lock,
+    load_autonomous_state,
+    release_autonomous_lock,
+    save_autonomous_state,
+)
 from long_agent_orchestrator.budget import EFFECT_FIRST_LIMITS
 from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedClaudeRunner,
+    BudgetedRunResult,
 )
 from long_agent_orchestrator.context_guard import (
     ContextGuardConfig,
@@ -58,10 +57,10 @@ from long_agent_orchestrator.context_guard import (
 )
 from long_agent_orchestrator.handoff_docs import (
     DevDocsSnapshot,
+    HandoffValidationError,
     HandoffValidationResult,
-    create_all_dev_docs,
     clear_stage_snapshot,
-    dev_docs_exist,
+    create_all_dev_docs,
     load_stage_snapshot,
     save_stage_snapshot,
     take_dev_docs_snapshot,
@@ -70,26 +69,28 @@ from long_agent_orchestrator.handoff_docs import (
 from long_agent_orchestrator.human_input import (
     HumanInputLockAcquireError,
     acquire_human_input_lock,
-    clear_human_response,
-    load_pending_human_input,
     load_human_response,
+    load_pending_human_input,
     make_human_response,
     release_human_input_lock,
     save_human_response,
 )
 from long_agent_orchestrator.human_input_runtime import (
-    HumanResolution,
-    WaitingInputResult,
     create_pending_for_stage,
     handle_waiting_input,
-    load_human_resolution,
-    resolve_pending_input,
 )
 from long_agent_orchestrator.permissions import (
     AUTONOMOUS_ALLOWED_TOOLS,
     AUTONOMOUS_PERMISSION_MODE,
 )
+from long_agent_orchestrator.stage_result import (
+    StageResultDocument,
+    StageResultSnapshot,
+    take_stage_result_snapshot,
+)
 from long_agent_orchestrator.stage_runner import (
+    NO_MARKER_RESULT,
+    STAGE_COMPLETE_RESULT,
     StageResult,
     completion_audit_prompt,
     new_stage_prompt,
@@ -97,13 +98,6 @@ from long_agent_orchestrator.stage_runner import (
     resolve_stage_result_from_json,
     stage_guardrails,
     update_state_after_stage,
-    NO_MARKER_RESULT,
-    STAGE_COMPLETE_RESULT,
-)
-from long_agent_orchestrator.stage_result import (
-    StageResultDocument,
-    StageResultSnapshot,
-    take_stage_result_snapshot,
 )
 from long_agent_orchestrator.task_launcher import (
     TaskRunResult,
@@ -695,7 +689,7 @@ def _print_autonomous_outcome(
 
     # 人工决策等待信息
     if pending is not None:
-        print(f"Waiting for input: True")
+        print("Waiting for input: True")
         print(f"Question: {pending.question}")
         print(f"Recommendation: {pending.recommendation}")
         print(f"Fallback: {pending.fallback}")
@@ -775,10 +769,11 @@ def _validate_stage_handoff(
         return NO_MARKER_RESULT, validation
 
 
-def _make_validation_error(rule: str, message: str):
-    """创建 HandoffValidationError（延迟导入避免循环）。"""
-    from long_agent_orchestrator.handoff_docs import HandoffValidationError
-
+def _make_validation_error(
+    rule: str,
+    message: str,
+) -> HandoffValidationError:
+    """创建 HandoffValidationError。"""
     return HandoffValidationError(rule=rule, message=message)
 
 
@@ -1257,7 +1252,7 @@ def _run_single_stage(
     AutonomousState,
     StageResult,
     StageResultDocument | None,
-    "BudgetedRunResult",
+    BudgetedRunResult,
 ]:
     """执行单个 Claude 调用并更新持久化状态。
 
@@ -1287,6 +1282,7 @@ def _run_single_stage(
     last_repository_mtime = _repository_latest_mtime(repository_path)
 
     context_monitor: ContextMetricsMonitor | None = None
+    context_guard_error: str | None = None
     if state.context_guard_enabled:
         context_config = ContextGuardConfig(
             enabled=True,
@@ -1318,7 +1314,7 @@ def _run_single_stage(
         save_autonomous_state(state, task_directory)
 
     def _process_monitor(_pid: int) -> str | None:
-        nonlocal last_repository_mtime
+        nonlocal context_guard_error, last_repository_mtime
 
         observation = (
             context_monitor.poll()
@@ -1364,12 +1360,13 @@ def _run_single_stage(
             if observation.level == "hard_limit":
                 state.context_guard_triggered_at = _utc_now_iso()
                 state.context_rotation_count += 1
-                state.last_error = (
+                context_guard_error = (
                     "Context guard stopped the current Claude session at "
                     f"{observation.raw_body_bytes:,} request bytes "
                     f"(hard limit {state.context_hard_limit_bytes:,}). "
                     "A fresh-session finalizer will inspect and close the stage."
                 )
+                state.last_error = context_guard_error
                 save_autonomous_state(state, task_directory)
                 return "context_guard"
 
@@ -1457,10 +1454,9 @@ def _run_single_stage(
 
     if (
         effective_failure_kind == "context_limit"
-        and state.context_guard_triggered_at is not None
-        and state.last_error
+        and context_guard_error is not None
     ):
-        last_error = state.last_error
+        last_error = context_guard_error
 
     update_state_after_stage(
         state,
@@ -1524,7 +1520,12 @@ def _can_attempt_recovery(
     }:
         return False
 
-    recoverable = state.last_stage_result in {"max_turns", "context_limit", "idle_timeout", "timeout"}
+    recoverable = state.last_stage_result in {
+        "max_turns",
+        "context_limit",
+        "idle_timeout",
+        "timeout",
+    }
 
     if allow_incomplete_result and state.last_stage_result in {
         "stage_result_invalid",
@@ -1684,14 +1685,11 @@ def _recover_stage_once(
     state.handoff_ready = False
     state.last_stage_result = "recovery_incomplete"
 
-    if outcome.result is not None:
-        state.recovery_last_failure = (
-            outcome.result.terminal_reason
-            or outcome.result.subtype
-            or "unknown"
-        )
-    else:
-        state.recovery_last_failure = "unknown"
+    state.recovery_last_failure = (
+        outcome.result.terminal_reason
+        or outcome.result.subtype
+        or "unknown"
+    )
 
     state.claude_session_id = None
     state.current_stage_session_id = None
@@ -2565,7 +2563,12 @@ def _run_autonomous_resume(
                     existing.last_stage_result
                     == "completion_audit_pending_input"
                 )
-                existing.last_decision_source = result.resolution.source
+                resolution = result.resolution
+                if resolution is None:
+                    raise RuntimeError(
+                        "Waiting-input continuation requires a resolution."
+                    )
+                existing.last_decision_source = resolution.source
                 existing.status = "paused"
                 save_autonomous_state(existing, task_directory)
 
