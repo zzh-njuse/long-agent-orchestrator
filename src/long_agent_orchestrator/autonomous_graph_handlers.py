@@ -142,6 +142,23 @@ def create_autonomous_runtime_action_handlers(
             "loop_directive": "break",
         }
 
+    def pause_max_stages_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        paused_state = state["autonomous_state"].model_copy(deep=True)
+        paused_state.status = "paused"
+
+        save_state_handler(
+            paused_state,
+            task_directory,
+        )
+
+        return {
+            "autonomous_state": paused_state,
+            "reached_node": "pause_max_stages",
+            "loop_directive": "break",
+        }
+
     completion_audit_action: AutonomousActionNode
 
     if completion_audit_handler is None:
@@ -268,6 +285,7 @@ def create_autonomous_runtime_action_handlers(
     return replace(
         defaults,
         handle_waiting_input=handle_waiting_input_node,
+        pause_max_stages=pause_max_stages_node,
         run_completion_audit=completion_audit_action,
         run_development_stage=development_stage_action,
         run_recovery=recovery_action,

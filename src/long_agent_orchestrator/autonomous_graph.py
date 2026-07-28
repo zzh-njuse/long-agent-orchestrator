@@ -144,6 +144,7 @@ class AutonomousGraphActionHandlers:
     run_development_stage: AutonomousActionNode
     run_recovery: AutonomousActionNode
     stop_unhandled: AutonomousActionNode
+    pause_max_stages: AutonomousActionNode = _pause_max_stages
 
 
 def default_autonomous_graph_action_handlers() -> AutonomousGraphActionHandlers:
@@ -156,6 +157,7 @@ def default_autonomous_graph_action_handlers() -> AutonomousGraphActionHandlers:
         run_development_stage=_mark_selected_action,
         run_recovery=_mark_selected_action,
         stop_unhandled=_stop_loop,
+        pause_max_stages=_pause_max_stages,
     )
 
 
@@ -210,6 +212,11 @@ def build_autonomous_graph(
     ) -> dict[str, object]:
         return handlers.stop_unhandled(state)
 
+    def pause_max_stages_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        return handlers.pause_max_stages(state)
+
     builder = StateGraph(AutonomousGraphState)
 
     builder.add_node("decide_next_action", _decide_next_action)
@@ -223,7 +230,10 @@ def build_autonomous_graph(
         "run_completion_audit",
         run_completion_audit_node,
     )
-    builder.add_node("pause_max_stages", _pause_max_stages)
+    builder.add_node(
+        "pause_max_stages",
+        pause_max_stages_node,
+    )
     builder.add_node(
         "run_development_stage",
         run_development_stage_node,

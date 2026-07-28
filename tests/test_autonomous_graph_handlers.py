@@ -439,3 +439,46 @@ def test_recovery_handler_updates_graph_state(
     assert call["claude_executable"] == "fake-claude"
     assert call["max_turns"] == 8
     assert call["human_wait_minutes"] == 12
+
+
+def test_pause_handler_persists_graph_transition(
+    tmp_path: Path,
+) -> None:
+    saved_states: list[AutonomousState] = []
+
+    def fake_save_state(
+        state: AutonomousState,
+        task_directory: Path,
+    ) -> Path:
+        saved_states.append(state.model_copy(deep=True))
+        return task_directory / "autonomous-state.json"
+
+    handlers = create_autonomous_runtime_action_handlers(
+        task_directory=tmp_path,
+        repository_path=tmp_path / "repository",
+        save_state_handler=fake_save_state,
+    )
+
+    input_state = _state(
+        status="running",
+        handoff_ready=True,
+        last_stage_result="stage_complete",
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=input_state,
+        stages_started=3,
+        max_stages=3,
+        task_directory=tmp_path,
+        action_handlers=handlers,
+    )
+
+    assert result.next_action == "pause_max_stages"
+    assert result.loop_directive == "break"
+    assert result.stages_started == 3
+    assert result.autonomous_state.status == "paused"
+
+    assert input_state.status == "running"
+
+    assert len(saved_states) == 1
+    assert saved_states[0].status == "paused"

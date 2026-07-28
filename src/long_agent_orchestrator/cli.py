@@ -2117,22 +2117,17 @@ def _continuous_loop(
         )
         state = graph_step.autonomous_state
         stages_started = graph_step.stages_started
-        next_action = graph_step.next_action
-
-        # Graph 控制无需进入旧分支的外层循环行为。
-        if graph_step.loop_directive == "break":
-            if next_action == "pause_max_stages":
-                save_autonomous_state(
-                    state,
-                    task_directory,
-                )
-            break
 
         if graph_step.loop_directive == "continue":
             continue
 
-        # 所有正常动作均应由 Graph handler 处理。
-        break
+        if graph_step.loop_directive == "break":
+            break
+
+        raise RuntimeError(
+            "Autonomous Graph returned legacy loop directive "
+            f"for action {graph_step.next_action!r}"
+        )
 
     return state
 
