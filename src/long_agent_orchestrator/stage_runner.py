@@ -20,6 +20,7 @@ from long_agent_orchestrator.autonomous_state import (
     is_stage_complete,
     is_task_complete,
 )
+from long_agent_orchestrator.budget import BudgetUsage
 from long_agent_orchestrator.handoff_docs import _AGENT_DIR
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
@@ -434,7 +435,7 @@ def update_state_after_stage(
     stage_result: StageResult,
     session_id: str | None,
     is_new_session: bool,
-    budget_usage: object,
+    budget_usage: BudgetUsage,
     log_path: str | None,
     result_text: str,
     failure_kind: str | None,
