@@ -84,6 +84,20 @@ def _mark_selected_action(
     return {"reached_node": action}
 
 
+def _pause_max_stages(
+    state: AutonomousGraphState,
+) -> dict[str, object]:
+    """Transition the autonomous task to paused at the stage limit."""
+
+    paused_state = state["autonomous_state"].model_copy(deep=True)
+    paused_state.status = "paused"
+
+    return {
+        "autonomous_state": paused_state,
+        "reached_node": "pause_max_stages",
+    }
+
+
 def build_autonomous_graph() -> StateGraph[
     AutonomousGraphState,
     None,
@@ -103,7 +117,7 @@ def build_autonomous_graph() -> StateGraph[
     builder.add_node("stop", _mark_selected_action)
     builder.add_node("handle_waiting_input", _mark_selected_action)
     builder.add_node("run_completion_audit", _mark_selected_action)
-    builder.add_node("pause_max_stages", _mark_selected_action)
+    builder.add_node("pause_max_stages", _pause_max_stages)
     builder.add_node("run_development_stage", _mark_selected_action)
     builder.add_node("run_recovery", _mark_selected_action)
     builder.add_node("stop_unhandled", _mark_selected_action)

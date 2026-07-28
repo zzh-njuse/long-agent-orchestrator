@@ -182,3 +182,30 @@ def test_graph_decision_helper_returns_checkpointed_action(
     assert loaded is not None
     assert loaded["next_action"] == "run_recovery"
     assert loaded["reached_node"] == "run_recovery"
+
+
+def test_control_step_returns_graph_transitioned_state(
+    tmp_path: Path,
+) -> None:
+    from long_agent_orchestrator.autonomous_graph_store import (
+        run_autonomous_graph_control_step,
+    )
+
+    autonomous_state = _state(
+        status="running",
+        handoff_ready=True,
+        last_stage_result="stage_complete",
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=autonomous_state,
+        stages_started=2,
+        max_stages=2,
+        task_directory=tmp_path,
+    )
+
+    assert result.next_action == "pause_max_stages"
+    assert result.autonomous_state.status == "paused"
+
+    # 输入对象不能被 Graph 原地修改。
+    assert autonomous_state.status == "running"

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from long_agent_orchestrator.autonomous_graph_store import (
-    decide_autonomous_next_action_with_graph,
+    run_autonomous_graph_control_step,
 )
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
@@ -1899,12 +1899,14 @@ def _continuous_loop(
         human_wait_minutes: 等待人工决策的超时分钟数。
     """
     while True:
-        next_action = decide_autonomous_next_action_with_graph(
+        graph_step = run_autonomous_graph_control_step(
             autonomous_state=state,
             stages_started=stages_started,
             max_stages=max_stages,
             task_directory=task_directory,
         )
+        state = graph_step.autonomous_state
+        next_action = graph_step.next_action
 
         # 1. 终态先退出
         if next_action == "stop":
@@ -1983,7 +1985,6 @@ def _continuous_loop(
 
         # 4. max_stages 仅阻止启动新开发阶段
         if next_action == "pause_max_stages":
-            state.status = "paused"
             save_autonomous_state(state, task_directory)
             break
 

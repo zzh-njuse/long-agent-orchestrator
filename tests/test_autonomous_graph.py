@@ -112,3 +112,26 @@ def test_graph_reaches_expected_action_node(
     assert result["autonomous_state"].task_id == autonomous_state.task_id
     assert result["stages_started"] == stages_started
     assert result["max_stages"] == max_stages
+
+
+def test_pause_node_transitions_autonomous_state() -> None:
+    autonomous_state = _state(
+        status="running",
+        handoff_ready=True,
+        last_stage_result="stage_complete",
+    )
+
+    graph_input = create_autonomous_graph_state(
+        autonomous_state=autonomous_state,
+        stages_started=3,
+        max_stages=3,
+    )
+
+    result = build_autonomous_graph().compile().invoke(graph_input)
+
+    assert result["next_action"] == "pause_max_stages"
+    assert result["reached_node"] == "pause_max_stages"
+    assert result["autonomous_state"].status == "paused"
+
+    # Graph 节点应复制状态，不能原地修改调用方对象。
+    assert autonomous_state.status == "running"

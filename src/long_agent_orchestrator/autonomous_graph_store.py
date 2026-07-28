@@ -1,5 +1,6 @@
 """SQLite persistence helpers for the autonomous LangGraph migration."""
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
@@ -19,6 +20,14 @@ from long_agent_orchestrator.autonomous_state import AutonomousState
 AUTONOMOUS_GRAPH_DATABASE_NAME = "autonomous-graph.sqlite3"
 
 _AUTONOMOUS_GRAPH_STATE_ADAPTER = TypeAdapter(AutonomousGraphState)
+
+
+@dataclass(frozen=True, slots=True)
+class AutonomousGraphStepResult:
+    """Result of one persisted autonomous control step."""
+
+    next_action: AutonomousNextAction
+    autonomous_state: AutonomousState
 
 
 def _normalize_task_id(task_id: str) -> str:
@@ -137,14 +146,14 @@ def autonomous_graph_database_path(
     return task_directory / AUTONOMOUS_GRAPH_DATABASE_NAME
 
 
-def decide_autonomous_next_action_with_graph(
+def run_autonomous_graph_control_step(
     *,
     autonomous_state: AutonomousState,
     stages_started: int,
     max_stages: int,
     task_directory: Path,
-) -> AutonomousNextAction:
-    """Persist and return one LangGraph routing decision."""
+) -> AutonomousGraphStepResult:
+    """Persist and return one autonomous Graph control step."""
 
     result = run_autonomous_graph_once(
         autonomous_state=autonomous_state,
@@ -162,4 +171,26 @@ def decide_autonomous_next_action_with_graph(
     if reached_node != next_action:
         raise RuntimeError("LangGraph route result did not reach the selected node")
 
-    return next_action
+    return AutonomousGraphStepResult(
+        next_action=next_action,
+        autonomous_state=result["autonomous_state"],
+    )
+
+
+def decide_autonomous_next_action_with_graph(
+    *,
+    autonomous_state: AutonomousState,
+    stages_started: int,
+    max_stages: int,
+    task_directory: Path,
+) -> AutonomousNextAction:
+    """Compatibility wrapper returning only the selected action."""
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=autonomous_state,
+        stages_started=stages_started,
+        max_stages=max_stages,
+        task_directory=task_directory,
+    )
+
+    return result.next_action
