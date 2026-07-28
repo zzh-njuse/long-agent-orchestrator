@@ -1,0 +1,430 @@
+import json
+import os
+import signal
+import subprocess
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+FailureKind = Literal[
+    "timeout",
+    "max_turns",
+    "budget_exhausted",
+    "api_quota_exhausted",
+    "api_subscription_invalid",
+    "api_account_frozen",
+    "api_account_blocked",
+    "rate_limited",
+    "api_error",
+    "invalid_json",
+    "permission_denied",
+    "process_error",
+    "context_limit",
+    "idle_timeout",
+    "unknown",
+]
+
+
+_PERMISSION_MODES = {
+    "default",
+    "acceptEdits",
+    "plan",
+    "bypassPermissions",
+}
+
+
+class ClaudeRunResult(BaseModel):
+    """一次 Claude Code 调用的标准化结果。"""
+
+    exit_code: int
+    timed_out: bool = False
+    duration_seconds: float
+
+    is_error: bool = True
+    terminal_reason: str | None = None
+    subtype: str | None = None
+    session_id: str | None = None
+    num_turns: int | None = None
+
+    total_cost_usd: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+
+    structured_output: dict[str, Any] | None = None
+    result: str | None = None
+    errors: list[str] = Field(default_factory=list)
+
+    stderr: str = ""
+    raw_response: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def success(self) -> bool:
+        return (
+            self.exit_code == 0
+            and not self.timed_out
+            and not self.is_error
+            and self.terminal_reason == "completed"
+        )
+
+    @property
+    def error_text(self) -> str:
+        """汇总不同位置的错误文本，用于错误码分类。"""
+
+        parts: list[str] = []
+
+        if self.result:
+            parts.append(self.result)
+
+        if self.stderr:
+            parts.append(self.stderr)
+
+        parts.extend(self.errors)
+
+        raw_error = self.raw_response.get("error")
+
+        if isinstance(raw_error, dict):
+            error_code = raw_error.get("code")
+            error_message = raw_error.get("message")
+
+            if error_code is not None:
+                parts.append(str(error_code))
+
+            if error_message is not None:
+                parts.append(str(error_message))
+
+        elif raw_error is not None:
+            parts.append(str(raw_error))
+
+        return "\n".join(parts).lower()
+
+    @property
+    def failure_kind(self) -> FailureKind | None:
+        """将 Claude Code 和华为 MaaS 错误统一分类。"""
+
+        if self.success:
+            return None
+
+        if self.timed_out or self.terminal_reason == "timeout":
+            return "timeout"
+
+        if self.terminal_reason == "max_turns" or self.subtype == "error_max_turns":
+            return "max_turns"
+
+        if self.terminal_reason == "budget_exhausted":
+            return "budget_exhausted"
+
+        if self.terminal_reason == "context_guard":
+            return "context_limit"
+
+        if self.terminal_reason == "idle_timeout":
+            return "idle_timeout"
+
+        error_text = self.error_text
+
+        context_limit_markers = (
+            "maximum context length",
+            "context length exceeded",
+            "prompt length",
+            "maximum input length",
+            "too many input tokens",
+            "request is too large",
+        )
+        if any(marker in error_text for marker in context_limit_markers):
+            return "context_limit"
+
+        # 华为 MaaS Token Plan：无有效套餐或套餐过期
+        if "modelarts.81019" in error_text:
+            return "api_subscription_invalid"
+
+        # 华为 MaaS Token Plan：套餐被冻结
+        if "modelarts.81021" in error_text:
+            return "api_account_frozen"
+
+        # 华为 MaaS Token Plan：套餐 Token 额度耗尽
+        if "modelarts.81022" in error_text:
+            return "api_quota_exhausted"
+
+        # 华为 MaaS Token Plan：账号被禁止使用套餐
+        if "modelarts.81023" in error_text:
+            return "api_account_blocked"
+
+        # 华为 MaaS Token Plan：RPM、TPM或QPS限流
+        if "modelarts.81101" in error_text:
+            return "rate_limited"
+
+        if self.terminal_reason == "invalid_json":
+            return "invalid_json"
+
+        permission_denials = self.raw_response.get("permission_denials")
+        if isinstance(permission_denials, list) and permission_denials:
+            return "permission_denied"
+
+        if self.terminal_reason == "api_error":
+            return "api_error"
+
+        if self.exit_code != 0 and not self.raw_response:
+            return "process_error"
+
+        return "unknown"
+
+
+class ClaudeRunner:
+    """通过 Claude Code CLI 调用模型。"""
+
+    def __init__(
+        self,
+        working_directory: Path,
+        executable: str = "claude",
+        timeout_seconds: float = 300,
+    ) -> None:
+        self.working_directory = working_directory.resolve()
+        self.executable = executable
+        self.timeout_seconds = timeout_seconds
+
+        if not self.working_directory.is_dir():
+            raise ValueError(f"Working directory does not exist: {self.working_directory}")
+
+    def run(
+        self,
+        prompt: str,
+        *,
+        json_schema: dict[str, Any] | None = None,
+        max_turns: int = 5,
+        timeout_seconds: float | None = None,
+        resume_session_id: str | None = None,
+        effort: str = "max",
+        permission_mode: str | None = None,
+        allowed_tools: Sequence[str] | None = None,
+        process_started_callback: Callable[[int], None] | None = None,
+        process_monitor_callback: Callable[[int], str | None] | None = None,
+        process_monitor_interval_seconds: float = 1.0,
+    ) -> ClaudeRunResult:
+        if not prompt.strip():
+            raise ValueError("Prompt must not be empty")
+
+        if max_turns < 1:
+            raise ValueError("max_turns must be at least 1")
+
+        if resume_session_id is not None and not resume_session_id.strip():
+            raise ValueError("resume_session_id must not be blank")
+
+        if process_monitor_interval_seconds <= 0:
+            raise ValueError("process_monitor_interval_seconds must be positive")
+
+        allowed_efforts = {"low", "medium", "high", "max"}
+        if effort not in allowed_efforts:
+            raise ValueError(f"effort must be one of {sorted(allowed_efforts)}")
+
+        command = [
+            self.executable,
+            "-p",
+            prompt,
+            "--output-format",
+            "json",
+            "--max-turns",
+            str(max_turns),
+            "--effort",
+            effort,
+        ]
+
+        if resume_session_id is not None:
+            command.extend(["--resume", resume_session_id])
+
+        if json_schema is not None:
+            command.extend(
+                [
+                    "--json-schema",
+                    json.dumps(
+                        json_schema,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                ]
+            )
+
+        if permission_mode is not None and permission_mode not in _PERMISSION_MODES:
+            raise ValueError(f"Unsupported permission mode: {permission_mode}")
+
+        normalized_allowed_tools = tuple(
+            tool.strip() for tool in (allowed_tools or ()) if tool.strip()
+        )
+
+        effective_timeout = timeout_seconds if timeout_seconds is not None else self.timeout_seconds
+
+        if permission_mode is not None:
+            command.extend(
+                [
+                    "--permission-mode",
+                    permission_mode,
+                ]
+            )
+
+        if normalized_allowed_tools:
+            command.extend(
+                [
+                    "--allowedTools",
+                    ",".join(normalized_allowed_tools),
+                ]
+            )
+
+        started_at = time.monotonic()
+
+        try:
+            process = subprocess.Popen(
+                command,
+                cwd=self.working_directory,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            duration_seconds = time.monotonic() - started_at
+
+            return ClaudeRunResult(
+                exit_code=getattr(exc, "errno", 1) or 1,
+                duration_seconds=duration_seconds,
+                terminal_reason="process_error",
+                subtype="error_process_start",
+                errors=[f"Failed to start Claude Code: {exc}"],
+                stderr=str(exc),
+            )
+
+        if process_started_callback is not None:
+            try:
+                process_started_callback(process.pid)
+            except BaseException:
+                self._terminate_process_group(process)
+                raise
+
+        deadline = started_at + effective_timeout
+        monitor_reason: str | None = None
+        timed_out = False
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                self._terminate_process_group(process)
+                stdout, stderr = process.communicate()
+                break
+
+            wait_seconds = remaining
+            if process_monitor_callback is not None:
+                wait_seconds = min(remaining, process_monitor_interval_seconds)
+
+            try:
+                stdout, stderr = process.communicate(timeout=wait_seconds)
+                break
+            except subprocess.TimeoutExpired:
+                if process_monitor_callback is None:
+                    timed_out = True
+                    self._terminate_process_group(process)
+                    stdout, stderr = process.communicate()
+                    break
+
+                try:
+                    monitor_reason = process_monitor_callback(process.pid)
+                except BaseException:
+                    self._terminate_process_group(process)
+                    process.communicate()
+                    raise
+
+                if monitor_reason is not None:
+                    self._terminate_process_group(process)
+                    stdout, stderr = process.communicate()
+                    break
+
+        duration_seconds = time.monotonic() - started_at
+
+        if timed_out:
+            return ClaudeRunResult(
+                exit_code=process.returncode or -1,
+                timed_out=True,
+                duration_seconds=duration_seconds,
+                terminal_reason="timeout",
+                subtype="error_timeout",
+                errors=[f"Claude Code exceeded timeout of {effective_timeout} seconds"],
+                stderr=stderr,
+            )
+
+        if monitor_reason is not None:
+            return ClaudeRunResult(
+                exit_code=process.returncode or -1,
+                duration_seconds=duration_seconds,
+                terminal_reason=monitor_reason,
+                subtype=f"error_{monitor_reason}",
+                errors=[
+                    "Claude Code was stopped by the outer process monitor: "
+                    f"{monitor_reason}"
+                ],
+                result=stdout or None,
+                stderr=stderr,
+            )
+
+        try:
+            response = json.loads(stdout)
+        except json.JSONDecodeError as exc:
+            return ClaudeRunResult(
+                exit_code=process.returncode,
+                duration_seconds=duration_seconds,
+                terminal_reason="invalid_json",
+                subtype="error_invalid_json",
+                errors=[f"Failed to parse Claude Code JSON: {exc}"],
+                result=stdout or None,
+                stderr=stderr,
+            )
+
+        raw_errors = response.get("errors")
+        errors = [str(item) for item in raw_errors] if isinstance(raw_errors, list) else []
+
+        structured_output = response.get("structured_output")
+        if not isinstance(structured_output, dict):
+            structured_output = None
+
+        usage = response.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+
+        return ClaudeRunResult(
+            exit_code=process.returncode,
+            timed_out=False,
+            duration_seconds=duration_seconds,
+            is_error=bool(response.get("is_error", False)),
+            terminal_reason=response.get("terminal_reason"),
+            subtype=response.get("subtype"),
+            session_id=response.get("session_id"),
+            num_turns=response.get("num_turns"),
+            total_cost_usd=float(response.get("total_cost_usd") or 0),
+            input_tokens=int(usage.get("input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            cache_read_input_tokens=int(usage.get("cache_read_input_tokens") or 0),
+            cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
+            structured_output=structured_output,
+            result=response.get("result"),
+            errors=errors,
+            stderr=stderr,
+            raw_response=response,
+        )
+
+    @staticmethod
+    def _terminate_process_group(
+        process: subprocess.Popen[str],
+    ) -> None:
+        """终止 Claude Code 以及它启动的子进程。"""
+
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=5)
+        except ProcessLookupError:
+            return
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass

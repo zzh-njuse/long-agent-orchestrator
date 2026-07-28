@@ -1,0 +1,70 @@
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from long_agent_orchestrator.claude_runner import (
+    ClaudeRunner,
+    ClaudeRunResult,
+)
+from long_agent_orchestrator.run_logger import RunLogger
+
+
+class LoggedClaudeRunner:
+    """执行 Claude Code，并自动记录调用结果。"""
+
+    def __init__(
+        self,
+        *,
+        working_directory: Path,
+        run_directory: Path,
+        executable: str = "claude",
+        timeout_seconds: float = 300,
+    ) -> None:
+        self.runner = ClaudeRunner(
+            working_directory=working_directory,
+            executable=executable,
+            timeout_seconds=timeout_seconds,
+        )
+        self.logger = RunLogger(run_directory)
+
+    def run(
+        self,
+        prompt: str,
+        *,
+        json_schema: dict[str, Any] | None = None,
+        max_turns: int = 5,
+        timeout_seconds: float | None = None,
+        resume_session_id: str | None = None,
+        task_id: str | None = None,
+        node_name: str | None = None,
+        metadata: dict[str, object] | None = None,
+        effort: str = "max",
+        permission_mode: str | None = None,
+        allowed_tools: Sequence[str] | None = None,
+        process_started_callback: Callable[[int], None] | None = None,
+        process_monitor_callback: Callable[[int], str | None] | None = None,
+        process_monitor_interval_seconds: float = 1.0,
+    ) -> tuple[ClaudeRunResult, Path]:
+        result = self.runner.run(
+            prompt,
+            json_schema=json_schema,
+            max_turns=max_turns,
+            timeout_seconds=timeout_seconds,
+            resume_session_id=resume_session_id,
+            effort=effort,
+            permission_mode=permission_mode,
+            allowed_tools=allowed_tools,
+            process_started_callback=process_started_callback,
+            process_monitor_callback=process_monitor_callback,
+            process_monitor_interval_seconds=process_monitor_interval_seconds,
+        )
+
+        log_path = self.logger.log(
+            prompt=prompt,
+            result=result,
+            task_id=task_id,
+            node_name=node_name,
+            metadata=metadata,
+        )
+
+        return result, log_path

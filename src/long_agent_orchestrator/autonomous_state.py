@@ -1,0 +1,273 @@
+"""自主长程运行模式的状态模型与持久化。"""
+
+import fcntl
+import json
+import os
+import re
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from long_agent_orchestrator.budget import BudgetUsage
+
+AutonomousStatus = Literal[
+    "running", "paused", "completed", "blocked", "waiting_input"
+]
+
+SCHEMA_VERSION = 1
+
+TASK_COMPLETE_MARKER = "<LONG_AGENT_TASK_COMPLETE>"
+STAGE_COMPLETE_MARKER = "<LONG_AGENT_STAGE_COMPLETE>"
+
+
+class AutonomousState(BaseModel):
+    """自主长程运行任务的持久化状态。"""
+
+    schema_version: int = SCHEMA_VERSION
+    task_id: str
+    repository_path: str
+    task_description: str
+    base_commit: str
+    status: AutonomousStatus = "running"
+    claude_session_id: str | None = None
+    session_generation: int = 0
+    segment_count: int = 0
+    max_turns: int = 40
+    budget_usage: BudgetUsage = Field(default_factory=BudgetUsage)
+    latest_log_path: str | None = None
+    last_result: str | None = None
+    failure_kind: str | None = None
+    last_error: str | None = None
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(),
+    )
+    updated_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(),
+    )
+
+    # ── 阶段文档交接与新 Session 轮换 ──
+    stage_count: int = 0
+    current_stage_session_id: str | None = None
+    handoff_ready: bool = False
+    last_stage_result: str | None = None
+    continuous_run: bool = False
+    recovery_attempted_stage: int | None = None
+
+    # ── 人工决策 ──
+    last_decision_source: str | None = None  # "human" 或 "fallback"
+
+    # ── 运行中可观测性 ──
+    # active_call_sequence 统计已经开始的 Claude CLI 调用。它会在调用前
+    # 立即增加，因此运行中的 status 不再长期显示 Calls: 0。
+    active_call_sequence: int = 0
+    active_call: bool = False
+    active_call_kind: str | None = None
+    active_call_started_at: str | None = None
+    active_call_pid: int | None = None
+    active_resume_session_id: str | None = None
+    active_claude_executable: str | None = None
+    orchestrator_pid: int | None = None
+
+    last_call_completed_at: str | None = None
+    last_call_kind: str | None = None
+    last_call_duration_seconds: float | None = None
+    last_call_terminal_reason: str | None = None
+    last_call_num_turns: int | None = None
+    last_call_exit_code: int | None = None
+
+    # 区分正常开发 session 与独立 finalizer session，便于诊断。
+    last_development_session_id: str | None = None
+    last_finalizer_session_id: str | None = None
+    last_completion_audit_session_id: str | None = None
+
+    # ── Recovery 状态 ──
+    # 用于异常终止后的 finalizer 恢复流程。
+    # 同一阶段最多允许有限次数恢复，避免 recovery 失败后无限进入开发循环。
+    recovery_required: bool = False
+    recovery_attempt_count: int = 0
+    recovery_last_failure: str | None = None
+
+    # ── 外部上下文容量保护 ──
+    # 这些字段只观察 shim 写出的请求尺寸，不修改 Claude Code 的系统
+    # prompt、工具或内部上下文管理。达到 hard limit 时终止当前 CLI
+    # 调用并交给 fresh-session finalizer 收尾。
+    context_guard_enabled: bool = False
+    context_metrics_file: str | None = None
+    context_warning_bytes: int = 400_000
+    context_hard_limit_bytes: int = 520_000
+    context_poll_seconds: float = 2.0
+    latest_request_metric_at: str | None = None
+    latest_request_model: str | None = None
+    latest_request_body_bytes: int | None = None
+    latest_request_messages_bytes: int | None = None
+    latest_request_tools_bytes: int | None = None
+    # Updated whenever the active Claude session shows signs of progress.
+    last_activity_at: str | None = None
+    context_guard_level: str | None = None
+    active_context_guard_level: str | None = None
+    context_guard_triggered_at: str | None = None
+    context_rotation_count: int = 0
+
+    # ── Claude 自主规划 / docs/agent/PLAN.json ──
+    # 仅在 autonomous-start 显式传入 --persistent-plan 时启用。旧任务
+    # 默认关闭，以保持向后兼容；一旦启用，resume 会沿用持久化设置。
+    plan_required: bool = False
+    plan_path: str | None = None
+    plan_revision: int = 0
+    plan_stage_count: int = 0
+    completed_plan_stages: int = 0
+    current_plan_stage_id: str | None = None
+    current_plan_stage_title: str | None = None
+    last_plan_error: str | None = None
+
+
+def _state_file_path(task_directory: Path) -> Path:
+    """返回 autonomous-state.json 的路径。"""
+    return task_directory / "autonomous-state.json"
+
+
+def load_autonomous_state(
+    task_directory: Path,
+) -> AutonomousState | None:
+    """从磁盘读取自主任务状态。文件不存在时返回 None。
+
+    向后兼容：旧 autonomous-state.json 缺少新字段时仍能正常读取。
+    """
+    path = _state_file_path(task_directory)
+
+    if not path.is_file():
+        return None
+
+    text = path.read_text(encoding="utf-8")
+    data = json.loads(text)
+
+    # 向后兼容：补全新字段默认值
+    if "last_decision_source" not in data:
+        data["last_decision_source"] = None
+
+    return AutonomousState.model_validate(data)
+
+
+def save_autonomous_state(
+    state: AutonomousState,
+    task_directory: Path,
+) -> Path:
+    """原子写入自主任务状态到 autonomous-state.json。
+
+    通过临时文件 + os.replace 实现原子写入，避免中途崩溃导致文件损坏。
+    """
+    state.updated_at = datetime.now(UTC).isoformat()
+
+    target = _state_file_path(task_directory)
+    payload = state.model_dump(mode="json")
+    encoded = json.dumps(payload, ensure_ascii=False, indent=2)
+
+    fd, tmp_path = tempfile.mkstemp(
+        dir=task_directory,
+        prefix=".autonomous-state-",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(encoded)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, str(target))
+    except BaseException:
+        # 清理临时文件
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+    return target
+
+
+# ── 任务级文件锁 ──
+
+
+def _lock_file_path(task_directory: Path) -> Path:
+    """返回 autonomous.lock 的路径。"""
+    return task_directory / "autonomous.lock"
+
+
+class AutonomousLockAcquireError(RuntimeError):
+    """无法获取自主任务锁（另一个进程正在运行）。"""
+
+
+def acquire_autonomous_lock(
+    task_directory: Path,
+) -> int:
+    """尝试获取任务级非阻塞文件锁。
+
+    Returns:
+        锁文件的文件描述符 (fd)，调用方必须保持其存活，
+        最终调用 release_autonomous_lock(fd) 释放。
+
+    Raises:
+        AutonomousLockAcquireError: 另一个进程已持有锁。
+    """
+    lock_path = _lock_file_path(task_directory)
+    task_directory.mkdir(parents=True, exist_ok=True)
+
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise AutonomousLockAcquireError(
+            "Another autonomous-start or autonomous-resume process is already "
+            "running for this task (lock held)."
+        )
+
+    return fd
+
+
+def release_autonomous_lock(fd: int) -> None:
+    """释放由 acquire_autonomous_lock 获取的文件锁。"""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+# ── 严格完成标记检测 ──
+
+
+# 编译一次：匹配独立一行的 <LONG_AGENT_TASK_COMPLETE>，前后允许空白字符
+_COMPLETE_LINE_RE = re.compile(
+    r"^[ \t]*" + re.escape(TASK_COMPLETE_MARKER) + r"[ \t]*$",
+    re.MULTILINE,
+)
+
+# 匹配独立一行的 <LONG_AGENT_STAGE_COMPLETE>，前后允许空白字符
+_STAGE_COMPLETE_LINE_RE = re.compile(
+    r"^[ \t]*" + re.escape(STAGE_COMPLETE_MARKER) + r"[ \t]*$",
+    re.MULTILINE,
+)
+
+
+def is_task_complete(result_text: str) -> bool:
+    """判断结果文本是否包含独立一行的完成标记。
+
+    标记必须作为独立一行输出，前后允许空白字符。
+    仅在文本中提及但未作为独立行输出，不算完成。
+    """
+    return bool(_COMPLETE_LINE_RE.search(result_text))
+
+
+def is_stage_complete(result_text: str) -> bool:
+    """判断结果文本是否包含独立一行的阶段完成标记。
+
+    标记必须作为独立一行输出，前后允许空白字符。
+    TASK_COMPLETE 优先级高于 STAGE_COMPLETE。
+    """
+    # TASK_COMPLETE 优先
+    if is_task_complete(result_text):
+        return False
+    return bool(_STAGE_COMPLETE_LINE_RE.search(result_text))

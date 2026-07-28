@@ -1,0 +1,484 @@
+"""Persistent execution plan for autonomous long-running tasks.
+
+The plan is stored in ``docs/agent/PLAN.json`` inside the target repository.
+Claude owns the technical decomposition, while the outer orchestrator owns
+runtime status transitions (pending -> in_progress -> completed/blocked).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+SCHEMA_VERSION = 1
+_AGENT_DIR = Path("docs") / "agent"
+_PLAN_FILENAME = "PLAN.json"
+_PLAN_SNAPSHOT_FILENAME = "autonomous-plan-snapshot.json"
+
+PlanStageStatus = Literal["pending", "in_progress", "completed", "blocked"]
+
+
+class AutonomousPlanError(ValueError):
+    """Base error for loading or updating the autonomous plan."""
+
+
+class AutonomousPlanJsonError(AutonomousPlanError):
+    """PLAN.json is not valid JSON."""
+
+
+class AutonomousPlanSchemaError(AutonomousPlanError):
+    """PLAN.json does not satisfy the strict schema."""
+
+
+class AutonomousPlanStage(BaseModel):
+    """One bounded development stage chosen by Claude during bootstrap."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stage_id: str = Field(pattern=r"^stage-[0-9]{3}$")
+    title: str = Field(min_length=1)
+    objective: str = Field(min_length=1)
+    dependencies: list[str] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(min_length=1)
+    verification_commands: list[str] = Field(min_length=1)
+
+    # Runtime fields are orchestrator-owned. They may be omitted when Claude
+    # first creates the file; save_autonomous_plan writes the normalized form.
+    status: PlanStageStatus = "pending"
+    attempts: int = Field(default=0, ge=0)
+    max_attempts: int = Field(default=3, ge=1, le=10)
+    completed_stage_number: int | None = Field(default=None, ge=1)
+    last_summary: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_runtime_fields(self) -> "AutonomousPlanStage":
+        if self.status == "completed" and self.completed_stage_number is None:
+            raise ValueError(
+                "completed plan stages require completed_stage_number"
+            )
+        if self.status != "completed" and self.completed_stage_number is not None:
+            raise ValueError(
+                "completed_stage_number is only valid for completed stages"
+            )
+        if self.last_summary is not None and not self.last_summary.strip():
+            raise ValueError("last_summary must be non-empty when present")
+        return self
+
+
+class AutonomousPlanDocument(BaseModel):
+    """Strict, persisted autonomous plan document."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int = Field(default=SCHEMA_VERSION)
+    task_id: str = Field(min_length=1)
+    objective: str = Field(min_length=1)
+    revision: int = Field(default=1, ge=1)
+    stages: list[AutonomousPlanStage] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def _validate_plan(self) -> "AutonomousPlanDocument":
+        if self.schema_version != SCHEMA_VERSION:
+            raise ValueError(
+                f"schema_version must be {SCHEMA_VERSION}, "
+                f"got {self.schema_version}"
+            )
+
+        seen: set[str] = set()
+        for index, stage in enumerate(self.stages, start=1):
+            expected_id = f"stage-{index:03d}"
+            if stage.stage_id != expected_id:
+                raise ValueError(
+                    "plan stage IDs must be contiguous and ordered: "
+                    f"expected {expected_id}, got {stage.stage_id}"
+                )
+            if stage.stage_id in seen:
+                raise ValueError(f"duplicate stage_id: {stage.stage_id}")
+
+            unknown_dependencies = [
+                dependency
+                for dependency in stage.dependencies
+                if dependency not in seen
+            ]
+            if unknown_dependencies:
+                raise ValueError(
+                    f"{stage.stage_id} has dependencies that are not earlier "
+                    f"stages: {unknown_dependencies}"
+                )
+            seen.add(stage.stage_id)
+
+        completed_ids = {
+            stage.stage_id for stage in self.stages if stage.status == "completed"
+        }
+        for stage in self.stages:
+            if stage.status in {"in_progress", "completed"}:
+                missing = [
+                    dependency
+                    for dependency in stage.dependencies
+                    if dependency not in completed_ids
+                ]
+                if missing:
+                    raise ValueError(
+                        f"{stage.stage_id} is {stage.status} but dependencies "
+                        f"are incomplete: {missing}"
+                    )
+
+        in_progress = [
+            stage.stage_id for stage in self.stages if stage.status == "in_progress"
+        ]
+        if len(in_progress) > 1:
+            raise ValueError(
+                "at most one plan stage may be in_progress, got "
+                f"{in_progress}"
+            )
+
+        return self
+
+
+def autonomous_plan_path(repository_path: Path) -> Path:
+    """Return the PLAN.json path for a target repository."""
+
+    return repository_path / _AGENT_DIR / _PLAN_FILENAME
+
+
+def load_autonomous_plan(
+    repository_path: Path,
+    *,
+    expected_task_id: str | None = None,
+) -> AutonomousPlanDocument:
+    """Load and strictly validate PLAN.json."""
+
+    path = autonomous_plan_path(repository_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"PLAN.json does not exist: {path}")
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise AutonomousPlanJsonError(str(exc)) from exc
+
+    try:
+        plan = AutonomousPlanDocument.model_validate(data)
+    except ValidationError as exc:
+        raise AutonomousPlanSchemaError(str(exc)) from exc
+
+    if expected_task_id is not None and plan.task_id != expected_task_id:
+        raise AutonomousPlanSchemaError(
+            f"PLAN.json task_id must be {expected_task_id!r}, "
+            f"got {plan.task_id!r}"
+        )
+
+    return plan
+
+
+def save_autonomous_plan(
+    repository_path: Path,
+    plan: AutonomousPlanDocument,
+) -> Path:
+    """Atomically save a normalized PLAN.json document."""
+
+    # Revalidate before writing, including cross-stage dependency constraints.
+    normalized = AutonomousPlanDocument.model_validate(
+        plan.model_dump(mode="json")
+    )
+    target = autonomous_plan_path(repository_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    encoded = json.dumps(
+        normalized.model_dump(mode="json"),
+        ensure_ascii=False,
+        indent=2,
+    )
+
+    fd, tmp_path = tempfile.mkstemp(
+        dir=target.parent,
+        prefix=".plan-",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(encoded)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+    return target
+
+
+def normalize_bootstrap_plan(
+    plan: AutonomousPlanDocument,
+) -> AutonomousPlanDocument:
+    """Discard model-authored runtime state from a newly created plan.
+
+    Claude owns decomposition fields, but cannot pre-complete stages or choose
+    retry counters. The orchestrator initializes every runtime field.
+    """
+
+    normalized = plan.model_copy(deep=True)
+    for stage in normalized.stages:
+        stage.status = "pending"
+        stage.attempts = 0
+        stage.max_attempts = 3
+        stage.completed_stage_number = None
+        stage.last_summary = None
+    return AutonomousPlanDocument.model_validate(
+        normalized.model_dump(mode="json")
+    )
+
+
+def _plan_snapshot_path(task_directory: Path) -> Path:
+    return task_directory / _PLAN_SNAPSHOT_FILENAME
+
+
+def save_plan_runtime_snapshot(
+    task_directory: Path,
+    plan: AutonomousPlanDocument,
+) -> Path:
+    """Persist the orchestrator-owned pre-call plan state atomically."""
+
+    target = _plan_snapshot_path(task_directory)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    encoded = json.dumps(
+        plan.model_dump(mode="json"),
+        ensure_ascii=False,
+        indent=2,
+    )
+    fd, tmp_path = tempfile.mkstemp(
+        dir=target.parent,
+        prefix=".plan-snapshot-",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(encoded)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def load_plan_runtime_snapshot(
+    task_directory: Path,
+) -> AutonomousPlanDocument | None:
+    """Load the pre-call plan snapshot, returning None when absent."""
+
+    path = _plan_snapshot_path(task_directory)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise AutonomousPlanJsonError(
+            f"invalid autonomous plan snapshot: {exc}"
+        ) from exc
+    try:
+        return AutonomousPlanDocument.model_validate(data)
+    except ValidationError as exc:
+        raise AutonomousPlanSchemaError(
+            f"invalid autonomous plan snapshot: {exc}"
+        ) from exc
+
+
+def clear_plan_runtime_snapshot(task_directory: Path) -> None:
+    """Remove the pre-call plan snapshot after accepted progress."""
+
+    try:
+        _plan_snapshot_path(task_directory).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def restore_plan_runtime_snapshot(
+    repository_path: Path,
+    task_directory: Path,
+) -> AutonomousPlanDocument | None:
+    """Restore PLAN.json from the orchestrator snapshot before finalization."""
+
+    snapshot = load_plan_runtime_snapshot(task_directory)
+    if snapshot is None:
+        return None
+    save_autonomous_plan(repository_path, snapshot)
+    return snapshot
+
+
+def get_plan_stage(
+    plan: AutonomousPlanDocument,
+    stage_id: str,
+) -> AutonomousPlanStage:
+    """Return one plan stage or raise a precise schema error."""
+
+    for stage in plan.stages:
+        if stage.stage_id == stage_id:
+            return stage
+    raise AutonomousPlanSchemaError(f"PLAN.json has no stage {stage_id!r}")
+
+
+def next_ready_plan_stage(
+    plan: AutonomousPlanDocument,
+) -> AutonomousPlanStage | None:
+    """Select the first pending stage whose dependencies are completed."""
+
+    completed = {
+        stage.stage_id for stage in plan.stages if stage.status == "completed"
+    }
+    for stage in plan.stages:
+        if stage.status != "pending":
+            continue
+        if all(dependency in completed for dependency in stage.dependencies):
+            return stage
+    return None
+
+
+def begin_plan_stage(
+    plan: AutonomousPlanDocument,
+    stage_id: str,
+) -> AutonomousPlanDocument:
+    """Mark a ready pending stage in progress and increment attempts."""
+
+    updated = plan.model_copy(deep=True)
+    stage = get_plan_stage(updated, stage_id)
+
+    if stage.status == "in_progress":
+        return updated
+    if stage.status != "pending":
+        raise AutonomousPlanSchemaError(
+            f"cannot begin {stage_id}: status is {stage.status}"
+        )
+    if stage.attempts >= stage.max_attempts:
+        stage.status = "blocked"
+        raise AutonomousPlanSchemaError(
+            f"cannot begin {stage_id}: maximum attempts reached"
+        )
+
+    completed = {
+        item.stage_id for item in updated.stages if item.status == "completed"
+    }
+    missing = [dep for dep in stage.dependencies if dep not in completed]
+    if missing:
+        raise AutonomousPlanSchemaError(
+            f"cannot begin {stage_id}: incomplete dependencies {missing}"
+        )
+
+    stage.status = "in_progress"
+    stage.attempts += 1
+    return AutonomousPlanDocument.model_validate(updated.model_dump(mode="json"))
+
+
+def finish_plan_stage(
+    plan: AutonomousPlanDocument,
+    *,
+    stage_id: str,
+    stage_number: int,
+    summary: str,
+    verification_passed: bool,
+) -> AutonomousPlanDocument:
+    """Apply a verified stage result to the plan runtime state.
+
+    Failed verification returns the stage to ``pending`` while attempts remain;
+    otherwise it becomes ``blocked``. Successful verification marks it completed.
+    """
+
+    updated = plan.model_copy(deep=True)
+    stage = get_plan_stage(updated, stage_id)
+
+    # The bootstrap stage is not marked in_progress before PLAN.json exists.
+    if stage.attempts == 0:
+        stage.attempts = 1
+
+    if verification_passed:
+        stage.status = "completed"
+        stage.completed_stage_number = stage_number
+        stage.last_summary = summary.strip()
+    else:
+        stage.completed_stage_number = None
+        stage.last_summary = summary.strip()
+        stage.status = (
+            "blocked" if stage.attempts >= stage.max_attempts else "pending"
+        )
+
+    return AutonomousPlanDocument.model_validate(updated.model_dump(mode="json"))
+
+
+def completed_plan_stage_count(plan: AutonomousPlanDocument) -> int:
+    return sum(stage.status == "completed" for stage in plan.stages)
+
+
+def all_plan_stages_completed(plan: AutonomousPlanDocument) -> bool:
+    return all(stage.status == "completed" for stage in plan.stages)
+
+
+def plan_stage_context(stage: AutonomousPlanStage) -> str:
+    """Render a concise, authoritative stage assignment for a prompt."""
+
+    return (
+        "## Authoritative Planned Stage\n\n"
+        f"Stage ID: {stage.stage_id}\n"
+        f"Title: {stage.title}\n"
+        f"Objective: {stage.objective}\n"
+        "Acceptance criteria:\n"
+        + "\n".join(f"- {item}" for item in stage.acceptance_criteria)
+        + "\nVerification commands:\n"
+        + "\n".join(f"- {item}" for item in stage.verification_commands)
+        + "\n\nWork only on this planned stage. Do not implement later stages.\n"
+    )
+
+
+def bootstrap_plan_contract(
+    repository_path: Path,
+    *,
+    task_id: str,
+) -> str:
+    """Prompt contract for Claude-owned technical decomposition on stage one."""
+
+    target = autonomous_plan_path(repository_path)
+    return (
+        "## Persistent Autonomous Plan (REQUIRED)\n\n"
+        "Before editing implementation files, create this file:\n"
+        f"{target}\n\n"
+        "The plan is the durable technical decomposition for the whole task. "
+        "You choose the stages; the user must not manually split the task.\n\n"
+        "Write valid JSON only, without Markdown fences or comments, using:\n"
+        "{\n"
+        '  "schema_version": 1,\n'
+        f'  "task_id": {json.dumps(task_id)},\n'
+        '  "objective": "Non-empty overall objective",\n'
+        '  "revision": 1,\n'
+        '  "stages": [\n'
+        "    {\n"
+        '      "stage_id": "stage-001",\n'
+        '      "title": "Non-empty title",\n'
+        '      "objective": "One bounded implementation objective",\n'
+        '      "dependencies": [],\n'
+        '      "acceptance_criteria": ["Concrete checkable condition"],\n'
+        '      "verification_commands": ["Actual command to run"]\n'
+        "    }\n"
+        "  ]\n"
+        "}\n\n"
+        "Rules:\n"
+        "1. Use 1-30 ordered stages with contiguous IDs stage-001, stage-002, ...\n"
+        "2. Dependencies may reference only earlier stages.\n"
+        "3. Each stage must be bounded, independently implementable, and verifiable.\n"
+        "4. Include integration and final verification work in the plan.\n"
+        "5. Do not add runtime fields such as status or attempts; the orchestrator owns them.\n"
+        "6. After writing the full plan, execute ONLY stage-001 in this session.\n"
+        "7. Do not rewrite PLAN.json after bootstrap; later runtime "
+        "progress is orchestrator-owned.\n"
+    )
