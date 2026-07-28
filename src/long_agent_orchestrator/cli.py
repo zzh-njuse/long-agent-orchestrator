@@ -10,6 +10,9 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from long_agent_orchestrator.autonomous_routing import (
+    decide_autonomous_next_action,
+)
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
@@ -1896,14 +1899,18 @@ def _continuous_loop(
         human_wait_minutes: 等待人工决策的超时分钟数。
     """
     while True:
+        next_action = decide_autonomous_next_action(
+            state,
+            stages_started=stages_started,
+            max_stages=max_stages,
+        )
+
         # 1. 终态先退出
-        if state.status == "completed":
-            break
-        if state.status == "blocked":
+        if next_action == "stop":
             break
 
         # 2. waiting_input 必须优先处理，即使 max_stages 已耗尽
-        if state.status == "waiting_input":
+        if next_action == "handle_waiting_input":
             result = handle_waiting_input(
                 task_directory=task_directory,
                 repository_path=repository_path,
@@ -1956,10 +1963,7 @@ def _continuous_loop(
 
         # 3. 所有持久化计划阶段完成后，运行一次独立完成审计。
         # completion audit 不是新的开发阶段，因此不消耗 max_stages。
-        if (
-            state.plan_required
-            and state.last_stage_result == "plan_exhausted"
-        ):
+        if next_action == "run_completion_audit":
             state, _audit_document = _run_completion_audit_once(
                 state=state,
                 task_directory=task_directory,
@@ -1977,17 +1981,13 @@ def _continuous_loop(
             break
 
         # 4. max_stages 仅阻止启动新开发阶段
-        if stages_started >= max_stages:
+        if next_action == "pause_max_stages":
             state.status = "paused"
             save_autonomous_state(state, task_directory)
             break
 
         # 确定是否需要启动新 session
-        if state.handoff_ready and state.last_stage_result in (
-            "stage_complete",
-            "task_complete_pending_input",
-            None,
-        ):
+        if next_action == "run_development_stage":
             # 正常新阶段：全新 session，不传 resume
             stage_number = state.stage_count + 1
             plan_stage = _prepare_next_plan_stage(
@@ -2098,10 +2098,7 @@ def _continuous_loop(
                     ):
                         continue
 
-        elif not state.handoff_ready and state.last_stage_result in (
-            "max_turns",
-            "no_marker",
-        ):
+        elif next_action == "run_recovery":
             # 交接不完整：尝试独立 finalizer 收尾
             if _can_attempt_recovery(
                 state=state,
