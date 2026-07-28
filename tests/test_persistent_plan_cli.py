@@ -1,6 +1,5 @@
 """CLI integration tests for --persistent-plan."""
 
-import json
 import subprocess
 from pathlib import Path
 

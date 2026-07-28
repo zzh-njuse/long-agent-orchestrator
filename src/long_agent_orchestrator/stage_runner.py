@@ -9,6 +9,10 @@
 
 from pathlib import Path
 
+from long_agent_orchestrator.autonomous_plan import (
+    AutonomousPlanStage,
+    plan_stage_context,
+)
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
@@ -16,10 +20,7 @@ from long_agent_orchestrator.autonomous_state import (
     is_stage_complete,
     is_task_complete,
 )
-from long_agent_orchestrator.autonomous_plan import (
-    AutonomousPlanStage,
-    plan_stage_context,
-)
+from long_agent_orchestrator.budget import BudgetUsage
 from long_agent_orchestrator.handoff_docs import _AGENT_DIR
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
@@ -29,7 +30,6 @@ from long_agent_orchestrator.stage_result import (
     load_stage_result,
     stage_result_was_updated,
 )
-
 
 # ── 共享阶段护栏 ──
 
@@ -435,7 +435,7 @@ def update_state_after_stage(
     stage_result: StageResult,
     session_id: str | None,
     is_new_session: bool,
-    budget_usage: object,
+    budget_usage: BudgetUsage,
     log_path: str | None,
     result_text: str,
     failure_kind: str | None,

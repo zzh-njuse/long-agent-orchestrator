@@ -14,6 +14,7 @@ import json
 import os
 import tempfile
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,8 +24,6 @@ from long_agent_orchestrator.handoff_docs import (
     decisions_md_path,
     handoff_md_path,
 )
-from long_agent_orchestrator.stage_result import HumanRequest
-
 from long_agent_orchestrator.human_input import (
     PendingHumanInput,
     acquire_human_input_lock,
@@ -36,7 +35,7 @@ from long_agent_orchestrator.human_input import (
     save_pending_human_input,
     wait_for_human_response,
 )
-
+from long_agent_orchestrator.stage_result import HumanRequest
 
 # ══════════════════════════════════════════════════════════════════
 # 时间验证辅助
@@ -288,7 +287,7 @@ def create_pending_for_stage(
     stage_number: int,
     human_wait_minutes: int,
     human_request: HumanRequest,
-    now_fn: object = None,
+    now_fn: Callable[[], str] | None = None,
 ) -> PendingHumanInput:
     """根据已验证的结构化人工请求创建 PendingHumanInput。
 
@@ -386,7 +385,7 @@ def resolve_pending_input(
     *,
     task_directory: Path,
     pending: PendingHumanInput,
-    now_fn: object = None,
+    now_fn: Callable[[], str] | None = None,
 ) -> HumanResolution | None:
     """检查是否有匹配回答或 deadline 到期，决定采用哪个。
 
@@ -694,9 +693,9 @@ def handle_waiting_input(
     task_directory: Path,
     repository_path: Path,
     continuous: bool,
-    now_fn: object = None,
-    sleep_fn: object = None,
-    monotonic_fn: object = None,
+    now_fn: Callable[[], str] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
 ) -> WaitingInputResult:
     """resume 时处理 waiting_input 状态。
 

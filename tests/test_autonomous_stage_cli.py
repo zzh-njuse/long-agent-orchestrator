@@ -4,38 +4,23 @@
 """
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
 import pytest
-
 from fake_claude_helpers import stage_result_write_bash
 
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
-    AutonomousLockAcquireError,
-    AutonomousState,
     acquire_autonomous_lock,
-    is_task_complete,
     load_autonomous_state,
     release_autonomous_lock,
-    save_autonomous_state,
 )
 from long_agent_orchestrator.cli import main
 from long_agent_orchestrator.handoff_docs import (
-    clear_stage_snapshot,
     load_stage_snapshot,
-    save_stage_snapshot,
-    take_dev_docs_snapshot,
-    update_handoff_md,
 )
-from long_agent_orchestrator.permissions import (
-    AUTONOMOUS_ALLOWED_TOOLS,
-    AUTONOMOUS_PERMISSION_MODE,
-)
-
 
 # ══════════════════════════════════════════════════════════════════
 # 辅助函数

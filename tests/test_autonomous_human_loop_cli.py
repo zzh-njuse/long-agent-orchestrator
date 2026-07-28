@@ -22,14 +22,12 @@
 """
 
 import json
-import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
 from fake_claude_helpers import stage_result_write_bash
 
 from long_agent_orchestrator.autonomous_state import (
@@ -45,25 +43,21 @@ from long_agent_orchestrator.handoff_docs import (
     update_handoff_md,
 )
 from long_agent_orchestrator.human_input import (
-    PendingHumanInput,
     HumanResponse,
     load_pending_human_input,
     save_human_response,
-    save_pending_human_input,
 )
-from long_agent_orchestrator.stage_result import HumanRequest
 from long_agent_orchestrator.human_input_runtime import (
     HumanResolution,
     WaitingInputResult,
+    apply_human_resolution,
     create_pending_for_stage,
     handle_waiting_input,
     load_human_resolution,
     resolve_pending_input,
     save_human_resolution,
-    apply_human_resolution,
-    clear_human_resolution,
 )
-
+from long_agent_orchestrator.stage_result import HumanRequest
 
 # ══════════════════════════════════════════════════════════════════
 # 辅助函数
@@ -683,7 +677,7 @@ def test_H2_start_pending_no_continuous_no_second_session(
     state_root = tmp_path / "state"
 
     # 用调用计数器验证只调用一次 Claude
-    call_count_file = tmp_path / "h2_call_count.txt"
+    tmp_path / "h2_call_count.txt"
     fake_claude = _make_fake_claude_with_human_decision(tmp_path)
 
     main(
@@ -803,7 +797,7 @@ def test_H4_resume_before_deadline_no_answer_no_claude(
     # resume（非 continuous）：deadline 未到期，无回答
     # 不调用 Claude，保持 waiting_input
     # 用一个会创建标记文件的 fake Claude 验证没被调用
-    marker_file = tmp_path / "claude_called_h4.txt"
+    tmp_path / "claude_called_h4.txt"
     fake_resume = _make_fake_claude(
         tmp_path,
         session_id="h4-resume",
@@ -812,7 +806,7 @@ def test_H4_resume_before_deadline_no_answer_no_claude(
     # monkeypatch handle_waiting_input 使其不真实等待
     # resume 在非 continuous 模式下会调用 handle_waiting_input
     # handle_waiting_input 发现 deadline 未到期 → should_return
-    exit_code = main(
+    main(
         [
             "autonomous-resume",
             "--task-id",
@@ -948,7 +942,7 @@ def test_H6_timely_answer_starts_new_session_no_resume(
         marker="task_complete",
     )
 
-    exit_code = main(
+    main(
         [
             "autonomous-resume",
             "--task-id",
@@ -1018,13 +1012,12 @@ def test_H7_fallback_after_deadline_starts_new_session_no_resume(
     # 不提交人工回答，让 deadline 到期
     # monkeypatch handle_waiting_input 使其立即 fallback
     # 通过注入 now_fn 使时间超过 deadline
-    original_handle = handle_waiting_input
 
     def _fake_handle(**kwargs):
         """注入的 handle_waiting_input：模拟 deadline 已到期 → fallback。"""
         task_directory = kwargs["task_directory"]
         repository_path_kw = kwargs["repository_path"]
-        continuous = kwargs["continuous"]
+        kwargs["continuous"]
 
         # 加载 pending
         from long_agent_orchestrator.human_input import load_pending_human_input
@@ -1069,7 +1062,7 @@ def test_H7_fallback_after_deadline_starts_new_session_no_resume(
         "long_agent_orchestrator.cli.handle_waiting_input",
         _fake_handle,
     ):
-        exit_code = main(
+        main(
             [
                 "autonomous-resume",
                 "--task-id",
@@ -1431,7 +1424,7 @@ def test_H11_continuous_after_decision_continues_with_budget(
         marker="task_complete",
         session_id="h11-new",
     )
-    exit_code = main(
+    main(
         [
             "autonomous-resume",
             "--task-id",
@@ -1736,7 +1729,6 @@ def test_R2_late_answer_uses_fallback(
     deadline_dt = datetime.fromisoformat(pending.deadline)
     late_response_time = (deadline_dt + timedelta(minutes=5)).isoformat()
 
-    from long_agent_orchestrator.human_input import HumanResponse, save_human_response
 
     late_response = HumanResponse(
         schema_version=1,

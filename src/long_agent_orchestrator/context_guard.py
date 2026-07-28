@@ -44,7 +44,7 @@ class ContextGuardConfig(BaseModel):
     poll_seconds: float = Field(default=2.0, gt=0)
 
     @model_validator(mode="after")
-    def _validate_thresholds(self) -> "ContextGuardConfig":
+    def _validate_thresholds(self) -> ContextGuardConfig:
         if self.warning_bytes >= self.hard_limit_bytes:
             raise ValueError(
                 "context warning_bytes must be smaller than hard_limit_bytes"

@@ -13,12 +13,12 @@ import json
 import os
 import tempfile
 import uuid
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from long_agent_orchestrator.handoff_docs import (
-    REQUIRED_HANDOFF_SECTIONS,
     _extract_h2_sections,
     handoff_md_path,
 )
@@ -70,6 +70,21 @@ class HumanResponse:
 _HUMAN_DECISION_FIELDS = ("Question", "Recommendation", "Fallback")
 _PENDING_SCHEMA_VERSION = 1
 _RESPONSE_SCHEMA_VERSION = 1
+
+
+def _require_int_field(
+    data: dict[str, object],
+    field_name: str,
+    source_name: str,
+) -> int:
+    """读取并验证 JSON 中的整数类型字段。"""
+    value = data.get(field_name)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(
+            f"{source_name} field {field_name!r} must be an integer, "
+            f"got {value!r}"
+        )
+    return value
 
 
 def _is_none_value(value: str) -> bool:
@@ -126,8 +141,8 @@ def read_human_decision(repository_path: Path) -> HumanDecision | None:
 
     # 检查是否全部为 None
     all_none = all(
-        values[f] is not None and _is_none_value(values[f])
-        for f in _HUMAN_DECISION_FIELDS
+        value is not None and _is_none_value(value)
+        for value in values.values()
     )
     if all_none:
         return None
@@ -159,10 +174,19 @@ def read_human_decision(repository_path: Path) -> HumanDecision | None:
             f"Fallback) to be non-empty and non-None. Problems: {'; '.join(parts)}"
         )
 
+    question = values["Question"]
+    recommendation = values["Recommendation"]
+    fallback = values["Fallback"]
+
+    if question is None or recommendation is None or fallback is None:
+        raise RuntimeError(
+            "Human decision validation invariant was violated."
+        )
+
     return HumanDecision(
-        question=values["Question"],  # type: ignore[arg-type]
-        recommendation=values["Recommendation"],  # type: ignore[arg-type]
-        fallback=values["Fallback"],  # type: ignore[arg-type]
+        question=question,
+        recommendation=recommendation,
+        fallback=fallback,
     )
 
 
@@ -263,7 +287,11 @@ def _validate_pending_payload(data: dict[str, object]) -> PendingHumanInput:
         )
 
     return PendingHumanInput(
-        schema_version=int(data["schema_version"]),  # type: ignore[arg-type]
+        schema_version=_require_int_field(
+            data,
+            "schema_version",
+            "pending-human-input.json",
+        ),
         request_id=str(data["request_id"]),
         task_id=str(data["task_id"]),
         question=str(data["question"]),
@@ -271,7 +299,11 @@ def _validate_pending_payload(data: dict[str, object]) -> PendingHumanInput:
         fallback=str(data["fallback"]),
         created_at=str(data["created_at"]),
         deadline=str(data["deadline"]) if data.get("deadline") is not None else None,
-        stage_number=int(data["stage_number"]),  # type: ignore[arg-type]
+        stage_number=_require_int_field(
+            data,
+            "stage_number",
+            "pending-human-input.json",
+        ),
     )
 
 
@@ -340,7 +372,11 @@ def _validate_response_payload(data: dict[str, object]) -> HumanResponse:
         )
 
     return HumanResponse(
-        schema_version=int(data["schema_version"]),  # type: ignore[arg-type]
+        schema_version=_require_int_field(
+            data,
+            "schema_version",
+            "human-response.json",
+        ),
         request_id=str(data["request_id"]),
         task_id=str(data["task_id"]),
         message=str(data["message"]),
@@ -468,7 +504,7 @@ def acquire_human_input_lock(task_directory: Path) -> int:
         raise HumanInputLockAcquireError(
             "Another process is currently writing human input for this task "
             "(human-input.lock held)."
-        )
+        ) from None
 
     return fd
 
@@ -492,8 +528,8 @@ def wait_for_human_response(
     *,
     timeout_seconds: float,
     poll_interval_seconds: float = 1.5,
-    sleep_fn: object = None,
-    monotonic_fn: object = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
 ) -> HumanResponse | None:
     """轮询 human-response.json，等待匹配的回答。
 

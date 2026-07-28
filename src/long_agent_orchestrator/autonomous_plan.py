@@ -56,7 +56,7 @@ class AutonomousPlanStage(BaseModel):
     last_summary: str | None = None
 
     @model_validator(mode="after")
-    def _validate_runtime_fields(self) -> "AutonomousPlanStage":
+    def _validate_runtime_fields(self) -> AutonomousPlanStage:
         if self.status == "completed" and self.completed_stage_number is None:
             raise ValueError(
                 "completed plan stages require completed_stage_number"
@@ -82,7 +82,7 @@ class AutonomousPlanDocument(BaseModel):
     stages: list[AutonomousPlanStage] = Field(min_length=1, max_length=30)
 
     @model_validator(mode="after")
-    def _validate_plan(self) -> "AutonomousPlanDocument":
+    def _validate_plan(self) -> AutonomousPlanDocument:
         if self.schema_version != SCHEMA_VERSION:
             raise ValueError(
                 f"schema_version must be {SCHEMA_VERSION}, "

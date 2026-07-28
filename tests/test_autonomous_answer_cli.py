@@ -27,7 +27,6 @@ from long_agent_orchestrator.human_input import (
     save_pending_human_input,
 )
 
-
 # ── 辅助 ──
 
 
@@ -257,7 +256,6 @@ def test_answer_does_not_acquire_main_lock(tmp_path: Path) -> None:
 def test_answer_human_input_lock_prevents_concurrency(tmp_path: Path) -> None:
     """独立 human-input.lock 可以防止并发写。"""
     from long_agent_orchestrator.human_input import (
-        HumanInputLockAcquireError,
         acquire_human_input_lock,
         release_human_input_lock,
     )

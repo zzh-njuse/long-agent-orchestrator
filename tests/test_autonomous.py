@@ -1,17 +1,21 @@
 """自主长程运行模式的集成测试。"""
 
-import fcntl
 import json
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
+from fake_claude_helpers import (
+    claude_json_response,
+    handoff_write_bash,
+    stage_result_write_bash,
+    write_fake_script,
+)
 
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
-    AutonomousLockAcquireError,
     AutonomousState,
     acquire_autonomous_lock,
     is_task_complete,
@@ -24,14 +28,6 @@ from long_agent_orchestrator.permissions import (
     AUTONOMOUS_ALLOWED_TOOLS,
     AUTONOMOUS_PERMISSION_MODE,
 )
-
-from fake_claude_helpers import (
-    claude_json_response,
-    handoff_write_bash,
-    stage_result_write_bash,
-    write_fake_script,
-)
-
 
 # ── 辅助函数 ──
 
@@ -374,7 +370,7 @@ def test_autonomous_resume_after_failed_finalizer_starts_fresh_session(
         capture_file=capture_file,
     )
 
-    exit_code = main(
+    main(
         [
             "autonomous-resume",
             "--task-id",
@@ -783,7 +779,7 @@ def test_autonomous_start_task_file_reads_content(
 
     fake_claude = _make_fake_claude(tmp_path, result_text="ok")
 
-    exit_code = main(
+    main(
         [
             "autonomous-start",
             "--task-id",
@@ -1808,6 +1804,7 @@ def test_autonomous_status_reports_active_process_health(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from datetime import UTC, datetime
+
     from long_agent_orchestrator.cli import _task_directory
 
     state_root = tmp_path / "state"
