@@ -10,6 +10,9 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from long_agent_orchestrator.autonomous_graph_handlers import (
+    create_autonomous_runtime_action_handlers,
+)
 from long_agent_orchestrator.autonomous_graph_store import (
     run_autonomous_graph_control_step,
 )
@@ -1898,12 +1901,21 @@ def _continuous_loop(
                         循环在此基础上继续计数。
         human_wait_minutes: 等待人工决策的超时分钟数。
     """
+    action_handlers = (
+        create_autonomous_runtime_action_handlers(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            waiting_input_handler=handle_waiting_input,
+        )
+    )
+
     while True:
         graph_step = run_autonomous_graph_control_step(
             autonomous_state=state,
             stages_started=stages_started,
             max_stages=max_stages,
             task_directory=task_directory,
+            action_handlers=action_handlers,
         )
         state = graph_step.autonomous_state
         next_action = graph_step.next_action
@@ -1919,58 +1931,6 @@ def _continuous_loop(
 
         if graph_step.loop_directive == "continue":
             continue
-
-        # waiting_input 必须优先处理，即使 max_stages 已耗尽
-        if next_action == "handle_waiting_input":
-            result = handle_waiting_input(
-                task_directory=task_directory,
-                repository_path=repository_path,
-                continuous=True,
-            )
-
-            if result.is_corrupted:
-                # 状态损坏
-                state.status = "blocked"
-                state.last_error = (
-                    "waiting_input state corrupted: "
-                    "no pending and no resolution found"
-                )
-                save_autonomous_state(state, task_directory)
-                break
-
-            if result.should_continue:
-                # 决策已解决，不增加任何计数
-                resume_completion_audit = (
-                    state.last_stage_result
-                    == "completion_audit_pending_input"
-                )
-                state.last_decision_source = result.resolution.source
-                state.status = "paused"
-                if resume_completion_audit:
-                    state.handoff_ready = False
-                    state.last_stage_result = "plan_exhausted"
-                else:
-                    # 重置 handoff 状态以启动新阶段
-                    state.handoff_ready = True
-                    state.last_stage_result = "stage_complete"
-                # session_generation 不在此处增加；
-                # 只有真正调用新 session 返回新 session_id 时
-                # 由 update_state_after_stage 统一增加。
-                save_autonomous_state(state, task_directory)
-
-                # 决策解决后若 max_stages 耗尽，paused，不启动新开发阶段
-                if stages_started >= max_stages:
-                    state.status = "paused"
-                    state.handoff_ready = True
-                    save_autonomous_state(state, task_directory)
-                    break
-
-                # 继续循环，将在下方启动新 session
-                continue
-
-            # 不应到达此处（continuous 模式下 handle_waiting_input
-            # 要么 resolved 要么 corrupted）
-            break
 
         # 3. 所有持久化计划阶段完成后，运行一次独立完成审计。
         # completion audit 不是新的开发阶段，因此不消耗 max_stages。
