@@ -1,0 +1,135 @@
+"""LangGraph structure for the autonomous workflow migration."""
+
+from typing import TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from long_agent_orchestrator.autonomous_routing import (
+    AutonomousNextAction,
+    decide_autonomous_next_action,
+)
+from long_agent_orchestrator.autonomous_state import AutonomousState
+
+
+class AutonomousGraphState(TypedDict):
+    """State shared between autonomous LangGraph nodes."""
+
+    autonomous_state: AutonomousState
+    stages_started: int
+    max_stages: int
+    next_action: AutonomousNextAction | None
+    reached_node: AutonomousNextAction | None
+
+
+def create_autonomous_graph_state(
+    *,
+    autonomous_state: AutonomousState,
+    stages_started: int,
+    max_stages: int,
+) -> AutonomousGraphState:
+    """Create validated input state for the autonomous graph."""
+
+    if stages_started < 0:
+        raise ValueError("stages_started must be >= 0")
+
+    if max_stages < 1:
+        raise ValueError("max_stages must be >= 1")
+
+    return AutonomousGraphState(
+        autonomous_state=autonomous_state,
+        stages_started=stages_started,
+        max_stages=max_stages,
+        next_action=None,
+        reached_node=None,
+    )
+
+
+def _decide_next_action(
+    state: AutonomousGraphState,
+) -> dict[str, object]:
+    """Evaluate the existing side-effect-free routing policy."""
+
+    action = decide_autonomous_next_action(
+        state["autonomous_state"],
+        stages_started=state["stages_started"],
+        max_stages=state["max_stages"],
+    )
+
+    return {"next_action": action}
+
+
+def _route_after_decision(
+    state: AutonomousGraphState,
+) -> AutonomousNextAction:
+    """Route to the node selected by the decision node."""
+
+    action = state["next_action"]
+
+    if action is None:
+        raise RuntimeError("next_action was not set by the decision node")
+
+    return action
+
+
+def _mark_selected_action(
+    state: AutonomousGraphState,
+) -> dict[str, object]:
+    """Record which placeholder action node LangGraph reached."""
+
+    action = state["next_action"]
+
+    if action is None:
+        raise RuntimeError("action node reached without next_action")
+
+    return {"reached_node": action}
+
+
+def build_autonomous_graph() -> StateGraph[
+    AutonomousGraphState,
+    None,
+    AutonomousGraphState,
+    AutonomousGraphState,
+]:
+    """Build the non-production autonomous LangGraph skeleton.
+
+    The action nodes are placeholders. They only record the selected route and
+    finish without performing side effects.
+    """
+
+    builder = StateGraph(AutonomousGraphState)
+
+    builder.add_node("decide_next_action", _decide_next_action)
+
+    builder.add_node("stop", _mark_selected_action)
+    builder.add_node("handle_waiting_input", _mark_selected_action)
+    builder.add_node("run_completion_audit", _mark_selected_action)
+    builder.add_node("pause_max_stages", _mark_selected_action)
+    builder.add_node("run_development_stage", _mark_selected_action)
+    builder.add_node("run_recovery", _mark_selected_action)
+    builder.add_node("stop_unhandled", _mark_selected_action)
+
+    builder.add_edge(START, "decide_next_action")
+
+    builder.add_conditional_edges(
+        "decide_next_action",
+        _route_after_decision,
+        {
+            "stop": "stop",
+            "handle_waiting_input": "handle_waiting_input",
+            "run_completion_audit": "run_completion_audit",
+            "pause_max_stages": "pause_max_stages",
+            "run_development_stage": "run_development_stage",
+            "run_recovery": "run_recovery",
+            "stop_unhandled": "stop_unhandled",
+        },
+    )
+
+    builder.add_edge("stop", END)
+    builder.add_edge("handle_waiting_input", END)
+    builder.add_edge("run_completion_audit", END)
+    builder.add_edge("pause_max_stages", END)
+    builder.add_edge("run_development_stage", END)
+    builder.add_edge("run_recovery", END)
+    builder.add_edge("stop_unhandled", END)
+
+    return builder
