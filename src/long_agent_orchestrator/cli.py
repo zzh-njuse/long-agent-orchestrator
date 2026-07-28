@@ -10,8 +10,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from long_agent_orchestrator.autonomous_routing import (
-    decide_autonomous_next_action,
+from long_agent_orchestrator.autonomous_graph_store import (
+    decide_autonomous_next_action_with_graph,
 )
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
@@ -1899,10 +1899,11 @@ def _continuous_loop(
         human_wait_minutes: 等待人工决策的超时分钟数。
     """
     while True:
-        next_action = decide_autonomous_next_action(
-            state,
+        next_action = decide_autonomous_next_action_with_graph(
+            autonomous_state=state,
             stages_started=stages_started,
             max_stages=max_stages,
+            task_directory=task_directory,
         )
 
         # 1. 终态先退出

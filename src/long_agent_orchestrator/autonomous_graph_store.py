@@ -11,7 +11,12 @@ from long_agent_orchestrator.autonomous_graph import (
     build_autonomous_graph,
     create_autonomous_graph_state,
 )
+from long_agent_orchestrator.autonomous_routing import (
+    AutonomousNextAction,
+)
 from long_agent_orchestrator.autonomous_state import AutonomousState
+
+AUTONOMOUS_GRAPH_DATABASE_NAME = "autonomous-graph.sqlite3"
 
 _AUTONOMOUS_GRAPH_STATE_ADAPTER = TypeAdapter(AutonomousGraphState)
 
@@ -122,3 +127,39 @@ def load_autonomous_graph_state(
         raise RuntimeError("Persisted autonomous task_id does not match thread_id")
 
     return state
+
+
+def autonomous_graph_database_path(
+    task_directory: Path,
+) -> Path:
+    """Return the autonomous LangGraph checkpoint database path."""
+
+    return task_directory / AUTONOMOUS_GRAPH_DATABASE_NAME
+
+
+def decide_autonomous_next_action_with_graph(
+    *,
+    autonomous_state: AutonomousState,
+    stages_started: int,
+    max_stages: int,
+    task_directory: Path,
+) -> AutonomousNextAction:
+    """Persist and return one LangGraph routing decision."""
+
+    result = run_autonomous_graph_once(
+        autonomous_state=autonomous_state,
+        stages_started=stages_started,
+        max_stages=max_stages,
+        database_path=autonomous_graph_database_path(task_directory),
+    )
+
+    next_action = result["next_action"]
+    reached_node = result["reached_node"]
+
+    if next_action is None:
+        raise RuntimeError("LangGraph completed without selecting next_action")
+
+    if reached_node != next_action:
+        raise RuntimeError("LangGraph route result did not reach the selected node")
+
+    return next_action
