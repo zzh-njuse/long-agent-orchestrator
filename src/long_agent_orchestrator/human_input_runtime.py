@@ -23,8 +23,6 @@ from long_agent_orchestrator.handoff_docs import (
     decisions_md_path,
     handoff_md_path,
 )
-from long_agent_orchestrator.stage_result import HumanRequest
-
 from long_agent_orchestrator.human_input import (
     PendingHumanInput,
     acquire_human_input_lock,
@@ -36,7 +34,7 @@ from long_agent_orchestrator.human_input import (
     save_pending_human_input,
     wait_for_human_response,
 )
-
+from long_agent_orchestrator.stage_result import HumanRequest
 
 # ══════════════════════════════════════════════════════════════════
 # 时间验证辅助

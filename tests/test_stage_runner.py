@@ -9,7 +9,6 @@
 18. 现有测试继续通过（由 pytest 全量运行保证）
 """
 
-import pytest
 
 from long_agent_orchestrator.autonomous_state import AutonomousState
 from long_agent_orchestrator.budget import BudgetUsage
@@ -17,7 +16,6 @@ from long_agent_orchestrator.stage_runner import (
     NO_MARKER_RESULT,
     STAGE_COMPLETE_RESULT,
     TASK_COMPLETE_RESULT,
-    StageResult,
     parse_stage_result,
     update_state_after_stage,
 )

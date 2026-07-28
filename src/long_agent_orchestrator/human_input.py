@@ -13,12 +13,11 @@ import json
 import os
 import tempfile
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from long_agent_orchestrator.handoff_docs import (
-    REQUIRED_HANDOFF_SECTIONS,
     _extract_h2_sections,
     handoff_md_path,
 )
@@ -468,7 +467,7 @@ def acquire_human_input_lock(task_directory: Path) -> int:
         raise HumanInputLockAcquireError(
             "Another process is currently writing human input for this task "
             "(human-input.lock held)."
-        )
+        ) from None
 
     return fd
 

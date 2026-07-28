@@ -9,16 +9,16 @@
 
 from pathlib import Path
 
+from long_agent_orchestrator.autonomous_plan import (
+    AutonomousPlanStage,
+    plan_stage_context,
+)
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
     AutonomousState,
     is_stage_complete,
     is_task_complete,
-)
-from long_agent_orchestrator.autonomous_plan import (
-    AutonomousPlanStage,
-    plan_stage_context,
 )
 from long_agent_orchestrator.handoff_docs import _AGENT_DIR
 from long_agent_orchestrator.stage_result import (
@@ -29,7 +29,6 @@ from long_agent_orchestrator.stage_result import (
     load_stage_result,
     stage_result_was_updated,
 )
-
 
 # ── 共享阶段护栏 ──
 

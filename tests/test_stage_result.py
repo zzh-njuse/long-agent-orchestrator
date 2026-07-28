@@ -5,11 +5,11 @@ import json
 import pytest
 
 from long_agent_orchestrator.stage_result import (
+    SCHEMA_VERSION,
     HumanRequest,
     StageResultDocument,
     StageResultJsonError,
     StageResultSchemaError,
-    StageResultSnapshot,
     VerificationResult,
     load_stage_result,
     save_stage_result,
@@ -17,9 +17,7 @@ from long_agent_orchestrator.stage_result import (
     stage_result_was_updated,
     take_stage_result_snapshot,
     validate_stage_result_document,
-    SCHEMA_VERSION,
 )
-
 
 # ══════════════════════════════════════════════════════════════════
 # 辅助：构建合法文档
@@ -72,7 +70,7 @@ def _make_data(**overrides: object) -> dict[str, object]:
 
 class TestValidStageComplete:
     def test_basic(self) -> None:
-        doc = _make_doc(outcome="stage_complete")
+        _make_doc(outcome="stage_complete")
         data = _make_data(outcome="stage_complete")
         result = validate_stage_result_document(data)
         assert result.outcome == "stage_complete"

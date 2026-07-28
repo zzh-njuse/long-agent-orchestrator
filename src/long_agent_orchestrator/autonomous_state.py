@@ -223,7 +223,7 @@ def acquire_autonomous_lock(
         raise AutonomousLockAcquireError(
             "Another autonomous-start or autonomous-resume process is already "
             "running for this task (lock held)."
-        )
+        ) from None
 
     return fd
 

@@ -12,12 +12,6 @@ Fake 脚本从收到的 Prompt 中解析：
 import json
 from pathlib import Path
 
-from long_agent_orchestrator.autonomous_state import (
-    STAGE_COMPLETE_MARKER,
-    TASK_COMPLETE_MARKER,
-)
-
-
 # ══════════════════════════════════════════════════════════════════
 # STAGE_RESULT.json 写入逻辑（嵌入 bash 脚本）
 # ══════════════════════════════════════════════════════════════════
