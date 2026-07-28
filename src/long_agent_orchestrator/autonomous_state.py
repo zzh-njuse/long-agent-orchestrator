@@ -78,6 +78,14 @@ class AutonomousState(BaseModel):
     last_call_num_turns: int | None = None
     last_call_exit_code: int | None = None
 
+    # 一次逻辑调用内部的瞬时 API 重试情况。
+    last_call_attempt_count: int = 0
+    last_call_retry_count: int = 0
+    last_call_retry_exhausted: bool = False
+    last_call_retry_delays_seconds: list[float] = Field(
+        default_factory=list,
+    )
+
     # 区分正常开发 session 与独立 finalizer session，便于诊断。
     last_development_session_id: str | None = None
     last_finalizer_session_id: str | None = None

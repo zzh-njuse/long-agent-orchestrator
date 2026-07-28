@@ -98,7 +98,10 @@ def test_ready_handoff_starts_development_stage(
     )
 
 
-@pytest.mark.parametrize("last_stage_result", ["max_turns", "no_marker"])
+@pytest.mark.parametrize(
+    "last_stage_result",
+    ["max_turns", "no_marker", "api_retry_exhausted"],
+)
 def test_incomplete_handoff_routes_to_recovery(
     last_stage_result: str,
 ) -> None:

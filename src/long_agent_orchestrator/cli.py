@@ -110,6 +110,9 @@ from long_agent_orchestrator.timeouts import (
     IDLE_ACTIVITY_TIMEOUT_SECONDS,
     WRITE_CLAUDE_TIMEOUT_SECONDS,
 )
+from long_agent_orchestrator.transient_api_retry import (
+    is_transient_api_failure,
+)
 
 _GIT_TIMEOUT_SECONDS = 30
 _FINALIZER_MAX_TURNS = 20
@@ -622,6 +625,17 @@ def _print_autonomous_outcome(
     print(f"Calls: {state.budget_usage.calls}")
     print(f"Total tokens: {state.budget_usage.total_tokens}")
     print(f"Cost: ${state.budget_usage.cost_usd:.4f}")
+    print(f"API attempts: {state.last_call_attempt_count}")
+    print(f"API retries: {state.last_call_retry_count}")
+    print(f"Retry exhausted: {state.last_call_retry_exhausted}")
+    retry_delays = (
+        ", ".join(
+            f"{delay:g}"
+            for delay in state.last_call_retry_delays_seconds
+        )
+        or "-"
+    )
+    print(f"Retry delays: {retry_delays}")
 
     print(f"Recovery required: {state.recovery_required}")
     print(
@@ -1491,6 +1505,25 @@ def _run_single_stage(
     state.last_call_terminal_reason = outcome.result.terminal_reason
     state.last_call_num_turns = outcome.result.num_turns
     state.last_call_exit_code = outcome.result.exit_code
+    state.last_call_attempt_count = outcome.attempt_count
+    state.last_call_retry_count = outcome.retry_count
+    state.last_call_retry_exhausted = outcome.retry_exhausted
+    state.last_call_retry_delays_seconds = list(
+        outcome.retry_delays_seconds
+    )
+
+    # 仅开发调用在瞬时 API 故障重试耗尽且已有 turns 时进入 recovery。
+    # finalizer 自己失败时不得再次触发 recovery，避免无限恢复循环。
+    if (
+        call_kind == "development"
+        and outcome.retry_exhausted
+        and is_transient_api_failure(outcome.result)
+        and (outcome.result.num_turns or 0) > 0
+    ):
+        state.status = "paused"
+        state.handoff_ready = False
+        state.last_stage_result = "api_retry_exhausted"
+        state.recovery_required = True
 
     save_autonomous_state(state, task_directory)
 
@@ -1510,7 +1543,7 @@ def _can_attempt_recovery(
 ) -> bool:
     """判断是否可以启动一次独立 finalizer。
 
-    - max_turns 或 context_limit：始终允许 finalizer；
+    - max_turns、context_limit 或 API 重试耗尽：允许 finalizer；
     - 连续模式下，可为缺失/无效结构化结果或无效 handoff 启动 finalizer；
     - 同一开发阶段最多一次；
     - finalizer 使用全新 session，不要求原 session_id。
@@ -1525,6 +1558,7 @@ def _can_attempt_recovery(
         "context_limit",
         "idle_timeout",
         "timeout",
+        "api_retry_exhausted",
     }
 
     if allow_incomplete_result and state.last_stage_result in {
@@ -1662,6 +1696,7 @@ def _recover_stage_once(
                 state.recovery_required = False
                 state.recovery_attempt_count = 0
                 state.recovery_last_failure = None
+                save_autonomous_state(state, task_directory)
 
                 return state, stage_document
 

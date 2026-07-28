@@ -46,6 +46,20 @@ def _run_git(
     return completed.stdout.strip()
 
 
+
+@pytest.fixture(autouse=True)
+def _disable_transient_api_retry_sleep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Autonomous 测试保留重试次数，但不执行真实退避等待。"""
+
+    monkeypatch.setattr(
+        "long_agent_orchestrator.budgeted_claude_runner."
+        "BudgetedClaudeRunner._sleep",
+        lambda _self, _delay_seconds: None,
+    )
+
+
 def _initialize_repository(
     repository_path: Path,
 ) -> None:
@@ -938,6 +952,10 @@ def test_autonomous_status_text_output(
         claude_session_id="text-session",
         segment_count=5,
         max_turns=40,
+        last_call_attempt_count=4,
+        last_call_retry_count=3,
+        last_call_retry_exhausted=True,
+        last_call_retry_delays_seconds=[5.0, 15.0, 45.0],
     )
     save_autonomous_state(state, task_dir)
 
@@ -958,6 +976,10 @@ def test_autonomous_status_text_output(
     assert "Session: text-session" in captured.out
     assert "Segments: 5" in captured.out
     assert "Call attempts: 0" in captured.out
+    assert "API attempts: 4" in captured.out
+    assert "API retries: 3" in captured.out
+    assert "Retry exhausted: True" in captured.out
+    assert "Retry delays: 5, 15, 45" in captured.out
 
 
 # ── 额外测试: 重复 autonomous-start 被拒绝 ──

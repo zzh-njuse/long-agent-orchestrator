@@ -303,6 +303,66 @@ run_completion_audit
 
 ---
 
+### 5.5 Transient API retry
+
+Claude Code 调用增加了有限的瞬时 API 故障重试机制，但不改变
+LangGraph 的宏观阶段路由、提示词或文件协议。
+
+默认策略为：
+
+~~~text
+首次调用
+├── 成功：正常继续
+└── 瞬时错误
+    ├── 等待 5 秒后重试
+    ├── 再失败，等待 15 秒后重试
+    └── 再失败，等待 45 秒后进行最后一次重试
+~~~
+
+因此一次逻辑调用最多包含四次实际 Claude CLI 尝试。
+
+每次实际尝试都会：
+
+- 单独写入调用日志；
+- 单独累计预算调用次数、token 和费用；
+- 保留原有 process monitor 与 context guard；
+- 在失败结果返回 session ID 时，下一次重试续接该 session。
+
+自动重试范围包括：
+
+- 通用瞬时 `api_error`；
+- `rate_limited`。
+
+明确的认证、权限、套餐、额度、账号冻结和账号封禁错误不会自动重试。
+路由服务可能临时将可用模型报告为 selected model 或 model not found，
+因此不单独根据这类文案将错误判定为永久故障。
+
+重试耗尽后的处理取决于是否已有执行进展：
+
+~~~text
+retry_exhausted
+├── num_turns > 0
+│   └── 标记 api_retry_exhausted
+│       └── 使用 fresh-session finalizer 恢复
+└── num_turns 为 0 或缺失
+    └── blocked，等待人工处理
+~~~
+
+finalizer 自身发生 API 错误时不会再次递归进入 recovery，避免无限循环。
+Recovery 成功后会清除并立即持久化 recovery 状态。
+
+`autonomous-status` 会显示：
+
+- `API attempts`
+- `API retries`
+- `Retry exhausted`
+- `Retry delays`
+
+这些字段只描述最近一次逻辑调用。总实际调用量仍以预算中的 `Calls`
+为准。
+
+---
+
 ## 6. 保留的底层协议
 
 以下能力没有被重写，而是成为 LangGraph 节点调用的领域服务：
@@ -694,7 +754,7 @@ autonomous_recovery_runtime.py
 - [ ] 工作区干净；
 - [ ] 迁移文档已提交；
 - [ ] `git diff --check main...HEAD` 通过；
-- [ ] `uv run pytest -q` 为 438 passed；
+- [ ] `uv run pytest -q` 全量通过；
 - [ ] 迁移模块 Ruff 通过；
 - [ ] 迁移模块 Mypy 通过；
 - [ ] 无 `legacy` loop directive；

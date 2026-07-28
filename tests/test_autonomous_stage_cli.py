@@ -41,6 +41,20 @@ def _run_git(
     return completed.stdout.strip()
 
 
+
+@pytest.fixture(autouse=True)
+def _disable_transient_api_retry_sleep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Autonomous 测试保留重试次数，但不执行真实退避等待。"""
+
+    monkeypatch.setattr(
+        "long_agent_orchestrator.budgeted_claude_runner."
+        "BudgetedClaudeRunner._sleep",
+        lambda _self, _delay_seconds: None,
+    )
+
+
 def _initialize_repository(
     repository_path: Path,
 ) -> None:
@@ -330,6 +344,7 @@ def _make_fake_claude_api_error(
     tmp_path: Path,
     *,
     session_id: str = "api-error-session",
+    num_turns: int = 1,
 ) -> Path:
     """创建一个返回 API 错误的 fake Claude 脚本。"""
     return _make_fake_claude(
@@ -338,6 +353,7 @@ def _make_fake_claude_api_error(
         terminal_reason="api_error",
         is_error=True,
         subtype="error_api",
+        num_turns=num_turns,
         errors=["API error occurred"],
         exit_code=1,
     )
@@ -1256,15 +1272,18 @@ def test_C18_no_marker_does_not_auto_recovery(
     assert saved.recovery_attempted_stage is None
 
 
-def test_C19_api_error_does_not_auto_recovery(
+def test_C19_api_error_without_turns_stays_blocked(
     tmp_path: Path,
 ) -> None:
-    """API 错误不自动 recovery。"""
+    """无执行进展的 API 错误重试耗尽后保持 blocked。"""
     repository_path = tmp_path / "repo"
     _initialize_repository(repository_path)
 
     state_root = tmp_path / "state"
-    fake_claude = _make_fake_claude_api_error(tmp_path)
+    fake_claude = _make_fake_claude_api_error(
+        tmp_path,
+        num_turns=0,
+    )
 
     main(
         [
@@ -1289,6 +1308,10 @@ def test_C19_api_error_does_not_auto_recovery(
     assert saved.status == "blocked"
     assert saved.segment_count == 1
     assert saved.recovery_attempted_stage is None
+    assert saved.recovery_required is False
+    assert saved.last_call_attempt_count == 4
+    assert saved.last_call_retry_count == 3
+    assert saved.last_call_retry_exhausted is True
 
 
 def test_C20_finalizer_uses_fresh_session(
@@ -2941,6 +2964,10 @@ def test_F41_old_state_without_new_fields(
     assert loaded.task_id == "f41"
     # 新字段使用默认值
     assert loaded.recovery_attempted_stage is None
+    assert loaded.last_call_attempt_count == 0
+    assert loaded.last_call_retry_count == 0
+    assert loaded.last_call_retry_exhausted is False
+    assert loaded.last_call_retry_delays_seconds == []
 
 
 def test_continuous_missing_stage_result_uses_fresh_finalizer(
@@ -3072,3 +3099,175 @@ fi
     assert "--resume" not in lines[1]
     assert "--max-turns" in lines[1]
     assert "12" in lines[1]
+
+
+def test_api_retry_exhaustion_with_turns_uses_fresh_finalizer(
+    tmp_path: Path,
+) -> None:
+    """瞬时 API 错误重试耗尽且已有进展时，由 fresh finalizer 收尾。"""
+
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    call_count_file = tmp_path / "api_retry_recovery_calls.txt"
+    capture_file = tmp_path / "api_retry_recovery_args.txt"
+
+    result_writer = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+
+    script = tmp_path / "fake_api_retry_recovery.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+printf '%q ' "$@" >> "{capture_file}"
+echo >> "{capture_file}"
+
+if [ ! -f "{call_count_file}" ]; then
+    echo "0" > "{call_count_file}"
+fi
+
+COUNT=$(($(cat "{call_count_file}") + 1))
+echo "$COUNT" > "{call_count_file}"
+
+if [ "$COUNT" -le 4 ]; then
+    if [ "$COUNT" -eq 1 ]; then
+        echo "partial implementation" > partial.txt
+    fi
+
+    cat <<'JSON'
+{{
+  "is_error": true,
+  "terminal_reason": "api_error",
+  "subtype": "error_api",
+  "session_id": "development-api-session",
+  "num_turns": 2,
+  "total_cost_usd": 0.05,
+  "usage": {{
+    "input_tokens": 100,
+    "output_tokens": 10
+  }},
+  "result": "",
+  "errors": ["Temporary upstream API error"]
+}}
+JSON
+    exit 1
+fi
+
+mkdir -p docs/agent
+cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+The interrupted development stage was finalized successfully.
+
+## Completed this stage
+Preserved and reviewed the partial implementation.
+
+## Current architecture
+Minimal integration-test fixture.
+
+## Verification
+Verified partial.txt and the structured stage result.
+
+## Known issues
+None.
+
+## Next actions
+Continue with the next development stage.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-28T00:00:00+00:00_
+HANDOFF
+
+{result_writer}
+
+cat <<'JSON'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "fresh-finalizer-session",
+  "num_turns": 2,
+  "total_cost_usd": 0.1,
+  "usage": {{
+    "input_tokens": 200,
+    "output_tokens": 20
+  }},
+  "result": "Finalized interrupted development stage.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "api-retry-recovery",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test transient API retry recovery",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+        ]
+    )
+
+    task_dir = _task_dir(state_root, "api-retry-recovery")
+    saved = load_autonomous_state(task_dir)
+
+    assert saved is not None
+    assert saved.status == "paused"
+    assert saved.handoff_ready is True
+    assert saved.last_stage_result == "stage_complete"
+    assert saved.stage_count == 1
+
+    # 一次开发逻辑调用 + 一次 finalizer 逻辑调用。
+    assert saved.segment_count == 2
+
+    # 四次开发 API 尝试 + 一次 finalizer 调用。
+    assert saved.budget_usage.calls == 5
+    assert call_count_file.read_text(encoding="utf-8").strip() == "5"
+
+    assert saved.recovery_required is False
+    assert saved.recovery_attempt_count == 0
+    assert saved.recovery_last_failure is None
+
+    assert (
+        saved.last_development_session_id
+        == "development-api-session"
+    )
+    assert saved.last_finalizer_session_id == "fresh-finalizer-session"
+
+    argument_lines = (
+        capture_file.read_text(encoding="utf-8")
+        .strip()
+        .splitlines()
+    )
+
+    assert len(argument_lines) == 5
+
+    # 第一次开发调用是新 session。
+    assert "--resume" not in argument_lines[0]
+
+    # 后三次内部重试续接失败的开发 session。
+    for retry_args in argument_lines[1:4]:
+        assert "--resume" in retry_args
+        assert "development-api-session" in retry_args
+
+    # finalizer 必须使用全新 session。
+    finalizer_args = argument_lines[4]
+    assert "--resume" not in finalizer_args
+    assert "development-api-session" not in finalizer_args
