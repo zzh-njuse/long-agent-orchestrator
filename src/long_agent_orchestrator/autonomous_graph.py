@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -12,11 +12,7 @@ from long_agent_orchestrator.autonomous_routing import (
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
 
-AutonomousLoopDirective = Literal[
-    "legacy",
-    "break",
-    "continue",
-]
+AutonomousLoopDirective = Literal["break", "continue"]
 
 
 class AutonomousGraphState(TypedDict):
@@ -27,7 +23,7 @@ class AutonomousGraphState(TypedDict):
     max_stages: int
     next_action: AutonomousNextAction | None
     reached_node: AutonomousNextAction | None
-    loop_directive: NotRequired[AutonomousLoopDirective]
+    loop_directive: AutonomousLoopDirective
 
 
 def create_autonomous_graph_state(
@@ -50,7 +46,7 @@ def create_autonomous_graph_state(
         max_stages=max_stages,
         next_action=None,
         reached_node=None,
-        loop_directive="legacy",
+        loop_directive="break",
     )
 
 
@@ -67,7 +63,7 @@ def _decide_next_action(
 
     return {
         "next_action": action,
-        "loop_directive": "legacy",
+        "loop_directive": "break",
     }
 
 
@@ -82,19 +78,6 @@ def _route_after_decision(
         raise RuntimeError("next_action was not set by the decision node")
 
     return action
-
-
-def _mark_selected_action(
-    state: AutonomousGraphState,
-) -> dict[str, object]:
-    """Record which placeholder action node LangGraph reached."""
-
-    action = state["next_action"]
-
-    if action is None:
-        raise RuntimeError("action node reached without next_action")
-
-    return {"reached_node": action}
 
 
 def _stop_loop(
@@ -152,10 +135,10 @@ def default_autonomous_graph_action_handlers() -> AutonomousGraphActionHandlers:
 
     return AutonomousGraphActionHandlers(
         stop=_stop_loop,
-        handle_waiting_input=_mark_selected_action,
-        run_completion_audit=_mark_selected_action,
-        run_development_stage=_mark_selected_action,
-        run_recovery=_mark_selected_action,
+        handle_waiting_input=_stop_loop,
+        run_completion_audit=_stop_loop,
+        run_development_stage=_stop_loop,
+        run_recovery=_stop_loop,
         stop_unhandled=_stop_loop,
         pause_max_stages=_pause_max_stages,
     )

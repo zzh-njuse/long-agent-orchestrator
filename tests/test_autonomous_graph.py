@@ -216,7 +216,7 @@ def test_stop_nodes_request_outer_loop_break(
     assert result["loop_directive"] == "break"
 
 
-def test_development_route_keeps_legacy_execution() -> None:
+def test_default_development_handler_fails_closed() -> None:
     autonomous_state = _state(
         handoff_ready=True,
         last_stage_result="stage_complete",
@@ -231,4 +231,17 @@ def test_development_route_keeps_legacy_execution() -> None:
     result = build_autonomous_graph().compile().invoke(graph_input)
 
     assert result["next_action"] == "run_development_stage"
-    assert result["loop_directive"] == "legacy"
+    assert result["loop_directive"] == "break"
+
+
+def test_loop_directive_excludes_legacy_value() -> None:
+    from typing import get_args
+
+    from long_agent_orchestrator.autonomous_graph import (
+        AutonomousLoopDirective,
+    )
+
+    assert get_args(AutonomousLoopDirective) == (
+        "break",
+        "continue",
+    )

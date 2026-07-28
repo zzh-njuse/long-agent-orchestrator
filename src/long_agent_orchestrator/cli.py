@@ -2125,7 +2125,9 @@ def _continuous_loop(
             break
 
         raise RuntimeError(
-            "Autonomous Graph returned legacy loop directive "
+            "Autonomous Graph returned unsupported "
+            "loop directive "
+            f"{graph_step.loop_directive!r} "
             f"for action {graph_step.next_action!r}"
         )
 

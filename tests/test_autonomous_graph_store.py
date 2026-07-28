@@ -153,38 +153,6 @@ def test_autonomous_graph_database_path(
     assert autonomous_graph_database_path(tmp_path) == (tmp_path / "autonomous-graph.sqlite3")
 
 
-def test_graph_decision_helper_returns_checkpointed_action(
-    tmp_path: Path,
-) -> None:
-    from long_agent_orchestrator.autonomous_graph_store import (
-        autonomous_graph_database_path,
-        decide_autonomous_next_action_with_graph,
-    )
-
-    autonomous_state = _state(
-        handoff_ready=False,
-        last_stage_result="max_turns",
-    )
-
-    action = decide_autonomous_next_action_with_graph(
-        autonomous_state=autonomous_state,
-        stages_started=1,
-        max_stages=3,
-        task_directory=tmp_path,
-    )
-
-    assert action == "run_recovery"
-
-    loaded = load_autonomous_graph_state(
-        task_id=autonomous_state.task_id,
-        database_path=autonomous_graph_database_path(tmp_path),
-    )
-
-    assert loaded is not None
-    assert loaded["next_action"] == "run_recovery"
-    assert loaded["reached_node"] == "run_recovery"
-
-
 def test_control_step_returns_graph_transitioned_state(
     tmp_path: Path,
 ) -> None:

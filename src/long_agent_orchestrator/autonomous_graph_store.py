@@ -183,30 +183,6 @@ def run_autonomous_graph_control_step(
     return AutonomousGraphStepResult(
         next_action=next_action,
         autonomous_state=result["autonomous_state"],
-        loop_directive=result.get(
-            "loop_directive",
-            "legacy",
-        ),
+        loop_directive=result["loop_directive"],
         stages_started=result["stages_started"],
     )
-
-
-def decide_autonomous_next_action_with_graph(
-    *,
-    autonomous_state: AutonomousState,
-    stages_started: int,
-    max_stages: int,
-    task_directory: Path,
-    action_handlers: AutonomousGraphActionHandlers | None = None,
-) -> AutonomousNextAction:
-    """Compatibility wrapper returning only the selected action."""
-
-    result = run_autonomous_graph_control_step(
-        autonomous_state=autonomous_state,
-        stages_started=stages_started,
-        max_stages=max_stages,
-        task_directory=task_directory,
-        action_handlers=action_handlers,
-    )
-
-    return result.next_action
