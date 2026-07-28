@@ -52,6 +52,7 @@ def test_continuous_loop_routes_through_langgraph(
     assert checkpoint is not None
     assert checkpoint["next_action"] == "stop"
     assert checkpoint["reached_node"] == "stop"
+    assert checkpoint["loop_directive"] == "break"
 
 
 def test_continuous_loop_uses_graph_pause_transition(

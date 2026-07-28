@@ -10,6 +10,7 @@ from pydantic import TypeAdapter
 from long_agent_orchestrator.autonomous_graph import (
     AutonomousGraphActionHandlers,
     AutonomousGraphState,
+    AutonomousLoopDirective,
     build_autonomous_graph,
     create_autonomous_graph_state,
 )
@@ -29,6 +30,7 @@ class AutonomousGraphStepResult:
 
     next_action: AutonomousNextAction
     autonomous_state: AutonomousState
+    loop_directive: AutonomousLoopDirective
 
 
 def _normalize_task_id(task_id: str) -> str:
@@ -180,6 +182,10 @@ def run_autonomous_graph_control_step(
     return AutonomousGraphStepResult(
         next_action=next_action,
         autonomous_state=result["autonomous_state"],
+        loop_directive=result.get(
+            "loop_directive",
+            "legacy",
+        ),
     )
 
 

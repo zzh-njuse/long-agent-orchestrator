@@ -1908,11 +1908,19 @@ def _continuous_loop(
         state = graph_step.autonomous_state
         next_action = graph_step.next_action
 
-        # 1. 终态先退出
-        if next_action == "stop":
+        # Graph 控制无需进入旧分支的外层循环行为。
+        if graph_step.loop_directive == "break":
+            if next_action == "pause_max_stages":
+                save_autonomous_state(
+                    state,
+                    task_directory,
+                )
             break
 
-        # 2. waiting_input 必须优先处理，即使 max_stages 已耗尽
+        if graph_step.loop_directive == "continue":
+            continue
+
+        # waiting_input 必须优先处理，即使 max_stages 已耗尽
         if next_action == "handle_waiting_input":
             result = handle_waiting_input(
                 task_directory=task_directory,
@@ -1981,11 +1989,6 @@ def _continuous_loop(
                 continue
             # 审计未闭环、计划无效或验证失败时保持持久化状态，
             # 不在同一 continuous 调用里反复烧模型请求。
-            break
-
-        # 4. max_stages 仅阻止启动新开发阶段
-        if next_action == "pause_max_stages":
-            save_autonomous_state(state, task_directory)
             break
 
         # 确定是否需要启动新 session

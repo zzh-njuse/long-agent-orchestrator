@@ -132,6 +132,7 @@ def test_pause_node_transitions_autonomous_state() -> None:
 
     assert result["next_action"] == "pause_max_stages"
     assert result["reached_node"] == "pause_max_stages"
+    assert result["loop_directive"] == "break"
     assert result["autonomous_state"].status == "paused"
 
     # Graph 节点应复制状态，不能原地修改调用方对象。
@@ -187,3 +188,47 @@ def test_graph_accepts_injected_action_handler() -> None:
     assert result["next_action"] == "run_recovery"
     assert result["reached_node"] == "run_recovery"
     assert result["max_stages"] == 99
+
+
+@pytest.mark.parametrize(
+    "state_updates",
+    [
+        {"status": "completed"},
+        {
+            "handoff_ready": False,
+            "last_stage_result": "handoff_invalid",
+        },
+    ],
+)
+def test_stop_nodes_request_outer_loop_break(
+    state_updates: dict[str, Any],
+) -> None:
+    autonomous_state = _state(**state_updates)
+
+    graph_input = create_autonomous_graph_state(
+        autonomous_state=autonomous_state,
+        stages_started=0,
+        max_stages=3,
+    )
+
+    result = build_autonomous_graph().compile().invoke(graph_input)
+
+    assert result["loop_directive"] == "break"
+
+
+def test_development_route_keeps_legacy_execution() -> None:
+    autonomous_state = _state(
+        handoff_ready=True,
+        last_stage_result="stage_complete",
+    )
+
+    graph_input = create_autonomous_graph_state(
+        autonomous_state=autonomous_state,
+        stages_started=0,
+        max_stages=3,
+    )
+
+    result = build_autonomous_graph().compile().invoke(graph_input)
+
+    assert result["next_action"] == "run_development_stage"
+    assert result["loop_directive"] == "legacy"

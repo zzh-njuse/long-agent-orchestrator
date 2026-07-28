@@ -8,6 +8,7 @@ import pytest
 from long_agent_orchestrator.autonomous_graph_store import (
     load_autonomous_graph_state,
     make_autonomous_graph_config,
+    run_autonomous_graph_control_step,
     run_autonomous_graph_once,
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
@@ -280,3 +281,21 @@ def test_control_step_executes_injected_handler_and_persists_result(
     assert loaded["reached_node"] == "run_recovery"
     assert loaded["autonomous_state"].status == "blocked"
     assert loaded["autonomous_state"].last_error == "custom recovery handler ran"
+
+
+def test_control_step_returns_loop_directive(
+    tmp_path: Path,
+) -> None:
+    autonomous_state = _state(
+        status="completed",
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=autonomous_state,
+        stages_started=0,
+        max_stages=3,
+        task_directory=tmp_path,
+    )
+
+    assert result.next_action == "stop"
+    assert result.loop_directive == "break"

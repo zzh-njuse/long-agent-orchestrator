@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -11,6 +11,12 @@ from long_agent_orchestrator.autonomous_routing import (
     decide_autonomous_next_action,
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
+
+AutonomousLoopDirective = Literal[
+    "legacy",
+    "break",
+    "continue",
+]
 
 
 class AutonomousGraphState(TypedDict):
@@ -21,6 +27,7 @@ class AutonomousGraphState(TypedDict):
     max_stages: int
     next_action: AutonomousNextAction | None
     reached_node: AutonomousNextAction | None
+    loop_directive: NotRequired[AutonomousLoopDirective]
 
 
 def create_autonomous_graph_state(
@@ -43,6 +50,7 @@ def create_autonomous_graph_state(
         max_stages=max_stages,
         next_action=None,
         reached_node=None,
+        loop_directive="legacy",
     )
 
 
@@ -57,7 +65,10 @@ def _decide_next_action(
         max_stages=state["max_stages"],
     )
 
-    return {"next_action": action}
+    return {
+        "next_action": action,
+        "loop_directive": "legacy",
+    }
 
 
 def _route_after_decision(
@@ -86,6 +97,22 @@ def _mark_selected_action(
     return {"reached_node": action}
 
 
+def _stop_loop(
+    state: AutonomousGraphState,
+) -> dict[str, object]:
+    """Tell the outer continuous loop to stop."""
+
+    action = state["next_action"]
+
+    if action is None:
+        raise RuntimeError("stop node reached without next_action")
+
+    return {
+        "reached_node": action,
+        "loop_directive": "break",
+    }
+
+
 def _pause_max_stages(
     state: AutonomousGraphState,
 ) -> dict[str, object]:
@@ -97,6 +124,7 @@ def _pause_max_stages(
     return {
         "autonomous_state": paused_state,
         "reached_node": "pause_max_stages",
+        "loop_directive": "break",
     }
 
 
@@ -122,12 +150,12 @@ def default_autonomous_graph_action_handlers() -> AutonomousGraphActionHandlers:
     """Return placeholder handlers used during incremental migration."""
 
     return AutonomousGraphActionHandlers(
-        stop=_mark_selected_action,
+        stop=_stop_loop,
         handle_waiting_input=_mark_selected_action,
         run_completion_audit=_mark_selected_action,
         run_development_stage=_mark_selected_action,
         run_recovery=_mark_selected_action,
-        stop_unhandled=_mark_selected_action,
+        stop_unhandled=_stop_loop,
     )
 
 
