@@ -209,3 +209,74 @@ def test_control_step_returns_graph_transitioned_state(
 
     # 输入对象不能被 Graph 原地修改。
     assert autonomous_state.status == "running"
+
+
+def test_control_step_executes_injected_handler_and_persists_result(
+    tmp_path: Path,
+) -> None:
+    from long_agent_orchestrator.autonomous_graph import (
+        AutonomousGraphActionHandlers,
+        AutonomousGraphState,
+        default_autonomous_graph_action_handlers,
+    )
+    from long_agent_orchestrator.autonomous_graph_store import (
+        autonomous_graph_database_path,
+        run_autonomous_graph_control_step,
+    )
+
+    def custom_recovery_handler(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        assert state["next_action"] == "run_recovery"
+
+        blocked_state = state["autonomous_state"].model_copy(deep=True)
+        blocked_state.status = "blocked"
+        blocked_state.last_error = "custom recovery handler ran"
+
+        return {
+            "autonomous_state": blocked_state,
+            "reached_node": "run_recovery",
+        }
+
+    defaults = default_autonomous_graph_action_handlers()
+
+    handlers = AutonomousGraphActionHandlers(
+        stop=defaults.stop,
+        handle_waiting_input=(defaults.handle_waiting_input),
+        run_completion_audit=(defaults.run_completion_audit),
+        run_development_stage=(defaults.run_development_stage),
+        run_recovery=custom_recovery_handler,
+        stop_unhandled=defaults.stop_unhandled,
+    )
+
+    autonomous_state = _state(
+        task_id="injected-handler-task",
+        status="paused",
+        handoff_ready=False,
+        last_stage_result="max_turns",
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=autonomous_state,
+        stages_started=1,
+        max_stages=3,
+        task_directory=tmp_path,
+        action_handlers=handlers,
+    )
+
+    assert result.next_action == "run_recovery"
+    assert result.autonomous_state.status == "blocked"
+    assert result.autonomous_state.last_error == "custom recovery handler ran"
+
+    assert autonomous_state.status == "paused"
+    assert autonomous_state.last_error is None
+
+    loaded = load_autonomous_graph_state(
+        task_id=autonomous_state.task_id,
+        database_path=autonomous_graph_database_path(tmp_path),
+    )
+
+    assert loaded is not None
+    assert loaded["reached_node"] == "run_recovery"
+    assert loaded["autonomous_state"].status == "blocked"
+    assert loaded["autonomous_state"].last_error == "custom recovery handler ran"

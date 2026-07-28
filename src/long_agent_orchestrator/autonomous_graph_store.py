@@ -8,6 +8,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import TypeAdapter
 
 from long_agent_orchestrator.autonomous_graph import (
+    AutonomousGraphActionHandlers,
     AutonomousGraphState,
     build_autonomous_graph,
     create_autonomous_graph_state,
@@ -66,6 +67,7 @@ def run_autonomous_graph_once(
     max_stages: int,
     database_path: Path,
     recursion_limit: int = 20,
+    action_handlers: AutonomousGraphActionHandlers | None = None,
 ) -> AutonomousGraphState:
     """Run and checkpoint one autonomous routing decision."""
 
@@ -88,7 +90,9 @@ def run_autonomous_graph_once(
     )
 
     with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
-        graph = build_autonomous_graph().compile(
+        graph = build_autonomous_graph(
+            action_handlers=action_handlers,
+        ).compile(
             checkpointer=checkpointer,
         )
 
@@ -152,6 +156,7 @@ def run_autonomous_graph_control_step(
     stages_started: int,
     max_stages: int,
     task_directory: Path,
+    action_handlers: AutonomousGraphActionHandlers | None = None,
 ) -> AutonomousGraphStepResult:
     """Persist and return one autonomous Graph control step."""
 
@@ -160,6 +165,7 @@ def run_autonomous_graph_control_step(
         stages_started=stages_started,
         max_stages=max_stages,
         database_path=autonomous_graph_database_path(task_directory),
+        action_handlers=action_handlers,
     )
 
     next_action = result["next_action"]
@@ -183,6 +189,7 @@ def decide_autonomous_next_action_with_graph(
     stages_started: int,
     max_stages: int,
     task_directory: Path,
+    action_handlers: AutonomousGraphActionHandlers | None = None,
 ) -> AutonomousNextAction:
     """Compatibility wrapper returning only the selected action."""
 
@@ -191,6 +198,7 @@ def decide_autonomous_next_action_with_graph(
         stages_started=stages_started,
         max_stages=max_stages,
         task_directory=task_directory,
+        action_handlers=action_handlers,
     )
 
     return result.next_action
