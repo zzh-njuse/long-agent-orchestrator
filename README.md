@@ -224,3 +224,13 @@ git clean
 The outer wrapper owns task state and recovery. Required project policy should
 remain in checked-in documentation rather than relying only on conversational
 memory.
+
+## Autonomous LangGraph migration
+
+The Autonomous continuous control loop is orchestrated by LangGraph with
+SQLite checkpoints and injectable runtime action handlers.
+
+See
+[Autonomous LangGraph 迁移设计与运行手册](docs/autonomous-langgraph-migration.md)
+for the architecture, migration history, validation strategy, and merge
+checklist.

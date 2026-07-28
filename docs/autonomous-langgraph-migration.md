@@ -1,0 +1,736 @@
+# Autonomous LangGraph 迁移设计与运行手册
+
+> 状态：主循环迁移完成  
+> 迁移分支：`refactor/autonomous-langgraph`  
+> 基线提交：`18d1169`  
+> 最终验收：438 tests passed  
+> 文档日期：2026-07-28
+
+## 1. 迁移目标
+
+本次改造将 Autonomous 原先由 `cli.py` 中自定义 `while/if`
+结构承担的宏观控制逻辑迁移到 LangGraph。
+
+迁移前，CLI 同时负责：
+
+- 判断下一步动作；
+- 处理人工输入；
+- 执行开发阶段；
+- 执行完成度审计；
+- 执行恢复 finalizer；
+- 判断阶段上限；
+- 决定循环继续或退出；
+- 保存运行状态。
+
+迁移后：
+
+- LangGraph 负责路由、动作节点执行和循环控制；
+- SQLite checkpointer 保存 Graph checkpoint；
+- CLI 负责构造运行时依赖并调用 Graph control step；
+- 原有 Claude Code 执行、计划协议、交接验证和人工决策机制继续作为领域能力保留。
+
+核心原则：
+
+> 迁移宏观控制权，不重写已经稳定的底层执行协议。
+
+---
+
+## 2. 架构变化
+
+### 2.1 迁移前
+
+~~~text
+CLI _continuous_loop()
+├── 判断 AutonomousState
+├── 处理 waiting_input
+├── 判断 max_stages
+├── 执行 completion audit
+├── 执行 development stage
+├── 执行 recovery
+└── continue / break
+~~~
+
+### 2.2 迁移后
+
+~~~text
+CLI 创建 Runtime Handlers
+        ↓
+run_autonomous_graph_control_step()
+        ↓
+LangGraph decide_next_action
+        ↓
+条件路由
+├── stop
+├── pause_max_stages
+├── handle_waiting_input
+├── run_completion_audit
+├── run_development_stage
+├── run_recovery
+└── stop_unhandled
+        ↓
+SQLite Checkpoint
+        ↓
+返回 AutonomousGraphStepResult
+├── autonomous_state
+├── stages_started
+├── next_action
+└── loop_directive
+        ↓
+CLI 根据 continue / break 控制外层循环
+~~~
+
+当前 `_continuous_loop()` 只承担：
+
+1. 创建运行时 Action Handlers；
+2. 调用 LangGraph control step；
+3. 接收更新后的状态和阶段计数；
+4. 根据 `loop_directive` 继续或退出。
+
+CLI 不再包含具体 Autonomous 动作的业务分支。
+
+---
+
+## 3. 核心模块
+
+### 3.1 `autonomous_routing.py`
+
+负责纯路由决策。
+
+输入：
+
+- `AutonomousState`
+- `stages_started`
+- `max_stages`
+
+输出：
+
+- `AutonomousNextAction`
+
+该模块不执行文件写入、Claude 调用或其他副作用，因此可以独立进行单元测试。
+
+### 3.2 `autonomous_graph.py`
+
+负责定义：
+
+- `AutonomousGraphState`
+- LangGraph 节点；
+- 条件边；
+- Action Handler 接口；
+- 默认 fail-closed handler；
+- `loop_directive` 类型。
+
+核心 Graph 状态包括：
+
+~~~text
+autonomous_state
+stages_started
+max_stages
+next_action
+reached_node
+loop_directive
+~~~
+
+`loop_directive` 只有两个合法值：
+
+~~~text
+continue
+break
+~~~
+
+当前节点如下：
+
+| 节点 | 作用 |
+|---|---|
+| `decide_next_action` | 根据状态选择下一动作 |
+| `stop` | 终态退出 |
+| `pause_max_stages` | 达到阶段额度后暂停并持久化 |
+| `handle_waiting_input` | 读取并处理人工决策 |
+| `run_completion_audit` | 执行计划完成度审计 |
+| `run_development_stage` | 启动一个正常开发阶段 |
+| `run_recovery` | 执行一次独立 finalizer 恢复 |
+| `stop_unhandled` | 未支持状态下安全退出 |
+
+默认 handler 采用 fail-closed 策略。运行时动作没有注入时，Graph
+不会误启动 Claude Code 或修改仓库。
+
+### 3.3 `autonomous_graph_handlers.py`
+
+负责将具体任务的运行时依赖绑定到 Graph 节点。
+
+主要注入能力：
+
+- waiting-input handler；
+- completion-audit handler；
+- development-stage handler；
+- recovery handler；
+- AutonomousState 保存函数；
+- Claude executable；
+- max turns；
+- human wait timeout；
+- task directory；
+- repository path。
+
+Graph Builder 不直接依赖 CLI 内部函数，而是通过
+`AutonomousGraphActionHandlers` 接收具体实现。
+
+这样可以：
+
+- 独立测试 Graph 拓扑；
+- 在测试中替换副作用；
+- 避免测试启动真实 Claude Code；
+- 逐步将领域函数从 CLI 拆分到独立模块。
+
+### 3.4 `autonomous_graph_store.py`
+
+负责 Graph 编译、运行和 checkpoint 持久化。
+
+关键行为：
+
+- 使用 LangGraph `SqliteSaver`；
+- checkpoint 数据库路径：
+
+~~~text
+<task_directory>/autonomous-graph.sqlite3
+~~~
+
+- Graph thread ID 使用 Autonomous `task_id`；
+- 每次 control step 返回：
+
+~~~text
+next_action
+autonomous_state
+loop_directive
+stages_started
+~~~
+
+### 3.5 `cli.py`
+
+CLI 当前保留：
+
+- 命令参数解析；
+- 任务锁管理；
+- Claude Code subprocess 调用；
+- Autonomous 领域执行函数；
+- 构造运行时 handlers；
+- 调用 LangGraph control step；
+- 对 `continue` 和 `break` 做循环响应。
+
+以下逻辑已经从 `_continuous_loop()` 删除：
+
+- waiting-input 分支；
+- completion-audit 分支；
+- development-stage 分支；
+- recovery 分支；
+- stage-limit 持久化；
+- 基于动作名的循环控制。
+
+---
+
+## 4. 持久化设计
+
+当前同时保留两种持久化机制。
+
+| 持久化 | 作用 |
+|---|---|
+| SQLite LangGraph checkpoint | 保存 Graph 控制流、节点输出和恢复状态 |
+| `autonomous-state.json` | 保存现有 Autonomous 领域状态和兼容协议 |
+
+二者暂时不合并。
+
+原因是 `autonomous-state.json` 仍被以下逻辑使用：
+
+- CLI 命令；
+- 阶段恢复；
+- 人工决策；
+- finalizer；
+- 现有测试和外部工具。
+
+LangGraph checkpoint 负责控制流恢复，而 JSON 状态继续承担领域状态协议。
+
+---
+
+## 5. 主要状态流转
+
+### 5.1 Development Stage
+
+~~~text
+run_development_stage
+→ 准备下一计划阶段
+→ 生成新阶段 Prompt
+→ 保存阶段快照
+→ 启动全新 Claude Code session
+→ 更新 stages_started
+→ 验证 STAGE_RESULT / HANDOFF
+→ 更新计划进度
+→ 检查人工决策
+→ 必要时执行一次 recovery
+→ 返回 continue 或 break
+~~~
+
+### 5.2 Recovery
+
+~~~text
+run_recovery
+→ 判断当前阶段是否允许恢复
+→ 启动独立 fresh-session finalizer
+→ 检查恢复后的 handoff
+→ 检查人工决策
+→ 成功则继续
+→ 仍无有效 handoff 则暂停并退出
+~~~
+
+### 5.3 Waiting Input
+
+~~~text
+handle_waiting_input
+→ 读取 pending / resolution
+→ 状态损坏则 blocked
+→ 决策完成则记录 decision source
+→ 恢复 development 或 completion audit
+→ 检查阶段额度
+→ 返回 continue 或 break
+~~~
+
+### 5.4 Completion Audit
+
+~~~text
+run_completion_audit
+→ 执行一次完成度审计
+→ completed：break
+→ waiting_input：continue
+→ paused / blocked：break
+~~~
+
+---
+
+## 6. 保留的底层协议
+
+以下能力没有被重写，而是成为 LangGraph 节点调用的领域服务：
+
+- Claude Code CLI subprocess；
+- `PLAN.json`；
+- `STAGE_RESULT.json`；
+- `HANDOFF.md`；
+- 阶段开始前工作区快照；
+- 阶段结果解析；
+- handoff 完整性验证；
+- 持久化计划进度；
+- pending human decision 文件；
+- human resolution 文件；
+- finalizer recovery；
+- `AutonomousState` JSON；
+- 任务锁和锁生命周期。
+
+LangGraph 负责“下一步做什么”，原有领域服务负责“这一步具体怎么做”。
+
+---
+
+## 7. 关键设计决策
+
+### 7.1 Action Handler 注入
+
+没有把 CLI、文件系统和 Claude Code 依赖直接写入 Graph Builder。
+
+这样做可以：
+
+- 独立验证 Graph；
+- 替换节点副作用；
+- 避免测试启动真实进程；
+- 支持未来的模块拆分；
+- 保持 LangGraph 拓扑与领域执行解耦。
+
+### 7.2 显式节点 Wrapper
+
+直接把 dataclass 中保存的通用 `Callable` 传给
+`StateGraph.add_node()` 时，Mypy 无法满足 LangGraph 的节点 Protocol，
+曾将输入类型推断为 `Never`。
+
+最终使用显式 wrapper：
+
+~~~python
+def run_recovery_node(
+    state: AutonomousGraphState,
+) -> dict[str, object]:
+    return handlers.run_recovery(state)
+~~~
+
+这样：
+
+- LangGraph 能识别标准节点签名；
+- Mypy 能正确推断输入类型；
+- handler 注入仍然保留；
+- 不需要使用 `type: ignore`。
+
+### 7.3 Fail-closed 默认行为
+
+未注入运行时 handler 时，默认节点安全退出，不执行真实副作用。
+
+可避免：
+
+- 测试误启动 Claude；
+- Graph 配置不完整时修改仓库；
+- 未支持状态进入无限循环。
+
+### 7.4 分阶段迁移
+
+迁移顺序为：
+
+~~~text
+纯路由
+→ Graph 骨架
+→ SQLite checkpoint
+→ CLI 接入 Graph
+→ stage-limit 状态转换
+→ Action Handler 注入
+→ loop directive
+→ waiting_input
+→ completion audit
+→ development stage
+→ recovery
+→ stage-limit 持久化
+→ legacy 清理
+→ 完整控制循环测试
+~~~
+
+每一步均保持全量测试通过，避免一次性重写整个状态机。
+
+---
+
+## 8. 测试策略
+
+### 8.1 测试数量
+
+迁移前：
+
+~~~text
+393 passed
+~~~
+
+迁移完成后：
+
+~~~text
+438 passed
+~~~
+
+净增加 45 个测试。
+
+### 8.2 测试层次
+
+#### 纯路由测试
+
+验证不同 `AutonomousState` 到 `AutonomousNextAction` 的映射。
+
+#### Graph 测试
+
+验证：
+
+- 条件路由；
+- 节点到达；
+- loop directive；
+- stage-limit 状态转换；
+- 默认 fail-closed 行为；
+- handler 注入。
+
+#### Store 测试
+
+验证：
+
+- SQLite checkpoint；
+- thread ID；
+- control-step 返回值；
+- handler 状态持久化；
+- 阶段计数传递。
+
+#### Runtime Handler 测试
+
+验证：
+
+- waiting-input；
+- completion audit；
+- development stage；
+- recovery；
+- stage-limit persistence；
+- 输入状态对象不被原地修改。
+
+#### CLI 集成测试
+
+验证：
+
+- completed 状态通过 Graph 退出；
+- max-stages 通过 Graph 暂停；
+- checkpoint 内容；
+- continuous loop 期间任务锁保持。
+
+#### 完整控制循环测试
+
+最终集成测试在同一次 `_continuous_loop()` 中经过：
+
+~~~text
+run_recovery
+→ handle_waiting_input
+→ run_development_stage
+→ run_completion_audit
+→ completed
+~~~
+
+同时验证：
+
+- handler 调用顺序；
+- `stages_started` 跨轮传递；
+- AutonomousState 跨节点更新；
+- human decision source；
+- 最终 SQLite checkpoint；
+- 最终 completed 状态。
+
+---
+
+## 9. 验证命令
+
+全量测试：
+
+~~~bash
+uv run pytest -q
+~~~
+
+当前预期：
+
+~~~text
+438 passed
+~~~
+
+迁移模块 Ruff：
+
+~~~bash
+uv run ruff check \
+  src/long_agent_orchestrator/autonomous_graph.py \
+  src/long_agent_orchestrator/autonomous_graph_handlers.py \
+  src/long_agent_orchestrator/autonomous_graph_store.py \
+  src/long_agent_orchestrator/autonomous_routing.py
+~~~
+
+迁移模块 Mypy：
+
+~~~bash
+uv run mypy \
+  src/long_agent_orchestrator/autonomous_graph.py \
+  src/long_agent_orchestrator/autonomous_graph_handlers.py \
+  src/long_agent_orchestrator/autonomous_graph_store.py \
+  src/long_agent_orchestrator/autonomous_routing.py
+~~~
+
+项目仍存在迁移前的历史 Ruff/Mypy 技术债，因此当前验收原则为：
+
+- 全量 pytest 不回退；
+- 新增和修改的迁移模块通过 Ruff；
+- 新增和修改的迁移模块通过 Mypy；
+- 不在本次迁移中全局清理历史静态检查问题。
+
+---
+
+## 10. 迁移提交记录
+
+| 提交 | 内容 |
+|---|---|
+| `8f43177` | 提取纯 Autonomous 路由决策 |
+| `5ba3093` | 建立 LangGraph 路由骨架 |
+| `52cd7c0` | 增加 SQLite checkpoint |
+| `072505d` | CLI 路由接入 LangGraph |
+| `ac6c42c` | stage-limit 状态转换进入 Graph |
+| `02ca0da` | 增加可注入 Action Handlers |
+| `8b3f98e` | Handler 贯通 Store 层 |
+| `8deba7f` | Graph 接管 loop directive |
+| `ea93db8` | waiting-input 迁入 Graph |
+| `2badfce` | completion audit 迁入 Graph |
+| `63d5a84` | development stage 迁入 Graph |
+| `a9ee43f` | recovery 迁入 Graph |
+| `ef5c914` | stage-limit 持久化迁入 Graph |
+| `cd2fb65` | 删除 legacy 路径 |
+| `677c038` | 增加完整控制循环集成测试 |
+
+---
+
+## 11. 迁移中遇到的问题
+
+### 11.1 LangGraph 泛型被推断为 `Never`
+
+表现：
+
+~~~text
+Argument 2 to add_node has incompatible type ...
+expected _Node[Never]
+~~~
+
+原因：
+
+- handler 存储在 dataclass 字段中；
+- Mypy 无法将通用 `Callable` 与 LangGraph 的节点 Protocol 对齐。
+
+解决：
+
+- 添加显式节点 wrapper；
+- 明确 `AutonomousGraphState` 输入；
+- 不使用 `type: ignore`。
+
+### 11.2 精确字符串补丁脆弱
+
+脚本失败的主要原因：
+
+- Ruff 改变函数签名换行；
+- 相同代码片段在文件中出现多次；
+- 使用整块字符串作为唯一定位条件。
+
+后续修改原则：
+
+1. 优先按函数或类范围定位；
+2. 脚本在写盘前完成全部验证；
+3. 修改脚本应当幂等；
+4. 大段独立模块优先完整覆盖；
+5. 复杂源码修改考虑 AST/CST 工具。
+
+### 11.3 CLI 格式化噪声
+
+对 `cli.py` 执行全文件 `ruff format` 会产生大量无关 diff。
+
+本次采用：
+
+- CLI 只做局部文本修改；
+- 不格式化整个 `cli.py`；
+- 每次提交前单独检查 CLI diff。
+
+### 11.4 意外生成 Diff 文件
+
+一次 Shell 引号错误生成了：
+
+~~~text
+tage into LangGraph"
+~~~
+
+该文件实际包含 `git diff` 输出，未被 Git 跟踪，确认后已删除。
+
+后续要求：
+
+- 提交信息使用成对引号；
+- diff 重定向使用明确路径；
+- 提交前检查 `git status --short`。
+
+---
+
+## 12. 当前限制与后续方向
+
+### 12.1 Graph Runtime 生命周期
+
+当前每个 control step 会创建 checkpointer、编译 Graph 并运行一次。
+
+后续可以根据性能数据评估：
+
+- 一次 continuous loop 内复用已编译 Graph；
+- 复用 SQLite checkpointer；
+- 减少重复构建开销。
+
+没有性能数据前不提前优化。
+
+### 12.2 LangGraph 原生 Interrupt
+
+人工输入仍使用现有 pending/resolution 文件协议。
+
+未来可以研究：
+
+- LangGraph `interrupt()`；
+- checkpoint resume；
+- CLI 和文件协议兼容；
+- 非交互环境下 fallback。
+
+替换前必须保证现有人工决策机制的审计性和可恢复性不下降。
+
+### 12.3 可观测性
+
+后续建议增加：
+
+- 节点开始、结束和耗时日志；
+- checkpoint revision；
+- action transition history；
+- task ID 与 Claude session ID 关联；
+- 长阶段健康状态；
+- 可选 tracing 接入。
+
+### 12.4 领域模块拆分
+
+目前 development、audit 和 recovery 的领域函数仍位于 `cli.py`。
+
+后续可移动到：
+
+~~~text
+autonomous_stage_runtime.py
+autonomous_audit_runtime.py
+autonomous_recovery_runtime.py
+~~~
+
+该调整只做职责拆分，不改变 Graph 路由行为。
+
+### 12.5 真实任务回归
+
+合并后至少验证三类真实任务：
+
+1. 单阶段正常完成；
+2. 多阶段持续开发并完成；
+3. 缺失 handoff，触发 recovery 或人工决策。
+
+需要记录：
+
+- 最终 Autonomous 状态；
+- Graph checkpoint；
+- `autonomous-state.json`；
+- Claude session；
+- 实际阶段数量；
+- 是否出现重复执行；
+- 是否可以从中断状态恢复。
+
+---
+
+## 13. 合并验收清单
+
+合并前：
+
+- [ ] 工作区干净；
+- [ ] 迁移文档已提交；
+- [ ] `git diff --check main...HEAD` 通过；
+- [ ] `uv run pytest -q` 为 438 passed；
+- [ ] 迁移模块 Ruff 通过；
+- [ ] 迁移模块 Mypy 通过；
+- [ ] 无 `legacy` loop directive；
+- [ ] 无旧兼容路由接口；
+- [ ] 无 CLI 动作分支；
+- [ ] 完整控制循环测试通过。
+
+本地合并后：
+
+- [ ] 在 `main` 再运行全量测试；
+- [ ] 检查 merge commit；
+- [ ] 检查工作区干净；
+- [ ] 创建迁移里程碑 tag；
+- [ ] push `main`；
+- [ ] push tag。
+
+---
+
+## 14. 回滚方式
+
+尚未合并时：
+
+~~~bash
+git switch main
+~~~
+
+使用 `--no-ff` 合并后，如需完整回滚：
+
+~~~bash
+git revert -m 1 <merge_commit>
+~~~
+
+回滚后重新运行：
+
+~~~bash
+uv run pytest -q
+~~~
+
+不建议在共享远程分支上使用 `reset --hard` 重写已经 push 的历史。

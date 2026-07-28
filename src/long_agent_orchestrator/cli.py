@@ -10,6 +10,13 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from long_agent_orchestrator.autonomous_graph import AutonomousLoopDirective
+from long_agent_orchestrator.autonomous_graph_handlers import (
+    create_autonomous_runtime_action_handlers,
+)
+from long_agent_orchestrator.autonomous_graph_store import (
+    run_autonomous_graph_control_step,
+)
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
@@ -1871,6 +1878,193 @@ def _run_completion_audit_once(
 # ══════════════════════════════════════════════════════════════════
 
 
+
+def _run_development_stage_once(
+    *,
+    state: AutonomousState,
+    stages_started: int,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+    max_turns: int,
+    human_wait_minutes: int,
+) -> tuple[
+    AutonomousState,
+    int,
+    AutonomousLoopDirective,
+]:
+    """Run one normal autonomous development stage."""
+
+    stage_number = state.stage_count + 1
+    plan_stage = _prepare_next_plan_stage(
+        state=state,
+        repository_path=repository_path,
+        task_directory=task_directory,
+    )
+
+    if state.plan_required and plan_stage is None:
+        return state, stages_started, "break"
+
+    prompt = new_stage_prompt(
+        repository_path,
+        stage_number=stage_number,
+        plan_stage=plan_stage,
+    )
+
+    _prepare_stage(
+        repository_path=repository_path,
+        task_directory=task_directory,
+        state=state,
+    )
+
+    state.recovery_attempted_stage = None
+
+    state, stage_result, stage_document, _outcome = (
+        _run_single_stage(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
+            max_turns=max_turns,
+            prompt=prompt,
+            resume_session_id=None,
+            is_new_session=True,
+        )
+    )
+    stages_started += 1
+
+    effective_result, validation = (
+        _validate_stage_handoff(
+            repository_path=repository_path,
+            task_directory=task_directory,
+            stage_result=stage_result,
+        )
+    )
+
+    if validation is not None and not validation.passed:
+        state.handoff_ready = False
+        state.last_stage_result = "handoff_invalid"
+        state.last_error = _format_validation_errors(
+            validation
+        )
+        state.status = "paused"
+        state.stage_count -= 1
+        save_autonomous_state(
+            state,
+            task_directory,
+        )
+
+    if validation is not None and validation.passed:
+        effective_result = _apply_plan_progress(
+            state=state,
+            repository_path=repository_path,
+            task_directory=task_directory,
+            stage_result=effective_result,
+            stage_document=stage_document,
+        )
+
+        if state.last_stage_result != "plan_invalid":
+            clear_stage_snapshot(task_directory)
+
+        if state.handoff_ready and _check_and_create_pending(
+            state=state,
+            task_directory=task_directory,
+            human_wait_minutes=human_wait_minutes,
+            stage_document=stage_document,
+        ):
+            return state, stages_started, "continue"
+
+    if effective_result.is_task_complete and state.handoff_ready:
+        return state, stages_started, "break"
+
+    if _can_attempt_recovery(
+        state=state,
+        stage_result=effective_result,
+        allow_incomplete_result=True,
+    ):
+        state, recovery_document = _recover_stage_once(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
+            max_turns=max_turns,
+        )
+
+        if (
+            state.handoff_ready
+            and state.last_stage_result
+            in ("stage_complete", "task_complete")
+            and _check_and_create_pending(
+                state=state,
+                task_directory=task_directory,
+                human_wait_minutes=human_wait_minutes,
+                stage_document=recovery_document,
+            )
+        ):
+            return state, stages_started, "continue"
+
+    return state, stages_started, "continue"
+
+
+
+def _run_recovery_once(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+    max_turns: int,
+    human_wait_minutes: int,
+) -> tuple[
+    AutonomousState,
+    AutonomousLoopDirective,
+]:
+    """Run one autonomous finalizer recovery attempt."""
+
+    if not _can_attempt_recovery(
+        state=state,
+        stage_result=NO_MARKER_RESULT,
+        allow_incomplete_result=True,
+    ):
+        state.status = "paused"
+        save_autonomous_state(
+            state,
+            task_directory,
+        )
+        return state, "break"
+
+    state, recovery_document = _recover_stage_once(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+        max_turns=max_turns,
+    )
+
+    if (
+        state.handoff_ready
+        and state.last_stage_result
+        in ("stage_complete", "task_complete")
+        and _check_and_create_pending(
+            state=state,
+            task_directory=task_directory,
+            human_wait_minutes=human_wait_minutes,
+            stage_document=recovery_document,
+        )
+    ):
+        return state, "continue"
+
+    if not state.handoff_ready:
+        state.status = "paused"
+        save_autonomous_state(
+            state,
+            task_directory,
+        )
+        return state, "break"
+
+    return state, "continue"
+
+
 def _continuous_loop(
     *,
     state: AutonomousState,
@@ -1895,254 +2089,47 @@ def _continuous_loop(
                         循环在此基础上继续计数。
         human_wait_minutes: 等待人工决策的超时分钟数。
     """
+    action_handlers = (
+        create_autonomous_runtime_action_handlers(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            waiting_input_handler=handle_waiting_input,
+            completion_audit_handler=(
+                _run_completion_audit_once
+            ),
+            development_stage_handler=(
+                _run_development_stage_once
+            ),
+            recovery_handler=_run_recovery_once,
+            claude_executable=claude_executable,
+            max_turns=max_turns,
+            human_wait_minutes=human_wait_minutes,
+        )
+    )
+
     while True:
-        # 1. 终态先退出
-        if state.status == "completed":
-            break
-        if state.status == "blocked":
-            break
+        graph_step = run_autonomous_graph_control_step(
+            autonomous_state=state,
+            stages_started=stages_started,
+            max_stages=max_stages,
+            task_directory=task_directory,
+            action_handlers=action_handlers,
+        )
+        state = graph_step.autonomous_state
+        stages_started = graph_step.stages_started
 
-        # 2. waiting_input 必须优先处理，即使 max_stages 已耗尽
-        if state.status == "waiting_input":
-            result = handle_waiting_input(
-                task_directory=task_directory,
-                repository_path=repository_path,
-                continuous=True,
-            )
+        if graph_step.loop_directive == "continue":
+            continue
 
-            if result.is_corrupted:
-                # 状态损坏
-                state.status = "blocked"
-                state.last_error = (
-                    "waiting_input state corrupted: "
-                    "no pending and no resolution found"
-                )
-                save_autonomous_state(state, task_directory)
-                break
-
-            if result.should_continue:
-                # 决策已解决，不增加任何计数
-                resume_completion_audit = (
-                    state.last_stage_result
-                    == "completion_audit_pending_input"
-                )
-                state.last_decision_source = result.resolution.source
-                state.status = "paused"
-                if resume_completion_audit:
-                    state.handoff_ready = False
-                    state.last_stage_result = "plan_exhausted"
-                else:
-                    # 重置 handoff 状态以启动新阶段
-                    state.handoff_ready = True
-                    state.last_stage_result = "stage_complete"
-                # session_generation 不在此处增加；
-                # 只有真正调用新 session 返回新 session_id 时
-                # 由 update_state_after_stage 统一增加。
-                save_autonomous_state(state, task_directory)
-
-                # 决策解决后若 max_stages 耗尽，paused，不启动新开发阶段
-                if stages_started >= max_stages:
-                    state.status = "paused"
-                    state.handoff_ready = True
-                    save_autonomous_state(state, task_directory)
-                    break
-
-                # 继续循环，将在下方启动新 session
-                continue
-
-            # 不应到达此处（continuous 模式下 handle_waiting_input
-            # 要么 resolved 要么 corrupted）
+        if graph_step.loop_directive == "break":
             break
 
-        # 3. 所有持久化计划阶段完成后，运行一次独立完成审计。
-        # completion audit 不是新的开发阶段，因此不消耗 max_stages。
-        if (
-            state.plan_required
-            and state.last_stage_result == "plan_exhausted"
-        ):
-            state, _audit_document = _run_completion_audit_once(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                claude_executable=claude_executable,
-                max_turns=max_turns,
-                human_wait_minutes=human_wait_minutes,
-            )
-            if state.status == "completed":
-                break
-            if state.status == "waiting_input":
-                continue
-            # 审计未闭环、计划无效或验证失败时保持持久化状态，
-            # 不在同一 continuous 调用里反复烧模型请求。
-            break
-
-        # 4. max_stages 仅阻止启动新开发阶段
-        if stages_started >= max_stages:
-            state.status = "paused"
-            save_autonomous_state(state, task_directory)
-            break
-
-        # 确定是否需要启动新 session
-        if state.handoff_ready and state.last_stage_result in (
-            "stage_complete",
-            "task_complete_pending_input",
-            None,
-        ):
-            # 正常新阶段：全新 session，不传 resume
-            stage_number = state.stage_count + 1
-            plan_stage = _prepare_next_plan_stage(
-                state=state,
-                repository_path=repository_path,
-                task_directory=task_directory,
-            )
-            if state.plan_required and plan_stage is None:
-                break
-
-            prompt = new_stage_prompt(
-                repository_path,
-                stage_number=stage_number,
-                plan_stage=plan_stage,
-            )
-
-            # 新阶段开始：取快照并持久化
-            _prepare_stage(
-                repository_path=repository_path,
-                task_directory=task_directory,
-                state=state,
-            )
-
-            # 新阶段重置 recovery 标记
-            state.recovery_attempted_stage = None
-
-            state, stage_result, stage_document, _outcome = _run_single_stage(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                claude_executable=claude_executable,
-                max_turns=max_turns,
-                prompt=prompt,
-                resume_session_id=None,  # 不传 --resume
-                is_new_session=True,
-            )
-            stages_started += 1
-
-            # 交接验证：结构化结果声明阶段完成时必须验证
-            effective_result, validation = _validate_stage_handoff(
-                repository_path=repository_path,
-                task_directory=task_directory,
-                stage_result=stage_result,
-            )
-
-            if validation is not None and not validation.passed:
-                # 结构化结果有效但交接文档验证失败 → 降级
-                state.handoff_ready = False
-                state.last_stage_result = "handoff_invalid"
-                state.last_error = _format_validation_errors(validation)
-                state.status = "paused"
-                # 不增加 stage_count（已由 update_state_after_stage 增加，需回退）
-                state.stage_count -= 1
-                save_autonomous_state(state, task_directory)
-
-            if validation is not None and validation.passed:
-                effective_result = _apply_plan_progress(
-                    state=state,
-                    repository_path=repository_path,
-                    task_directory=task_directory,
-                    stage_result=effective_result,
-                    stage_document=stage_document,
-                )
-
-                if state.last_stage_result != "plan_invalid":
-                    clear_stage_snapshot(task_directory)
-
-                # 检查人工决策（仅接受了持久化计划进度时）
-                if state.handoff_ready and _check_and_create_pending(
-                    state=state,
-                    task_directory=task_directory,
-                    human_wait_minutes=human_wait_minutes,
-                    stage_document=stage_document,
-                ):
-                    # 有人工决策，进入 waiting_input
-                    # 循环将在下一轮处理 waiting_input
-                    continue
-
-            # TASK_COMPLETE 后立即停止
-            if effective_result.is_task_complete and state.handoff_ready:
-                break
-
-            # 异常收尾：启动一次独立 fresh-session finalizer
-            if _can_attempt_recovery(
-                state=state,
-                stage_result=effective_result,
-                allow_incomplete_result=True,
-            ):
-                state, recovery_document = _recover_stage_once(
-                    state=state,
-                    task_directory=task_directory,
-                    repository_path=repository_path,
-                    claude_executable=claude_executable,
-                    max_turns=max_turns,
-                )
-
-                # finalizer 成功后检查人工决策
-                if (
-                    state.handoff_ready
-                    and state.last_stage_result
-                    in ("stage_complete", "task_complete")
-                ):
-                    if _check_and_create_pending(
-                        state=state,
-                        task_directory=task_directory,
-                        human_wait_minutes=human_wait_minutes,
-                        stage_document=recovery_document,
-                    ):
-                        continue
-
-        elif not state.handoff_ready and state.last_stage_result in (
-            "max_turns",
-            "no_marker",
-        ):
-            # 交接不完整：尝试独立 finalizer 收尾
-            if _can_attempt_recovery(
-                state=state,
-                stage_result=NO_MARKER_RESULT,
-                allow_incomplete_result=True,
-            ):
-                state, recovery_document = _recover_stage_once(
-                    state=state,
-                    task_directory=task_directory,
-                    repository_path=repository_path,
-                    claude_executable=claude_executable,
-                    max_turns=max_turns,
-                )
-
-                # finalizer 成功后检查人工决策
-                if (
-                    state.handoff_ready
-                    and state.last_stage_result
-                    in ("stage_complete", "task_complete")
-                ):
-                    if _check_and_create_pending(
-                        state=state,
-                        task_directory=task_directory,
-                        human_wait_minutes=human_wait_minutes,
-                        stage_document=recovery_document,
-                    ):
-                        continue
-
-                # 收尾后如果仍无标记，保存为 paused 并停止
-                if not state.handoff_ready:
-                    state.status = "paused"
-                    save_autonomous_state(state, task_directory)
-                    break
-            else:
-                # 不能恢复
-                state.status = "paused"
-                save_autonomous_state(state, task_directory)
-                break
-        else:
-            # 其他状态，退出循环
-            break
+        raise RuntimeError(
+            "Autonomous Graph returned unsupported "
+            "loop directive "
+            f"{graph_step.loop_directive!r} "
+            f"for action {graph_step.next_action!r}"
+        )
 
     return state
 
