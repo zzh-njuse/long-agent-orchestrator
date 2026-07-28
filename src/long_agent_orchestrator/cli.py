@@ -1906,6 +1906,12 @@ def _continuous_loop(
             task_directory=task_directory,
             repository_path=repository_path,
             waiting_input_handler=handle_waiting_input,
+            completion_audit_handler=(
+                _run_completion_audit_once
+            ),
+            claude_executable=claude_executable,
+            max_turns=max_turns,
+            human_wait_minutes=human_wait_minutes,
         )
     )
 
@@ -1931,25 +1937,6 @@ def _continuous_loop(
 
         if graph_step.loop_directive == "continue":
             continue
-
-        # 3. 所有持久化计划阶段完成后，运行一次独立完成审计。
-        # completion audit 不是新的开发阶段，因此不消耗 max_stages。
-        if next_action == "run_completion_audit":
-            state, _audit_document = _run_completion_audit_once(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                claude_executable=claude_executable,
-                max_turns=max_turns,
-                human_wait_minutes=human_wait_minutes,
-            )
-            if state.status == "completed":
-                break
-            if state.status == "waiting_input":
-                continue
-            # 审计未闭环、计划无效或验证失败时保持持久化状态，
-            # 不在同一 continuous 调用里反复烧模型请求。
-            break
 
         # 确定是否需要启动新 session
         if next_action == "run_development_stage":

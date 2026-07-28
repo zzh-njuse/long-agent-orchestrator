@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from long_agent_orchestrator.autonomous_graph import (
+    AutonomousActionNode,
     AutonomousGraphActionHandlers,
     AutonomousGraphState,
     default_autonomous_graph_action_handlers,
@@ -19,6 +20,10 @@ from long_agent_orchestrator.human_input_runtime import (
 )
 
 WaitingInputHandler = Callable[..., WaitingInputResult]
+CompletionAuditHandler = Callable[
+    ...,
+    tuple[AutonomousState, object],
+]
 SaveAutonomousStateHandler = Callable[
     [AutonomousState, Path],
     Path,
@@ -32,6 +37,10 @@ def create_autonomous_runtime_action_handlers(
     task_directory: Path,
     repository_path: Path,
     waiting_input_handler: WaitingInputHandler = handle_waiting_input,
+    completion_audit_handler: CompletionAuditHandler | None = None,
+    claude_executable: str | None = None,
+    max_turns: int | None = None,
+    human_wait_minutes: int = 15,
     save_state_handler: SaveAutonomousStateHandler = (save_autonomous_state),
 ) -> AutonomousGraphActionHandlers:
     """Create handlers bound to one autonomous task runtime."""
@@ -108,14 +117,58 @@ def create_autonomous_runtime_action_handlers(
             }
 
         # continuous=True 正常应只返回 resolved 或 corrupted。
-        # 保留旧循环的兜底行为：不猜测状态，直接退出。
+        # 不猜测未知状态，保持旧循环的退出行为。
         return {
             "autonomous_state": autonomous_state,
             "reached_node": "handle_waiting_input",
             "loop_directive": "break",
         }
 
+    completion_audit_action: AutonomousActionNode
+
+    if completion_audit_handler is None:
+        completion_audit_action = defaults.run_completion_audit
+    else:
+        if claude_executable is None:
+            raise ValueError(
+                "claude_executable is required when completion_audit_handler is provided"
+            )
+
+        if max_turns is None:
+            raise ValueError("max_turns is required when completion_audit_handler is provided")
+
+        resolved_claude_executable = claude_executable
+        resolved_max_turns = max_turns
+
+        def run_completion_audit_node(
+            state: AutonomousGraphState,
+        ) -> dict[str, object]:
+            autonomous_state = state["autonomous_state"].model_copy(deep=True)
+
+            updated_state, _document = completion_audit_handler(
+                state=autonomous_state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=(resolved_claude_executable),
+                max_turns=resolved_max_turns,
+                human_wait_minutes=(human_wait_minutes),
+            )
+
+            if updated_state.status == "waiting_input":
+                loop_directive = "continue"
+            else:
+                loop_directive = "break"
+
+            return {
+                "autonomous_state": updated_state,
+                "reached_node": "run_completion_audit",
+                "loop_directive": loop_directive,
+            }
+
+        completion_audit_action = run_completion_audit_node
+
     return replace(
         defaults,
         handle_waiting_input=handle_waiting_input_node,
+        run_completion_audit=completion_audit_action,
     )

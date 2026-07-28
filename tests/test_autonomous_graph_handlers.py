@@ -212,3 +212,96 @@ def test_resolved_input_breaks_at_stage_limit(
     assert result.autonomous_state.status == "paused"
     assert result.autonomous_state.handoff_ready is True
     assert len(saved_states) == 2
+
+
+def test_completion_audit_handler_controls_loop_directive(
+    tmp_path: Path,
+) -> None:
+    cases = [
+        ("completed", "break"),
+        ("waiting_input", "continue"),
+        ("paused", "break"),
+        ("blocked", "break"),
+    ]
+
+    for result_status, expected_directive in cases:
+        calls: list[dict[str, object]] = []
+
+        def fake_completion_audit_handler(
+            *,
+            _calls: list[dict[str, object]] = calls,
+            _result_status: str = result_status,
+            **kwargs: object,
+        ) -> tuple[AutonomousState, object]:
+            _calls.append(kwargs)
+
+            input_state = kwargs["state"]
+            assert isinstance(
+                input_state,
+                AutonomousState,
+            )
+
+            updated_state = input_state.model_copy(deep=True)
+            updated_state.status = _result_status
+
+            return updated_state, None
+
+        task_id = f"completion-audit-{result_status}"
+
+        handlers = create_autonomous_runtime_action_handlers(
+            task_directory=tmp_path,
+            repository_path=(tmp_path / "repository"),
+            completion_audit_handler=(fake_completion_audit_handler),
+            claude_executable="fake-claude",
+            max_turns=7,
+            human_wait_minutes=11,
+        )
+
+        input_state = _state(
+            task_id=task_id,
+            status="paused",
+            plan_required=True,
+            last_stage_result="plan_exhausted",
+        )
+
+        result = run_autonomous_graph_control_step(
+            autonomous_state=input_state,
+            stages_started=2,
+            max_stages=5,
+            task_directory=tmp_path,
+            action_handlers=handlers,
+        )
+
+        assert result.next_action == ("run_completion_audit")
+        assert result.loop_directive == (expected_directive)
+        assert result.autonomous_state.status == (result_status)
+        assert input_state.status == "paused"
+
+        assert len(calls) == 1
+        call = calls[0]
+
+        assert call["task_directory"] == tmp_path
+        assert call["repository_path"] == (tmp_path / "repository")
+        assert call["claude_executable"] == ("fake-claude")
+        assert call["max_turns"] == 7
+        assert call["human_wait_minutes"] == 11
+
+
+def test_completion_audit_handler_requires_runtime_config(
+    tmp_path: Path,
+) -> None:
+    def fake_completion_audit_handler(
+        **_: object,
+    ) -> tuple[AutonomousState, object]:
+        raise AssertionError("should not be called")
+
+    try:
+        create_autonomous_runtime_action_handlers(
+            task_directory=tmp_path,
+            repository_path=tmp_path / "repository",
+            completion_audit_handler=(fake_completion_audit_handler),
+        )
+    except ValueError as exc:
+        assert "claude_executable is required" in str(exc)
+    else:
+        raise AssertionError("Expected missing Claude executable error")
