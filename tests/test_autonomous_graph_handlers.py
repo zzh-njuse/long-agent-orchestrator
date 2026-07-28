@@ -375,3 +375,67 @@ def test_development_stage_handler_updates_graph_state(
     assert call["claude_executable"] == "fake-claude"
     assert call["max_turns"] == 9
     assert call["human_wait_minutes"] == 13
+
+
+def test_recovery_handler_updates_graph_state(
+    tmp_path: Path,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_recovery_handler(
+        **kwargs: object,
+    ) -> tuple[
+        AutonomousState,
+        AutonomousLoopDirective,
+    ]:
+        calls.append(kwargs)
+
+        input_state = kwargs["state"]
+        assert isinstance(input_state, AutonomousState)
+
+        updated_state = input_state.model_copy(deep=True)
+        updated_state.status = "paused"
+        updated_state.handoff_ready = True
+        updated_state.last_stage_result = "stage_complete"
+
+        return updated_state, "continue"
+
+    handlers = create_autonomous_runtime_action_handlers(
+        task_directory=tmp_path,
+        repository_path=tmp_path / "repository",
+        recovery_handler=fake_recovery_handler,
+        claude_executable="fake-claude",
+        max_turns=8,
+        human_wait_minutes=12,
+    )
+
+    input_state = _state(
+        status="paused",
+        handoff_ready=False,
+        last_stage_result="max_turns",
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=input_state,
+        stages_started=2,
+        max_stages=5,
+        task_directory=tmp_path,
+        action_handlers=handlers,
+    )
+
+    assert result.next_action == "run_recovery"
+    assert result.loop_directive == "continue"
+    assert result.stages_started == 2
+    assert result.autonomous_state.status == "paused"
+    assert result.autonomous_state.handoff_ready is True
+    assert result.autonomous_state.last_stage_result == "stage_complete"
+
+    assert input_state.handoff_ready is False
+    assert len(calls) == 1
+
+    call = calls[0]
+    assert call["task_directory"] == tmp_path
+    assert call["repository_path"] == (tmp_path / "repository")
+    assert call["claude_executable"] == "fake-claude"
+    assert call["max_turns"] == 8
+    assert call["human_wait_minutes"] == 12

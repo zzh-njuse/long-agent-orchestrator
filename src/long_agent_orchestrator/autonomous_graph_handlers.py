@@ -33,6 +33,13 @@ DevelopmentStageHandler = Callable[
         AutonomousLoopDirective,
     ],
 ]
+RecoveryHandler = Callable[
+    ...,
+    tuple[
+        AutonomousState,
+        AutonomousLoopDirective,
+    ],
+]
 SaveAutonomousStateHandler = Callable[
     [AutonomousState, Path],
     Path,
@@ -48,6 +55,7 @@ def create_autonomous_runtime_action_handlers(
     waiting_input_handler: WaitingInputHandler = handle_waiting_input,
     completion_audit_handler: CompletionAuditHandler | None = None,
     development_stage_handler: DevelopmentStageHandler | None = None,
+    recovery_handler: RecoveryHandler | None = None,
     claude_executable: str | None = None,
     max_turns: int | None = None,
     human_wait_minutes: int = 15,
@@ -221,9 +229,46 @@ def create_autonomous_runtime_action_handlers(
 
         development_stage_action = run_development_stage_node
 
+    recovery_action: AutonomousActionNode
+
+    if recovery_handler is None:
+        recovery_action = defaults.run_recovery
+    else:
+        if claude_executable is None:
+            raise ValueError("claude_executable is required when recovery_handler is provided")
+
+        if max_turns is None:
+            raise ValueError("max_turns is required when recovery_handler is provided")
+
+        resolved_recovery_claude = claude_executable
+        resolved_recovery_max_turns = max_turns
+
+        def run_recovery_node(
+            state: AutonomousGraphState,
+        ) -> dict[str, object]:
+            autonomous_state = state["autonomous_state"].model_copy(deep=True)
+
+            updated_state, loop_directive = recovery_handler(
+                state=autonomous_state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=(resolved_recovery_claude),
+                max_turns=resolved_recovery_max_turns,
+                human_wait_minutes=(human_wait_minutes),
+            )
+
+            return {
+                "autonomous_state": updated_state,
+                "reached_node": "run_recovery",
+                "loop_directive": loop_directive,
+            }
+
+        recovery_action = run_recovery_node
+
     return replace(
         defaults,
         handle_waiting_input=handle_waiting_input_node,
         run_completion_audit=completion_audit_action,
         run_development_stage=development_stage_action,
+        run_recovery=recovery_action,
     )

@@ -2006,6 +2006,65 @@ def _run_development_stage_once(
     return state, stages_started, "continue"
 
 
+
+def _run_recovery_once(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+    max_turns: int,
+    human_wait_minutes: int,
+) -> tuple[
+    AutonomousState,
+    AutonomousLoopDirective,
+]:
+    """Run one autonomous finalizer recovery attempt."""
+
+    if not _can_attempt_recovery(
+        state=state,
+        stage_result=NO_MARKER_RESULT,
+        allow_incomplete_result=True,
+    ):
+        state.status = "paused"
+        save_autonomous_state(
+            state,
+            task_directory,
+        )
+        return state, "break"
+
+    state, recovery_document = _recover_stage_once(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+        max_turns=max_turns,
+    )
+
+    if (
+        state.handoff_ready
+        and state.last_stage_result
+        in ("stage_complete", "task_complete")
+        and _check_and_create_pending(
+            state=state,
+            task_directory=task_directory,
+            human_wait_minutes=human_wait_minutes,
+            stage_document=recovery_document,
+        )
+    ):
+        return state, "continue"
+
+    if not state.handoff_ready:
+        state.status = "paused"
+        save_autonomous_state(
+            state,
+            task_directory,
+        )
+        return state, "break"
+
+    return state, "continue"
+
+
 def _continuous_loop(
     *,
     state: AutonomousState,
@@ -2041,6 +2100,7 @@ def _continuous_loop(
             development_stage_handler=(
                 _run_development_stage_once
             ),
+            recovery_handler=_run_recovery_once,
             claude_executable=claude_executable,
             max_turns=max_turns,
             human_wait_minutes=human_wait_minutes,
@@ -2071,48 +2131,8 @@ def _continuous_loop(
         if graph_step.loop_directive == "continue":
             continue
 
-        if next_action == "run_recovery":
-            # 交接不完整：尝试独立 finalizer 收尾
-            if _can_attempt_recovery(
-                state=state,
-                stage_result=NO_MARKER_RESULT,
-                allow_incomplete_result=True,
-            ):
-                state, recovery_document = _recover_stage_once(
-                    state=state,
-                    task_directory=task_directory,
-                    repository_path=repository_path,
-                    claude_executable=claude_executable,
-                    max_turns=max_turns,
-                )
-
-                # finalizer 成功后检查人工决策
-                if (
-                    state.handoff_ready
-                    and state.last_stage_result
-                    in ("stage_complete", "task_complete")
-                ):
-                    if _check_and_create_pending(
-                        state=state,
-                        task_directory=task_directory,
-                        human_wait_minutes=human_wait_minutes,
-                        stage_document=recovery_document,
-                    ):
-                        continue
-
-                # 收尾后如果仍无标记，保存为 paused 并停止
-                if not state.handoff_ready:
-                    state.status = "paused"
-                    save_autonomous_state(state, task_directory)
-                    break
-            else:
-                # 不能恢复
-                state.status = "paused"
-                save_autonomous_state(state, task_directory)
-                break
-        else:
-            # 其他状态，退出循环
-            break
+        # 所有正常动作均应由 Graph handler 处理。
+        break
 
     return state
 
