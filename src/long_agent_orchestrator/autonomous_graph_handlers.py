@@ -8,6 +8,7 @@ from long_agent_orchestrator.autonomous_graph import (
     AutonomousActionNode,
     AutonomousGraphActionHandlers,
     AutonomousGraphState,
+    AutonomousLoopDirective,
     default_autonomous_graph_action_handlers,
 )
 from long_agent_orchestrator.autonomous_state import (
@@ -24,6 +25,14 @@ CompletionAuditHandler = Callable[
     ...,
     tuple[AutonomousState, object],
 ]
+DevelopmentStageHandler = Callable[
+    ...,
+    tuple[
+        AutonomousState,
+        int,
+        AutonomousLoopDirective,
+    ],
+]
 SaveAutonomousStateHandler = Callable[
     [AutonomousState, Path],
     Path,
@@ -38,6 +47,7 @@ def create_autonomous_runtime_action_handlers(
     repository_path: Path,
     waiting_input_handler: WaitingInputHandler = handle_waiting_input,
     completion_audit_handler: CompletionAuditHandler | None = None,
+    development_stage_handler: DevelopmentStageHandler | None = None,
     claude_executable: str | None = None,
     max_turns: int | None = None,
     human_wait_minutes: int = 15,
@@ -167,8 +177,53 @@ def create_autonomous_runtime_action_handlers(
 
         completion_audit_action = run_completion_audit_node
 
+    development_stage_action: AutonomousActionNode
+
+    if development_stage_handler is None:
+        development_stage_action = defaults.run_development_stage
+    else:
+        if claude_executable is None:
+            raise ValueError(
+                "claude_executable is required when development_stage_handler is provided"
+            )
+
+        if max_turns is None:
+            raise ValueError("max_turns is required when development_stage_handler is provided")
+
+        resolved_development_claude = claude_executable
+        resolved_development_max_turns = max_turns
+
+        def run_development_stage_node(
+            state: AutonomousGraphState,
+        ) -> dict[str, object]:
+            autonomous_state = state["autonomous_state"].model_copy(deep=True)
+
+            (
+                updated_state,
+                updated_stages_started,
+                loop_directive,
+            ) = development_stage_handler(
+                state=autonomous_state,
+                stages_started=state["stages_started"],
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=(resolved_development_claude),
+                max_turns=(resolved_development_max_turns),
+                human_wait_minutes=human_wait_minutes,
+            )
+
+            return {
+                "autonomous_state": updated_state,
+                "stages_started": (updated_stages_started),
+                "reached_node": "run_development_stage",
+                "loop_directive": loop_directive,
+            }
+
+        development_stage_action = run_development_stage_node
+
     return replace(
         defaults,
         handle_waiting_input=handle_waiting_input_node,
         run_completion_audit=completion_audit_action,
+        run_development_stage=development_stage_action,
     )

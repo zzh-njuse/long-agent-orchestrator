@@ -31,6 +31,7 @@ class AutonomousGraphStepResult:
     next_action: AutonomousNextAction
     autonomous_state: AutonomousState
     loop_directive: AutonomousLoopDirective
+    stages_started: int
 
 
 def _normalize_task_id(task_id: str) -> str:
@@ -186,6 +187,7 @@ def run_autonomous_graph_control_step(
             "loop_directive",
             "legacy",
         ),
+        stages_started=result["stages_started"],
     )
 
 

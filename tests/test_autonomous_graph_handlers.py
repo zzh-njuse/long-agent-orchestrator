@@ -3,6 +3,9 @@
 from pathlib import Path
 from typing import Any
 
+from long_agent_orchestrator.autonomous_graph import (
+    AutonomousLoopDirective,
+)
 from long_agent_orchestrator.autonomous_graph_handlers import (
     create_autonomous_runtime_action_handlers,
 )
@@ -305,3 +308,70 @@ def test_completion_audit_handler_requires_runtime_config(
         assert "claude_executable is required" in str(exc)
     else:
         raise AssertionError("Expected missing Claude executable error")
+
+
+def test_development_stage_handler_updates_graph_state(
+    tmp_path: Path,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_development_stage_handler(
+        **kwargs: object,
+    ) -> tuple[AutonomousState, int, AutonomousLoopDirective]:
+        calls.append(kwargs)
+
+        input_state = kwargs["state"]
+        assert isinstance(input_state, AutonomousState)
+
+        updated_state = input_state.model_copy(deep=True)
+        updated_state.status = "running"
+        updated_state.stage_count += 1
+
+        stages_started = kwargs["stages_started"]
+        assert isinstance(stages_started, int)
+
+        return (
+            updated_state,
+            stages_started + 1,
+            "continue",
+        )
+
+    handlers = create_autonomous_runtime_action_handlers(
+        task_directory=tmp_path,
+        repository_path=tmp_path / "repository",
+        development_stage_handler=(fake_development_stage_handler),
+        claude_executable="fake-claude",
+        max_turns=9,
+        human_wait_minutes=13,
+    )
+
+    input_state = _state(
+        status="paused",
+        handoff_ready=True,
+        last_stage_result="stage_complete",
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=input_state,
+        stages_started=2,
+        max_stages=5,
+        task_directory=tmp_path,
+        action_handlers=handlers,
+    )
+
+    assert result.next_action == "run_development_stage"
+    assert result.loop_directive == "continue"
+    assert result.stages_started == 3
+    assert result.autonomous_state.status == "running"
+    assert result.autonomous_state.stage_count == (input_state.stage_count + 1)
+
+    assert input_state.status == "paused"
+    assert len(calls) == 1
+
+    call = calls[0]
+    assert call["stages_started"] == 2
+    assert call["task_directory"] == tmp_path
+    assert call["repository_path"] == (tmp_path / "repository")
+    assert call["claude_executable"] == "fake-claude"
+    assert call["max_turns"] == 9
+    assert call["human_wait_minutes"] == 13
