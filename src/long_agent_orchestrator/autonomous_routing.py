@@ -47,6 +47,7 @@ def decide_autonomous_next_action(
     if not state.handoff_ready and state.last_stage_result in (
         "max_turns",
         "no_marker",
+        "api_retry_exhausted",
     ):
         return "run_recovery"
 

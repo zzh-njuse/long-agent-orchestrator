@@ -83,6 +83,15 @@ def _state(**updates: Any) -> AutonomousState:
         (
             {
                 "handoff_ready": False,
+                "last_stage_result": "api_retry_exhausted",
+            },
+            0,
+            3,
+            "run_recovery",
+        ),
+        (
+            {
+                "handoff_ready": False,
                 "last_stage_result": "handoff_invalid",
             },
             0,
