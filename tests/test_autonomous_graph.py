@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from long_agent_orchestrator.autonomous_graph import (
+    AutonomousGraphState,
     build_autonomous_graph,
     create_autonomous_graph_state,
 )
@@ -135,3 +136,54 @@ def test_pause_node_transitions_autonomous_state() -> None:
 
     # Graph 节点应复制状态，不能原地修改调用方对象。
     assert autonomous_state.status == "running"
+
+
+def test_graph_accepts_injected_action_handler() -> None:
+    from long_agent_orchestrator.autonomous_graph import (
+        AutonomousGraphActionHandlers,
+        default_autonomous_graph_action_handlers,
+    )
+
+    def custom_recovery_handler(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        assert state["next_action"] == "run_recovery"
+
+        return {
+            "reached_node": "run_recovery",
+            "max_stages": 99,
+        }
+
+    defaults = default_autonomous_graph_action_handlers()
+
+    handlers = AutonomousGraphActionHandlers(
+        stop=defaults.stop,
+        handle_waiting_input=defaults.handle_waiting_input,
+        run_completion_audit=defaults.run_completion_audit,
+        run_development_stage=defaults.run_development_stage,
+        run_recovery=custom_recovery_handler,
+        stop_unhandled=defaults.stop_unhandled,
+    )
+
+    autonomous_state = _state(
+        handoff_ready=False,
+        last_stage_result="max_turns",
+    )
+
+    graph_input = create_autonomous_graph_state(
+        autonomous_state=autonomous_state,
+        stages_started=1,
+        max_stages=3,
+    )
+
+    result = (
+        build_autonomous_graph(
+            action_handlers=handlers,
+        )
+        .compile()
+        .invoke(graph_input)
+    )
+
+    assert result["next_action"] == "run_recovery"
+    assert result["reached_node"] == "run_recovery"
+    assert result["max_stages"] == 99

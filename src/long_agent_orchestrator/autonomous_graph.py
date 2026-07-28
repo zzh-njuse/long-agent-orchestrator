@@ -1,5 +1,7 @@
 """LangGraph structure for the autonomous workflow migration."""
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -98,7 +100,41 @@ def _pause_max_stages(
     }
 
 
-def build_autonomous_graph() -> StateGraph[
+AutonomousActionNode = Callable[
+    [AutonomousGraphState],
+    dict[str, object],
+]
+
+
+@dataclass(frozen=True, slots=True)
+class AutonomousGraphActionHandlers:
+    """Action-node implementations used by the autonomous graph."""
+
+    stop: AutonomousActionNode
+    handle_waiting_input: AutonomousActionNode
+    run_completion_audit: AutonomousActionNode
+    run_development_stage: AutonomousActionNode
+    run_recovery: AutonomousActionNode
+    stop_unhandled: AutonomousActionNode
+
+
+def default_autonomous_graph_action_handlers() -> AutonomousGraphActionHandlers:
+    """Return placeholder handlers used during incremental migration."""
+
+    return AutonomousGraphActionHandlers(
+        stop=_mark_selected_action,
+        handle_waiting_input=_mark_selected_action,
+        run_completion_audit=_mark_selected_action,
+        run_development_stage=_mark_selected_action,
+        run_recovery=_mark_selected_action,
+        stop_unhandled=_mark_selected_action,
+    )
+
+
+def build_autonomous_graph(
+    *,
+    action_handlers: AutonomousGraphActionHandlers | None = None,
+) -> StateGraph[
     AutonomousGraphState,
     None,
     AutonomousGraphState,
@@ -110,17 +146,65 @@ def build_autonomous_graph() -> StateGraph[
     finish without performing side effects.
     """
 
+    handlers = (
+        action_handlers
+        if action_handlers is not None
+        else default_autonomous_graph_action_handlers()
+    )
+
+    def stop_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        return handlers.stop(state)
+
+    def handle_waiting_input_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        return handlers.handle_waiting_input(state)
+
+    def run_completion_audit_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        return handlers.run_completion_audit(state)
+
+    def run_development_stage_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        return handlers.run_development_stage(state)
+
+    def run_recovery_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        return handlers.run_recovery(state)
+
+    def stop_unhandled_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        return handlers.stop_unhandled(state)
+
     builder = StateGraph(AutonomousGraphState)
 
     builder.add_node("decide_next_action", _decide_next_action)
 
-    builder.add_node("stop", _mark_selected_action)
-    builder.add_node("handle_waiting_input", _mark_selected_action)
-    builder.add_node("run_completion_audit", _mark_selected_action)
+    builder.add_node("stop", stop_node)
+    builder.add_node(
+        "handle_waiting_input",
+        handle_waiting_input_node,
+    )
+    builder.add_node(
+        "run_completion_audit",
+        run_completion_audit_node,
+    )
     builder.add_node("pause_max_stages", _pause_max_stages)
-    builder.add_node("run_development_stage", _mark_selected_action)
-    builder.add_node("run_recovery", _mark_selected_action)
-    builder.add_node("stop_unhandled", _mark_selected_action)
+    builder.add_node(
+        "run_development_stage",
+        run_development_stage_node,
+    )
+    builder.add_node("run_recovery", run_recovery_node)
+    builder.add_node(
+        "stop_unhandled",
+        stop_unhandled_node,
+    )
 
     builder.add_edge(START, "decide_next_action")
 
