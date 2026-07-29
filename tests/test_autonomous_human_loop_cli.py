@@ -30,6 +30,12 @@ from unittest.mock import patch
 import pytest
 from fake_claude_helpers import stage_result_write_bash
 
+from long_agent_orchestrator.autonomous_plan import (
+    AutonomousPlanDocument,
+    AutonomousPlanStage,
+    load_autonomous_plan,
+    save_autonomous_plan,
+)
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
@@ -37,7 +43,10 @@ from long_agent_orchestrator.autonomous_state import (
     load_autonomous_state,
     save_autonomous_state,
 )
-from long_agent_orchestrator.cli import main
+from long_agent_orchestrator.cli import (
+    _process_post_stage_human_requests,
+    main,
+)
 from long_agent_orchestrator.handoff_docs import (
     create_all_dev_docs,
     update_handoff_md,
@@ -45,6 +54,7 @@ from long_agent_orchestrator.handoff_docs import (
 from long_agent_orchestrator.human_input import (
     HumanResponse,
     PendingHumanInput,
+    load_human_response,
     load_pending_human_input,
     save_human_response,
     save_pending_human_input,
@@ -58,6 +68,11 @@ from long_agent_orchestrator.human_input_runtime import (
     load_human_resolution,
     resolve_pending_input,
     save_human_resolution,
+)
+from long_agent_orchestrator.plan_revision import (
+    PlanRevisionRequest,
+    plan_revision_request_path,
+    save_plan_revision_request,
 )
 from long_agent_orchestrator.plan_revision_resolution import (
     PlanRevisionResolutionResult,
@@ -2177,3 +2192,204 @@ def test_H15_plan_revision_resolution_uses_specialized_handler(
     assert saved.claude_session_id is None
     assert saved.current_stage_session_id is None
     assert saved.segment_count == 1
+
+
+
+def test_H16_plan_revision_approve_real_cli_end_to_end(
+    tmp_path: Path,
+) -> None:
+    """真实 answer/resume 链路批准并应用 PLAN 修订。"""
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    # Generic human-resolution application records the decision here.
+    agent_docs = repository_path / "docs" / "agent"
+    agent_docs.mkdir(parents=True)
+    (agent_docs / "DECISIONS.md").write_text(
+        "# Decisions\n",
+        encoding="utf-8",
+    )
+    (agent_docs / "HANDOFF.md").write_text(
+        """# Handoff
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+""",
+        encoding="utf-8",
+    )
+
+    task_id = "h16"
+    state_root = tmp_path / "state"
+    task_dir = _task_dir(state_root, task_id)
+    task_dir.mkdir(parents=True)
+
+    current_plan = AutonomousPlanDocument(
+        task_id=task_id,
+        objective="Complete the original task.",
+        revision=1,
+        stages=[
+            AutonomousPlanStage(
+                stage_id="stage-001",
+                title="Implementation",
+                objective="Implement the behavior.",
+                acceptance_criteria=["The behavior works."],
+                verification_commands=["pytest -q"],
+                status="completed",
+                attempts=1,
+                completed_stage_number=1,
+                last_summary="Implementation completed.",
+            )
+        ],
+    )
+    save_autonomous_plan(repository_path, current_plan)
+
+    proposed_plan = current_plan.model_copy(deep=True)
+    proposed_plan.revision = 2
+    proposed_plan.objective = "Complete the approved revised task."
+
+    # The model may propose semantic content only; runtime fields must be
+    # neutral and are reconstructed by the Orchestrator after approval.
+    for stage in proposed_plan.stages:
+        stage.status = "pending"
+        stage.attempts = 0
+        stage.completed_stage_number = None
+        stage.last_summary = None
+
+    request = PlanRevisionRequest(
+        request_id="revision-h16",
+        task_id=task_id,
+        base_revision=1,
+        requested_by_stage_id="stage-001",
+        created_at=datetime(2026, 7, 29, tzinfo=UTC),
+        summary="Revise the overall objective.",
+        rationale="The accepted task objective changed.",
+        change_types=["objective"],
+        proposed_plan=proposed_plan,
+    )
+    save_plan_revision_request(repository_path, request)
+
+    state = AutonomousState(
+        task_id=task_id,
+        repository_path=str(repository_path),
+        task_description="Test real PLAN revision CLI flow.",
+        base_commit=_run_git(repository_path, "rev-parse", "HEAD"),
+        status="paused",
+        stage_count=1,
+        segment_count=1,
+        session_generation=1,
+        claude_session_id="old-session",
+        current_stage_session_id="old-session",
+        handoff_ready=False,
+        last_stage_result="verification_failed",
+        plan_required=True,
+        plan_revision=1,
+        plan_stage_count=1,
+        completed_plan_stages=1,
+    )
+    save_autonomous_state(state, task_dir)
+
+    # Real post-stage processing creates a no-deadline plan_revision pending.
+    action = _process_post_stage_human_requests(
+        state=state,
+        task_directory=task_dir,
+        repository_path=repository_path,
+        human_wait_minutes=15,
+        stage_document=None,
+    )
+
+    pending = load_pending_human_input(task_dir)
+    assert action == "waiting_input"
+    assert pending is not None
+    assert pending.request_id == "revision-h16"
+    assert pending.input_type == "plan_revision"
+    assert pending.deadline is None
+
+    # Submit through the real CLI command.
+    answer_exit = main(
+        [
+            "autonomous-answer",
+            "--task-id",
+            task_id,
+            "--state-root",
+            str(state_root),
+            "--message",
+            "approve",
+        ]
+    )
+
+    response = load_human_response(task_dir)
+    assert answer_exit == 0
+    assert response is not None
+    assert response.request_id == "revision-h16"
+    assert response.message == "approve"
+
+    # Resume should consume the real response and apply the real request.
+    # Claude must not run merely to resolve the human decision.
+    claude_called = tmp_path / "h16_claude_called"
+    fake_claude = tmp_path / "fake_claude_h16.sh"
+    fake_claude.write_text(
+        f"""#!/usr/bin/env bash
+touch "{claude_called}"
+exit 99
+""",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+
+    resume_exit = main(
+        [
+            "autonomous-resume",
+            "--task-id",
+            task_id,
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(fake_claude),
+        ]
+    )
+
+    applied_plan = load_autonomous_plan(
+        repository_path,
+        expected_task_id=task_id,
+    )
+    saved = load_autonomous_state(task_dir)
+
+    assert resume_exit == 1
+    assert not claude_called.exists()
+
+    assert applied_plan.revision == 2
+    assert applied_plan.objective == "Complete the approved revised task."
+    assert applied_plan.stages[0].status == "completed"
+    assert applied_plan.stages[0].attempts == 1
+    assert applied_plan.stages[0].completed_stage_number == 1
+    assert applied_plan.stages[0].last_summary == (
+        "Implementation completed."
+    )
+
+    assert saved is not None
+    assert saved.status == "paused"
+    assert saved.plan_revision == 2
+    assert saved.completed_plan_stages == 1
+    assert saved.last_stage_result == "plan_exhausted"
+    assert saved.handoff_ready is False
+    assert saved.pending_input_type == "stage_decision"
+    assert saved.last_decision_source == "human"
+    assert saved.claude_session_id is None
+    assert saved.current_stage_session_id is None
+    assert saved.stage_count == 1
+    assert saved.segment_count == 1
+    assert saved.session_generation == 1
+
+    # Entire transient request/response pipeline must be cleaned.
+    assert load_pending_human_input(task_dir) is None
+    assert load_human_response(task_dir) is None
+    assert load_human_resolution(task_dir) is None
+    assert not plan_revision_request_path(repository_path).exists()
+
+    decisions = (
+        repository_path / "docs" / "agent" / "DECISIONS.md"
+    ).read_text(encoding="utf-8")
+    assert "revision-h16" in decisions
+    assert "Human answer: approve" in decisions
