@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from fake_claude_helpers import stage_result_write_bash
 
+from long_agent_orchestrator.autonomous_plan import AutonomousPlanStage
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
@@ -17,10 +18,14 @@ from long_agent_orchestrator.autonomous_state import (
     load_autonomous_state,
     release_autonomous_lock,
 )
-from long_agent_orchestrator.cli import main
+from long_agent_orchestrator.cli import (
+    _record_external_stage_verification,
+    main,
+)
 from long_agent_orchestrator.handoff_docs import (
     load_stage_snapshot,
 )
+from long_agent_orchestrator.verification import load_verification_result
 
 # ══════════════════════════════════════════════════════════════════
 # 辅助函数
@@ -3278,3 +3283,100 @@ JSON
     finalizer_args = argument_lines[4]
     assert "--resume" not in finalizer_args
     assert "development-api-session" not in finalizer_args
+
+
+
+def test_external_stage_verification_report_is_recorded(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    repository_path.mkdir()
+    task_directory = tmp_path / "state"
+
+    stage = AutonomousPlanStage(
+        stage_id="stage-001",
+        title="External verification",
+        objective="Generate an authoritative verification report.",
+        acceptance_criteria=["The verification command passes."],
+        verification_commands=[
+            "python -c \"print('external-report')\""
+        ],
+        status="in_progress",
+        attempts=1,
+    )
+
+    _record_external_stage_verification(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        plan_stage=stage,
+    )
+
+    result = load_verification_result(task_directory)
+
+    assert result.stage_id == "stage-001"
+    assert result.passed is True
+    assert result.status == "passed"
+    assert len(result.commands) == 1
+    assert "external-report" in result.commands[0].stdout
+
+
+def test_development_call_writes_external_verification_report(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+    state_root = tmp_path / "state"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": "external-verification-wiring",
+        "objective": "Test external verification wiring.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Verify wiring",
+                "objective": "Write an external verification report.",
+                "dependencies": [],
+                "acceptance_criteria": ["The command passes."],
+                "verification_commands": [
+                    "python3 -c \"print('wired-report')\""
+                ],
+            }
+        ],
+    }
+
+    fake_claude = _make_fake_claude(
+        tmp_path,
+        extra_lines=(
+            "mkdir -p docs/agent\n"
+            "cat > docs/agent/PLAN.json <<'PLAN'\n"
+            f"{json.dumps(plan)}\n"
+            "PLAN"
+        ),
+    )
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "external-verification-wiring",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test external verification wiring",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(fake_claude),
+            "--persistent-plan",
+        ]
+    )
+
+    result = load_verification_result(
+        _task_dir(state_root, "external-verification-wiring")
+    )
+
+    assert result.stage_id == "stage-001"
+    assert result.passed is True
+    assert "wired-report" in result.commands[0].stdout

@@ -113,6 +113,10 @@ from long_agent_orchestrator.timeouts import (
 from long_agent_orchestrator.transient_api_retry import (
     is_transient_api_failure,
 )
+from long_agent_orchestrator.verification import (
+    run_verification_commands,
+    save_verification_result,
+)
 
 _GIT_TIMEOUT_SECONDS = 30
 _FINALIZER_MAX_TURNS = 30
@@ -877,6 +881,26 @@ def _load_current_plan_stage(
         return None
 
 
+
+def _record_external_stage_verification(
+    *,
+    task_directory: Path,
+    repository_path: Path,
+    plan_stage: AutonomousPlanStage | None,
+) -> None:
+    """执行并保存当前 Development Stage 的外部验证报告。"""
+
+    if plan_stage is None:
+        return
+
+    result = run_verification_commands(
+        stage_id=plan_stage.stage_id,
+        commands=plan_stage.verification_commands,
+        repository_path=repository_path,
+    )
+    save_verification_result(task_directory, result)
+
+
 def _prepare_next_plan_stage(
     *,
     state: AutonomousState,
@@ -1526,6 +1550,16 @@ def _run_single_stage(
         state.recovery_required = True
 
     save_autonomous_state(state, task_directory)
+
+    if call_kind == "development":
+        _record_external_stage_verification(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            plan_stage=_load_current_plan_stage(
+                state=state,
+                repository_path=repository_path,
+            ),
+        )
 
     return state, stage_result, stage_document, outcome
 
