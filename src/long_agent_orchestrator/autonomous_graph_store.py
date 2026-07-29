@@ -18,6 +18,9 @@ from long_agent_orchestrator.autonomous_routing import (
     AutonomousNextAction,
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
+from long_agent_orchestrator.plan_revision_resolution import (
+    prepare_plan_revision_recovery_state,
+)
 
 AUTONOMOUS_GRAPH_DATABASE_NAME = "autonomous-graph.sqlite3"
 
@@ -163,8 +166,13 @@ def run_autonomous_graph_control_step(
 ) -> AutonomousGraphStepResult:
     """Persist and return one autonomous Graph control step."""
 
+    prepared_state = prepare_plan_revision_recovery_state(
+        state=autonomous_state,
+        task_directory=task_directory,
+    )
+
     result = run_autonomous_graph_once(
-        autonomous_state=autonomous_state,
+        autonomous_state=prepared_state,
         stages_started=stages_started,
         max_stages=max_stages,
         database_path=autonomous_graph_database_path(task_directory),

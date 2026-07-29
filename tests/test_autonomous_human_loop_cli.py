@@ -56,6 +56,7 @@ from long_agent_orchestrator.human_input import (
     PendingHumanInput,
     load_human_response,
     load_pending_human_input,
+    make_human_response,
     save_human_response,
     save_pending_human_input,
 )
@@ -63,6 +64,7 @@ from long_agent_orchestrator.human_input_runtime import (
     HumanResolution,
     WaitingInputResult,
     apply_human_resolution,
+    clear_human_resolution,
     create_pending_for_stage,
     handle_waiting_input,
     load_human_resolution,
@@ -2393,3 +2395,193 @@ exit 99
     ).read_text(encoding="utf-8")
     assert "revision-h16" in decisions
     assert "Human answer: approve" in decisions
+
+
+
+def test_R10_plan_revision_resolution_survives_generic_cleanup(
+    tmp_path: Path,
+) -> None:
+    """PLAN 修订决定必须保留到专用事务完成。"""
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    task_dir = tmp_path / "tasks" / "r10"
+    task_dir.mkdir(parents=True)
+
+    pending = PendingHumanInput(
+        schema_version=1,
+        task_id="r10",
+        request_id="revision-r10",
+        stage_number=1,
+        question="Approve PLAN revision?",
+        recommendation="Review the proposed PLAN.",
+        fallback="No automatic fallback.",
+        created_at="2026-07-29T09:00:00+00:00",
+        deadline=None,
+        input_type="plan_revision",
+    )
+    save_pending_human_input(pending, task_dir)
+    save_human_response(
+        make_human_response(
+            task_id="r10",
+            request_id="revision-r10",
+            message="approve",
+        ),
+        task_dir,
+    )
+
+    result = handle_waiting_input(
+        task_directory=task_dir,
+        repository_path=repository_path,
+        continuous=False,
+        now_fn=lambda: "2026-07-29T09:02:00+00:00",
+    )
+
+    persisted = load_human_resolution(task_dir)
+
+    assert result.should_continue
+    assert result.resolution is not None
+    assert result.resolution.input_type == "plan_revision"
+    assert persisted == result.resolution
+    assert load_pending_human_input(task_dir) is None
+    assert load_human_response(task_dir) is None
+
+
+
+def test_H17_paused_residual_plan_resolution_is_rerouted(
+    tmp_path: Path,
+) -> None:
+    """paused 状态中的残留 PLAN 事务不得启动 Claude。"""
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    agent_docs = repository_path / "docs" / "agent"
+    agent_docs.mkdir(parents=True)
+    (agent_docs / "DECISIONS.md").write_text(
+        "# Decisions\n",
+        encoding="utf-8",
+    )
+    (agent_docs / "HANDOFF.md").write_text(
+        """# Handoff
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+""",
+        encoding="utf-8",
+    )
+
+    task_id = "h17"
+    state_root = tmp_path / "state"
+    task_dir = _task_dir(state_root, task_id)
+    task_dir.mkdir(parents=True)
+
+    save_autonomous_plan(
+        repository_path,
+        AutonomousPlanDocument(
+            task_id=task_id,
+            objective="Recover the interrupted PLAN revision.",
+            revision=1,
+            stages=[
+                AutonomousPlanStage(
+                    stage_id="stage-001",
+                    title="Implementation",
+                    objective="Complete the current implementation.",
+                    acceptance_criteria=["Implementation is complete."],
+                    verification_commands=["pytest -q"],
+                    status="pending",
+                )
+            ],
+        ),
+    )
+
+    state = AutonomousState(
+        task_id=task_id,
+        repository_path=str(repository_path),
+        task_description="Recover residual PLAN transaction.",
+        base_commit=_run_git(repository_path, "rev-parse", "HEAD"),
+        status="paused",
+        handoff_ready=True,
+        last_stage_result="stage_complete",
+        pending_input_type="stage_decision",
+        plan_required=True,
+        plan_revision=1,
+    )
+    save_autonomous_state(state, task_dir)
+
+    resolution = HumanResolution(
+        schema_version=1,
+        task_id=task_id,
+        request_id="revision-h17",
+        question="Approve PLAN revision?",
+        recommendation="Review it.",
+        fallback="No fallback.",
+        resolution="approve",
+        source="human",
+        resolved_at="2026-07-29T10:00:00+00:00",
+        input_type="plan_revision",
+    )
+    save_human_resolution(resolution, task_dir)
+
+    claude_called = tmp_path / "h17_claude_called"
+    fake_claude = tmp_path / "fake_claude_h17.sh"
+    fake_claude.write_text(
+        f"""#!/usr/bin/env bash
+touch "{claude_called}"
+exit 99
+""",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+
+    def fake_plan_revision_resolution(
+        *,
+        state: AutonomousState,
+        **_: object,
+    ) -> PlanRevisionResolutionResult:
+        assert state.status == "waiting_input"
+        assert state.pending_input_type == "plan_revision"
+        assert (
+            state.last_stage_result
+            == "plan_revision_pending_input"
+        )
+
+        state.status = "paused"
+        state.handoff_ready = True
+        state.pending_input_type = "stage_decision"
+        state.last_stage_result = "stage_complete"
+        state.plan_revision = 2
+        clear_human_resolution(task_dir)
+
+        return PlanRevisionResolutionResult(
+            action="applied",
+            decision="approve",
+        )
+
+    with patch(
+        "long_agent_orchestrator.cli."
+        "apply_plan_revision_resolution",
+        side_effect=fake_plan_revision_resolution,
+    ) as apply_mock:
+        exit_code = main(
+            [
+                "autonomous-resume",
+                "--task-id",
+                task_id,
+                "--state-root",
+                str(state_root),
+                "--claude-executable",
+                str(fake_claude),
+            ]
+        )
+
+    saved = load_autonomous_state(task_dir)
+
+    assert exit_code == 1
+    assert apply_mock.call_count == 1
+    assert not claude_called.exists()
+    assert load_human_resolution(task_dir) is None
+    assert saved is not None
+    assert saved.status == "paused"
+    assert saved.plan_revision == 2

@@ -580,7 +580,8 @@ def apply_human_resolution(
     3. 重置 HANDOFF.md 的 Human decision
     4. 清理 pending-human-input.json
     5. 清理 human-response.json
-    6. 清理 human-resolution.json
+    6. 普通阶段决策清理 human-resolution.json；
+       PLAN 修订保留该文件，直到专用事务完成。
 
     幂等要求：同一 request_id 重复应用不得追加两次。
     """
@@ -607,7 +608,8 @@ def apply_human_resolution(
     finally:
         release_human_input_lock(lock_fd)
 
-    clear_human_resolution(task_directory)
+    if resolution.input_type == "stage_decision":
+        clear_human_resolution(task_directory)
 
 
 def _append_decision_if_new(
@@ -684,7 +686,10 @@ def recover_incomplete_resolution(
     finally:
         release_human_input_lock(lock_fd)
 
-    clear_human_resolution(task_directory)
+    # PLAN 修订的 resolution 是事务恢复凭据，必须由专用
+    # PLAN 修订处理器在整个事务收敛后最后清理。
+    if resolution.input_type == "stage_decision":
+        clear_human_resolution(task_directory)
 
     return resolution
 

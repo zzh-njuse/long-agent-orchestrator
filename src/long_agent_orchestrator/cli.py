@@ -85,6 +85,7 @@ from long_agent_orchestrator.permissions import (
 )
 from long_agent_orchestrator.plan_revision_resolution import (
     apply_plan_revision_resolution,
+    prepare_plan_revision_recovery_state,
 )
 from long_agent_orchestrator.plan_revision_runtime import (
     process_plan_revision_request,
@@ -2675,6 +2676,20 @@ def _run_autonomous_resume(
 
         repository_path = Path(existing.repository_path).expanduser().resolve()
         _validate_repository(repository_path, require_clean=False)
+
+        # A residual plan_revision human-resolution.json is a durable
+        # transaction intent. Route it back through waiting_input before
+        # any completion audit, recovery, or development-stage decision.
+        prepared_state = prepare_plan_revision_recovery_state(
+            state=existing,
+            task_directory=task_directory,
+        )
+        if prepared_state != existing:
+            existing = prepared_state
+            save_autonomous_state(
+                existing,
+                task_directory,
+            )
 
         claude_executable = _resolve_claude_executable(arguments.claude_executable)
         max_turns = arguments.max_turns
