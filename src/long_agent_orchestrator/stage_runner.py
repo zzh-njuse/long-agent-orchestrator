@@ -377,6 +377,7 @@ def resolve_stage_result_from_json(
     *,
     expected_stage_number: int,
     snapshot: StageResultSnapshot,
+    require_update: bool = True,
 ) -> tuple[StageResult, str | None, StageResultDocument | None]:
     """从 STAGE_RESULT.json 解析阶段结果。
 
@@ -387,6 +388,9 @@ def resolve_stage_result_from_json(
         repository_path: 目标仓库路径。
         expected_stage_number: 期望的 stage_number（state.stage_count + 1）。
         snapshot: 本次 Claude 调用前的 STAGE_RESULT.json 快照。
+        require_update: 是否要求本次调用必须改写 STAGE_RESULT.json。
+            仅 handoff_invalid 的独立 finalizer 可设为 False；此时仍会
+            严格验证 JSON schema 和 stage_number。
 
     Returns:
         (stage_result, last_error, document)
@@ -395,8 +399,13 @@ def resolve_stage_result_from_json(
         - last_error: 无效时的具体原因，有效时为 None
         - document: 有效时返回 StageResultDocument，无效时为 None
     """
-    # 1. 检查文件是否相对快照发生了更新
-    if not stage_result_was_updated(repository_path, snapshot):
+    # 1. 普通调用必须相对快照更新文件。handoff-only finalizer 可复用
+    # development 已写入的结果，但后续仍需通过 schema、stage_number、
+    # HANDOFF 和外部 verification 校验。
+    if require_update and not stage_result_was_updated(
+        repository_path,
+        snapshot,
+    ):
         if not snapshot.existed:
             reason = "STAGE_RESULT.json was not created by this stage"
         else:

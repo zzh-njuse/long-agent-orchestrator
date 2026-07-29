@@ -3987,3 +3987,148 @@ JSON
     stage = persisted_plan["stages"][0]
     assert stage["status"] == "pending"
     assert stage["attempts"] == 1
+
+
+def test_C26_handoff_only_finalizer_reuses_valid_stage_result(
+    tmp_path: Path,
+) -> None:
+    """Finalizer 只修复 HANDOFF 时可复用 development 的有效结果。"""
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    call_count_file = tmp_path / "c26_call_count.txt"
+
+    development_stage_result = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+
+    script = tmp_path / "fake_claude_c26.sh"
+    script.write_text(
+        f'''#!/usr/bin/env bash
+if [ ! -f "{call_count_file}" ]; then
+    echo "0" > "{call_count_file}"
+fi
+
+COUNT=$(($(cat "{call_count_file}") + 1))
+echo "$COUNT" > "{call_count_file}"
+
+mkdir -p docs/agent
+
+if [ "$COUNT" -eq 1 ]; then
+    # Development：写入有效 STAGE_RESULT，
+    # 但故意让 HANDOFF 缺少 Known issues。
+    cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+Stage completed.
+
+## Completed this stage
+Work done.
+
+## Current architecture
+Implementation in progress.
+
+## Verification
+Tests pass.
+
+## Next actions
+Continue.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-29T00:00:00+00:00_
+HANDOFF
+
+    {development_stage_result}
+else
+    # Finalizer：只修复 HANDOFF，不重写 STAGE_RESULT。
+    cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+Stage completed.
+
+## Completed this stage
+Work done.
+
+## Current architecture
+Implementation in progress.
+
+## Verification
+Tests pass.
+
+## Known issues
+None.
+
+## Next actions
+Continue.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-29T00:01:00+00:00_
+HANDOFF
+fi
+
+cat <<JSON
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "c26-session-$COUNT",
+  "num_turns": 1,
+  "total_cost_usd": 0.01,
+  "usage": {{
+    "input_tokens": 100,
+    "output_tokens": 20
+  }},
+  "result": "Done\\n{STAGE_COMPLETE_MARKER}",
+  "errors": []
+}}
+JSON
+''',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "c26",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test C26",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+            "--continuous",
+            "--max-stages",
+            "1",
+        ]
+    )
+
+    task_dir = _task_dir(state_root, "c26")
+    saved = load_autonomous_state(task_dir)
+
+    assert saved is not None
+    assert call_count_file.read_text(
+        encoding="utf-8",
+    ).strip() == "2"
+    assert saved.segment_count == 2
+    assert saved.stage_count == 1
+    assert saved.handoff_ready is True
+    assert saved.last_stage_result == "stage_complete"
+    assert saved.recovery_required is False

@@ -1299,6 +1299,7 @@ def _resolve_stage_result_after_run(
     outcome_success: bool,
     failure_kind: str | None,
     error_text: str,
+    require_stage_result_update: bool = True,
 ) -> tuple[
     StageResult,
     StageResultDocument | None,
@@ -1326,6 +1327,7 @@ def _resolve_stage_result_after_run(
             repository_path,
             expected_stage_number=expected_stage_number,
             snapshot=snapshot,
+            require_update=require_stage_result_update,
         )
 
         if (
@@ -1345,6 +1347,7 @@ def _resolve_stage_result_after_run(
             repository_path,
             expected_stage_number=expected_stage_number,
             snapshot=snapshot,
+            require_update=require_stage_result_update,
         )
     )
 
@@ -1393,6 +1396,7 @@ def _run_single_stage(
     resume_session_id: str | None = None,
     is_new_session: bool = False,
     call_kind: str = "development",
+    require_stage_result_update: bool = True,
 ) -> tuple[
     AutonomousState,
     StageResult,
@@ -1595,6 +1599,7 @@ def _run_single_stage(
         outcome_success=outcome.success,
         failure_kind=failure_kind,
         error_text=outcome.result.error_text or "",
+        require_stage_result_update=require_stage_result_update,
     )
 
     if (
@@ -1738,6 +1743,10 @@ def _recover_stage_once(
     达到 turn 上限或上下文膨胀的开发 session。finalizer 只审查现有
     diff、运行验证、更新 handoff 并写入 STAGE_RESULT.json。
     """
+    recovering_handoff_only = (
+        state.last_stage_result == "handoff_invalid"
+    )
+
     state.recovery_attempted_stage = state.stage_count
     state.recovery_attempt_count += 1
     state.recovery_required = True
@@ -1800,6 +1809,7 @@ def _recover_stage_once(
         resume_session_id=None,
         is_new_session=True,
         call_kind="finalizer",
+        require_stage_result_update=not recovering_handoff_only,
     )
 
     if stage_result.is_stage_complete or stage_result.is_task_complete:
