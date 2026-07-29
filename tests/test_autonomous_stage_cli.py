@@ -1314,10 +1314,10 @@ def test_C19_api_error_without_turns_stays_blocked(
     assert saved.last_call_retry_exhausted is True
 
 
-def test_C20_finalizer_uses_fresh_session(
+def test_C20_finalizer_uses_fresh_session_and_capped_turns(
     tmp_path: Path,
 ) -> None:
-    """finalizer 使用全新 session，不传 --resume。"""
+    """finalizer 使用全新 session，且 turns 被独立硬限制。"""
     repository_path = tmp_path / "repo"
     _initialize_repository(repository_path)
 
@@ -1367,6 +1367,8 @@ JSON
             str(state_root),
             "--claude-executable",
             str(script),
+            "--max-turns",
+            "60",
         ]
     )
 
@@ -1381,12 +1383,17 @@ JSON
     lines = capture_file.read_text(encoding="utf-8").strip().split("\n")
     assert len(lines) == 2
 
-    # 第二次调用（finalizer）必须是全新 session。
+    development_args = lines[0]
     finalizer_args = lines[1]
+
+    # Development 使用用户指定的 60 turns。
+    assert "--max-turns 60" in development_args
+
+    # Finalizer 必须是 fresh session，并被硬截断为 30 turns。
     assert "--resume" not in finalizer_args
     assert "c20-session" not in finalizer_args
-    assert "--max-turns" in finalizer_args
-    assert "12" in finalizer_args
+    assert "--max-turns 30" in finalizer_args
+    assert "--max-turns 60" not in finalizer_args
 
 
 def test_C21_finalizer_increases_session_generation(

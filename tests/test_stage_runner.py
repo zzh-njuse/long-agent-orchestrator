@@ -9,6 +9,7 @@
 18. 现有测试继续通过（由 pytest 全量运行保证）
 """
 
+from pathlib import Path
 
 from long_agent_orchestrator.autonomous_state import AutonomousState
 from long_agent_orchestrator.budget import BudgetUsage
@@ -17,6 +18,7 @@ from long_agent_orchestrator.stage_runner import (
     STAGE_COMPLETE_RESULT,
     TASK_COMPLETE_RESULT,
     parse_stage_result,
+    recovery_prompt,
     update_state_after_stage,
 )
 
@@ -443,3 +445,22 @@ def test_recovery_handoff_failure_no_stage_count() -> None:
 
     assert state.segment_count == 2
     assert state.stage_count == 0  # 失败不增加
+
+
+
+def test_recovery_prompt_enforces_fast_finalization() -> None:
+    prompt = recovery_prompt(Path("/tmp/repository"))
+
+    required_rules = (
+        "Run only the verification_commands",
+        "Run each verification command at most once",
+        "Stop verification after the first failed command",
+        "Immediately update the recovery handoff",
+        "Do NOT modify implementation or test code",
+        "Do NOT create temporary debugging or reproduction scripts",
+        "Do NOT invent extra verification commands",
+        "Do NOT investigate a verification failure",
+    )
+
+    for rule in required_rules:
+        assert rule in prompt

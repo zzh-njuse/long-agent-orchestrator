@@ -11,6 +11,7 @@ from long_agent_orchestrator.autonomous_plan import (
     all_plan_stages_completed,
     autonomous_plan_path,
     begin_plan_stage,
+    bootstrap_plan_contract,
     completed_plan_stage_count,
     finish_plan_stage,
     load_autonomous_plan,
@@ -127,3 +128,18 @@ def test_load_rejects_unknown_fields(tmp_path: Path) -> None:
 
     with pytest.raises(AutonomousPlanSchemaError, match="unexpected"):
         load_autonomous_plan(tmp_path)
+
+
+
+def test_bootstrap_plan_contract_guides_small_coherent_stages(
+    tmp_path: Path,
+) -> None:
+    prompt = bootstrap_plan_contract(tmp_path, task_id="task-1")
+
+    assert "mid-capability coding model" in prompt
+    assert "more small, focused stages" in prompt
+    assert "implemented and tested independently" in prompt
+    assert "do not split mechanically by criterion count" in prompt
+    assert "weapon attachments, compatibility, ammo loading" in prompt
+    assert "research external item data" in prompt
+    assert "refactor the application architecture" in prompt
