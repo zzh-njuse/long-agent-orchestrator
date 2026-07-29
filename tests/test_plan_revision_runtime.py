@@ -20,7 +20,11 @@ from long_agent_orchestrator.cli import (
 from long_agent_orchestrator.human_input import (
     load_pending_human_input,
 )
-from long_agent_orchestrator.human_input_runtime import HumanResolution
+from long_agent_orchestrator.human_input_runtime import (
+    HumanResolution,
+    load_human_resolution,
+    save_human_resolution,
+)
 from long_agent_orchestrator.plan_revision import (
     PlanRevisionRequest,
     plan_revision_request_path,
@@ -616,3 +620,56 @@ def test_existing_identical_audit_is_idempotent(
             ).glob("*.json")
         )
     ) == 1
+
+
+
+def test_successful_plan_resolution_clears_transaction_intent(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    save_plan_revision_request(repository_path, _request())
+
+    resolution = _resolution()
+    save_human_resolution(resolution, task_directory)
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=resolution,
+    )
+
+    assert result.action == "applied"
+    assert load_human_resolution(task_directory) is None
+
+
+def test_blocked_plan_resolution_preserves_transaction_intent(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    save_plan_revision_request(repository_path, _request())
+
+    resolution = _resolution()
+    save_human_resolution(resolution, task_directory)
+
+    def fail_audit(*args: object, **kwargs: object) -> Path:
+        del args, kwargs
+        raise OSError("simulated audit failure")
+
+    monkeypatch.setattr(
+        "long_agent_orchestrator.plan_revision_resolution."
+        "save_plan_revision_audit",
+        fail_audit,
+    )
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=resolution,
+    )
+
+    assert result.action == "blocked"
+    assert load_human_resolution(task_directory) == resolution
+    assert plan_revision_request_path(repository_path).exists()

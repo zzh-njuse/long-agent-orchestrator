@@ -56,6 +56,7 @@ from long_agent_orchestrator.human_input import (
     PendingHumanInput,
     load_human_response,
     load_pending_human_input,
+    make_human_response,
     save_human_response,
     save_pending_human_input,
 )
@@ -2393,3 +2394,53 @@ exit 99
     ).read_text(encoding="utf-8")
     assert "revision-h16" in decisions
     assert "Human answer: approve" in decisions
+
+
+
+def test_R10_plan_revision_resolution_survives_generic_cleanup(
+    tmp_path: Path,
+) -> None:
+    """PLAN 修订决定必须保留到专用事务完成。"""
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    task_dir = tmp_path / "tasks" / "r10"
+    task_dir.mkdir(parents=True)
+
+    pending = PendingHumanInput(
+        schema_version=1,
+        task_id="r10",
+        request_id="revision-r10",
+        stage_number=1,
+        question="Approve PLAN revision?",
+        recommendation="Review the proposed PLAN.",
+        fallback="No automatic fallback.",
+        created_at="2026-07-29T09:00:00+00:00",
+        deadline=None,
+        input_type="plan_revision",
+    )
+    save_pending_human_input(pending, task_dir)
+    save_human_response(
+        make_human_response(
+            task_id="r10",
+            request_id="revision-r10",
+            message="approve",
+        ),
+        task_dir,
+    )
+
+    result = handle_waiting_input(
+        task_directory=task_dir,
+        repository_path=repository_path,
+        continuous=False,
+        now_fn=lambda: "2026-07-29T09:02:00+00:00",
+    )
+
+    persisted = load_human_resolution(task_dir)
+
+    assert result.should_continue
+    assert result.resolution is not None
+    assert result.resolution.input_type == "plan_revision"
+    assert persisted == result.resolution
+    assert load_pending_human_input(task_dir) is None
+    assert load_human_response(task_dir) is None

@@ -21,7 +21,10 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
-from long_agent_orchestrator.human_input_runtime import HumanResolution
+from long_agent_orchestrator.human_input_runtime import (
+    HumanResolution,
+    clear_human_resolution,
+)
 from long_agent_orchestrator.plan_revision import (
     PlanRevisionRequest,
     PlanRevisionRequestError,
@@ -355,6 +358,7 @@ def apply_plan_revision_resolution(
             f"applied as revision {approved_plan.revision}"
         )
         save_autonomous_state(state, task_directory)
+        clear_human_resolution(task_directory)
 
         return PlanRevisionResolutionResult(
             action="applied",
@@ -398,6 +402,7 @@ def apply_plan_revision_resolution(
         action = "revision_requested"
 
     save_autonomous_state(state, task_directory)
+    clear_human_resolution(task_directory)
 
     return PlanRevisionResolutionResult(
         action=action,
