@@ -673,3 +673,164 @@ def test_blocked_plan_resolution_preserves_transaction_intent(
     assert result.action == "blocked"
     assert load_human_resolution(task_directory) == resolution
     assert plan_revision_request_path(repository_path).exists()
+
+
+
+def _save_approved_recovery_audit(
+    *,
+    repository_path: Path,
+    task_directory: Path,
+    resolution: HumanResolution,
+) -> tuple[
+    AutonomousPlanDocument,
+    AutonomousPlanDocument,
+]:
+    current = load_autonomous_plan(repository_path)
+    request = _request(
+        request_id=resolution.request_id,
+    )
+
+    from long_agent_orchestrator.plan_revision_resolution import (
+        merge_approved_plan,
+    )
+
+    resulting = merge_approved_plan(
+        current,
+        request.proposed_plan,
+    )
+
+    save_plan_revision_audit(
+        task_directory,
+        PlanRevisionAuditRecord(
+            request_id=request.request_id,
+            task_id=request.task_id,
+            decision="approve",
+            resolved_at=datetime.fromisoformat(
+                resolution.resolved_at
+            ),
+            human_message=resolution.resolution,
+            current_plan=current,
+            request=request,
+            resulting_plan=resulting,
+        ),
+    )
+
+    return current, resulting
+
+
+def test_recovers_when_audit_exists_before_plan_update(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    resolution = _resolution()
+    save_human_resolution(resolution, task_directory)
+    save_plan_revision_request(repository_path, _request())
+
+    _current, resulting = _save_approved_recovery_audit(
+        repository_path=repository_path,
+        task_directory=task_directory,
+        resolution=resolution,
+    )
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=resolution,
+    )
+
+    assert result.action == "applied"
+    assert load_autonomous_plan(repository_path) == resulting
+    assert not plan_revision_request_path(repository_path).exists()
+    assert load_human_resolution(task_directory) is None
+    assert state.plan_revision == 2
+
+
+def test_recovers_when_plan_updated_but_request_remains(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    resolution = _resolution()
+    save_human_resolution(resolution, task_directory)
+    save_plan_revision_request(repository_path, _request())
+
+    _current, resulting = _save_approved_recovery_audit(
+        repository_path=repository_path,
+        task_directory=task_directory,
+        resolution=resolution,
+    )
+    save_autonomous_plan(repository_path, resulting)
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=resolution,
+    )
+
+    assert result.action == "applied"
+    assert load_autonomous_plan(repository_path) == resulting
+    assert not plan_revision_request_path(repository_path).exists()
+    assert load_human_resolution(task_directory) is None
+    assert state.plan_revision == 2
+
+
+def test_recovers_when_request_already_removed(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    resolution = _resolution()
+    save_human_resolution(resolution, task_directory)
+
+    _current, resulting = _save_approved_recovery_audit(
+        repository_path=repository_path,
+        task_directory=task_directory,
+        resolution=resolution,
+    )
+    save_autonomous_plan(repository_path, resulting)
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=resolution,
+    )
+
+    assert result.action == "applied"
+    assert load_autonomous_plan(repository_path) == resulting
+    assert load_human_resolution(task_directory) is None
+    assert state.status == "paused"
+    assert state.plan_revision == 2
+
+
+def test_recovery_blocks_when_plan_matches_neither_audit_state(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    resolution = _resolution()
+    save_human_resolution(resolution, task_directory)
+    save_plan_revision_request(repository_path, _request())
+
+    _save_approved_recovery_audit(
+        repository_path=repository_path,
+        task_directory=task_directory,
+        resolution=resolution,
+    )
+
+    unrelated = _current_plan()
+    unrelated.revision = 3
+    unrelated.objective = "Unrelated concurrent PLAN."
+    save_autonomous_plan(repository_path, unrelated)
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=resolution,
+    )
+
+    assert result.action == "blocked"
+    assert state.status == "blocked"
+    assert load_autonomous_plan(repository_path) == unrelated
+    assert plan_revision_request_path(repository_path).exists()
+    assert load_human_resolution(task_directory) == resolution

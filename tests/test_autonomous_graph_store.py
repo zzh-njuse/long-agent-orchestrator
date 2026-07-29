@@ -12,6 +12,10 @@ from long_agent_orchestrator.autonomous_graph_store import (
     run_autonomous_graph_once,
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
+from long_agent_orchestrator.human_input_runtime import (
+    HumanResolution,
+    save_human_resolution,
+)
 
 
 def _state(
@@ -267,3 +271,54 @@ def test_control_step_returns_loop_directive(
 
     assert result.next_action == "stop"
     assert result.loop_directive == "break"
+
+
+
+def test_control_step_reroutes_residual_plan_resolution(
+    tmp_path: Path,
+) -> None:
+    state = _state(
+        task_id="residual-plan-resolution",
+        status="paused",
+        handoff_ready=True,
+        last_stage_result="stage_complete",
+        pending_input_type="stage_decision",
+    )
+
+    save_human_resolution(
+        HumanResolution(
+            schema_version=1,
+            task_id=state.task_id,
+            request_id="revision-graph",
+            question="Approve PLAN revision?",
+            recommendation="Review it.",
+            fallback="No fallback.",
+            resolution="approve",
+            source="human",
+            resolved_at="2026-07-29T10:00:00+00:00",
+            input_type="plan_revision",
+        ),
+        tmp_path,
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=state,
+        stages_started=0,
+        max_stages=3,
+        task_directory=tmp_path,
+    )
+
+    assert result.next_action == "handle_waiting_input"
+    assert result.autonomous_state.status == "waiting_input"
+    assert (
+        result.autonomous_state.pending_input_type
+        == "plan_revision"
+    )
+    assert (
+        result.autonomous_state.last_stage_result
+        == "plan_revision_pending_input"
+    )
+
+    # 输入对象不得被原地修改。
+    assert state.status == "paused"
+    assert state.pending_input_type == "stage_decision"
