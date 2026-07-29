@@ -19,6 +19,9 @@ from long_agent_orchestrator.human_input_runtime import (
     HumanResolution,
     WaitingInputResult,
 )
+from long_agent_orchestrator.plan_revision_resolution import (
+    PlanRevisionResolutionResult,
+)
 
 
 def _state(**updates: Any) -> AutonomousState:
@@ -38,6 +41,7 @@ def _state(**updates: Any) -> AutonomousState:
 def _resolution(
     *,
     source: str = "human",
+    input_type: str = "stage_decision",
 ) -> HumanResolution:
     return HumanResolution(
         schema_version=1,
@@ -49,6 +53,7 @@ def _resolution(
         resolution=("Continue" if source == "human" else "Stop"),
         source=source,
         resolved_at="2026-07-28T10:00:00+00:00",
+        input_type=input_type,
     )
 
 
@@ -482,3 +487,123 @@ def test_pause_handler_persists_graph_transition(
 
     assert len(saved_states) == 1
     assert saved_states[0].status == "paused"
+
+
+
+def test_plan_revision_resolution_uses_specialized_handler(
+    tmp_path: Path,
+) -> None:
+    saved_states: list[AutonomousState] = []
+    calls: list[str] = []
+    resolution = _resolution(input_type="plan_revision")
+
+    def fake_waiting_input_handler(
+        **_: object,
+    ) -> WaitingInputResult:
+        return WaitingInputResult(
+            action="resolved",
+            resolution=resolution,
+        )
+
+    def fake_plan_revision_handler(
+        *,
+        state: AutonomousState,
+        **_: object,
+    ) -> PlanRevisionResolutionResult:
+        calls.append("plan_revision")
+        state.status = "paused"
+        state.handoff_ready = True
+        state.last_stage_result = "stage_complete"
+        state.pending_input_type = "stage_decision"
+        state.plan_revision = 2
+        return PlanRevisionResolutionResult(
+            action="applied",
+            decision="approve",
+        )
+
+    def fake_save_state(
+        state: AutonomousState,
+        task_directory: Path,
+    ) -> Path:
+        saved_states.append(state.model_copy(deep=True))
+        return task_directory / "autonomous-state.json"
+
+    handlers = create_autonomous_runtime_action_handlers(
+        task_directory=tmp_path,
+        repository_path=tmp_path / "repository",
+        waiting_input_handler=fake_waiting_input_handler,
+        plan_revision_resolution_handler=fake_plan_revision_handler,
+        save_state_handler=fake_save_state,
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=_state(
+            pending_input_type="plan_revision",
+            last_stage_result="plan_revision_pending_input",
+        ),
+        stages_started=1,
+        max_stages=3,
+        task_directory=tmp_path,
+        action_handlers=handlers,
+    )
+
+    assert calls == ["plan_revision"]
+    assert result.loop_directive == "continue"
+    assert result.autonomous_state.status == "paused"
+    assert result.autonomous_state.handoff_ready is True
+    assert result.autonomous_state.last_stage_result == "stage_complete"
+    assert result.autonomous_state.plan_revision == 2
+    assert result.autonomous_state.last_decision_source == "human"
+    assert len(saved_states) == 1
+
+
+def test_blocked_plan_revision_resolution_stops_graph(
+    tmp_path: Path,
+) -> None:
+    resolution = _resolution(input_type="plan_revision")
+
+    def fake_waiting_input_handler(
+        **_: object,
+    ) -> WaitingInputResult:
+        return WaitingInputResult(
+            action="resolved",
+            resolution=resolution,
+        )
+
+    def fake_plan_revision_handler(
+        *,
+        state: AutonomousState,
+        **_: object,
+    ) -> PlanRevisionResolutionResult:
+        state.status = "blocked"
+        state.handoff_ready = False
+        state.last_stage_result = "plan_revision_resolution_invalid"
+        return PlanRevisionResolutionResult(
+            action="blocked",
+            message="Invalid revision resolution.",
+        )
+
+    handlers = create_autonomous_runtime_action_handlers(
+        task_directory=tmp_path,
+        repository_path=tmp_path / "repository",
+        waiting_input_handler=fake_waiting_input_handler,
+        plan_revision_resolution_handler=fake_plan_revision_handler,
+    )
+
+    result = run_autonomous_graph_control_step(
+        autonomous_state=_state(
+            pending_input_type="plan_revision",
+            last_stage_result="plan_revision_pending_input",
+        ),
+        stages_started=1,
+        max_stages=3,
+        task_directory=tmp_path,
+        action_handlers=handlers,
+    )
+
+    assert result.loop_directive == "break"
+    assert result.autonomous_state.status == "blocked"
+    assert (
+        result.autonomous_state.last_stage_result
+        == "plan_revision_resolution_invalid"
+    )

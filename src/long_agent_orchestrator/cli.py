@@ -83,6 +83,9 @@ from long_agent_orchestrator.permissions import (
     AUTONOMOUS_ALLOWED_TOOLS,
     AUTONOMOUS_PERMISSION_MODE,
 )
+from long_agent_orchestrator.plan_revision_resolution import (
+    apply_plan_revision_resolution,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
     StageResultSnapshot,
@@ -2691,6 +2694,55 @@ def _run_autonomous_resume(
                     raise RuntimeError(
                         "Waiting-input continuation requires a resolution."
                     )
+                if resolution.input_type == "plan_revision":
+                    existing.last_decision_source = resolution.source
+
+                    plan_resolution = apply_plan_revision_resolution(
+                        state=existing,
+                        task_directory=task_directory,
+                        repository_path=repository_path,
+                        resolution=resolution,
+                    )
+
+                    if plan_resolution.action == "blocked":
+                        _print_autonomous_outcome(
+                            existing,
+                            json_output=arguments.json_output,
+                            task_directory=task_directory,
+                        )
+                        return _autonomous_exit_code(existing)
+
+                    # PLAN 审批不恢复旧 Claude session。
+                    existing.claude_session_id = None
+                    existing.current_stage_session_id = None
+                    save_autonomous_state(existing, task_directory)
+
+                    if continuous:
+                        state = _continuous_loop(
+                            state=existing,
+                            task_directory=task_directory,
+                            repository_path=repository_path,
+                            claude_executable=claude_executable,
+                            max_turns=max_turns,
+                            max_stages=max_stages,
+                            lock_fd=lock_fd,
+                            stages_started=0,
+                            human_wait_minutes=human_wait_minutes,
+                        )
+                        _print_autonomous_outcome(
+                            state,
+                            json_output=arguments.json_output,
+                            task_directory=task_directory,
+                        )
+                        return _autonomous_exit_code(state)
+
+                    _print_autonomous_outcome(
+                        existing,
+                        json_output=arguments.json_output,
+                        task_directory=task_directory,
+                    )
+                    return _autonomous_exit_code(existing)
+
                 existing.last_decision_source = resolution.source
                 existing.status = "paused"
                 save_autonomous_state(existing, task_directory)

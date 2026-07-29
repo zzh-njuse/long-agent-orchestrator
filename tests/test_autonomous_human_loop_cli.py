@@ -59,6 +59,9 @@ from long_agent_orchestrator.human_input_runtime import (
     resolve_pending_input,
     save_human_resolution,
 )
+from long_agent_orchestrator.plan_revision_resolution import (
+    PlanRevisionResolutionResult,
+)
 from long_agent_orchestrator.stage_result import HumanRequest
 
 # ══════════════════════════════════════════════════════════════════
@@ -2069,3 +2072,108 @@ def test_R9_old_resolution_without_input_type_defaults_to_stage_decision(
 
     assert loaded is not None
     assert loaded.input_type == "stage_decision"
+
+
+
+def test_H15_plan_revision_resolution_uses_specialized_handler(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    task_id = "h15"
+    task_dir = _task_dir(state_root, task_id)
+    task_dir.mkdir(parents=True, exist_ok=True)
+
+    state = AutonomousState(
+        task_id=task_id,
+        repository_path=str(repository_path),
+        task_description="Test PLAN revision resolution routing.",
+        base_commit="abc123",
+        status="waiting_input",
+        stage_count=1,
+        segment_count=1,
+        session_generation=1,
+        claude_session_id="old-session",
+        current_stage_session_id="old-session",
+        handoff_ready=False,
+        last_stage_result="plan_revision_pending_input",
+        pending_input_type="plan_revision",
+        plan_required=True,
+        plan_revision=1,
+    )
+    save_autonomous_state(state, task_dir)
+
+    resolution = HumanResolution(
+        schema_version=1,
+        task_id=task_id,
+        request_id="revision-h15",
+        question="Approve PLAN revision?",
+        recommendation="Review it.",
+        fallback="No fallback.",
+        resolution="approve",
+        source="human",
+        resolved_at="2026-07-29T10:00:00+00:00",
+        input_type="plan_revision",
+    )
+
+    def fake_apply_plan_revision(
+        *,
+        state: AutonomousState,
+        **_: object,
+    ) -> PlanRevisionResolutionResult:
+        state.status = "paused"
+        state.handoff_ready = True
+        state.last_stage_result = "stage_complete"
+        state.pending_input_type = "stage_decision"
+        state.plan_revision = 2
+        return PlanRevisionResolutionResult(
+            action="applied",
+            decision="approve",
+        )
+
+    fake_claude = _make_fake_claude(
+        tmp_path,
+        session_id="must-not-run",
+    )
+
+    with (
+        patch(
+            "long_agent_orchestrator.cli.handle_waiting_input",
+            return_value=WaitingInputResult(
+                action="resolved",
+                resolution=resolution,
+            ),
+        ),
+        patch(
+            "long_agent_orchestrator.cli.apply_plan_revision_resolution",
+            side_effect=fake_apply_plan_revision,
+        ) as apply_mock,
+    ):
+        exit_code = main(
+            [
+                "autonomous-resume",
+                "--task-id",
+                task_id,
+                "--state-root",
+                str(state_root),
+                "--claude-executable",
+                str(fake_claude),
+            ]
+        )
+
+    saved = load_autonomous_state(task_dir)
+
+    assert exit_code == 1
+    assert apply_mock.call_count == 1
+    assert saved is not None
+    assert saved.status == "paused"
+    assert saved.handoff_ready is True
+    assert saved.last_stage_result == "stage_complete"
+    assert saved.pending_input_type == "stage_decision"
+    assert saved.plan_revision == 2
+    assert saved.last_decision_source == "human"
+    assert saved.claude_session_id is None
+    assert saved.current_stage_session_id is None
+    assert saved.segment_count == 1
