@@ -16,6 +16,7 @@ from long_agent_orchestrator.budget import BudgetUsage
 AutonomousStatus = Literal[
     "running", "paused", "completed", "blocked", "waiting_input"
 ]
+PendingInputType = Literal["stage_decision", "plan_revision"]
 
 SCHEMA_VERSION = 1
 
@@ -57,6 +58,8 @@ class AutonomousState(BaseModel):
     recovery_attempted_stage: int | None = None
 
     # ── 人工决策 ──
+    # 旧状态缺少此字段时按现有 stage_decision 语义读取。
+    pending_input_type: PendingInputType = "stage_decision"
     last_decision_source: str | None = None  # "human" 或 "fallback"
 
     # ── 运行中可观测性 ──

@@ -364,6 +364,7 @@ def create_pending_for_stage(
         created_at=created_at,
         deadline=deadline,
         stage_number=stage_number,
+        input_type="stage_decision",
     )
 
     lock_fd = acquire_human_input_lock(task_directory)

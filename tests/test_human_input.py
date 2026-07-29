@@ -722,3 +722,94 @@ def test_wait_no_real_sleep(tmp_path: Path) -> None:
         )
 
     assert sleep_called
+
+
+
+def test_pending_input_type_round_trip(tmp_path: Path) -> None:
+    task_dir = tmp_path / "tasks" / "typed"
+    task_dir.mkdir(parents=True)
+
+    pending = PendingHumanInput(
+        schema_version=1,
+        request_id="revision-1",
+        task_id="task-1",
+        question="Approve the proposed PLAN revision?",
+        recommendation="Review the semantic changes.",
+        fallback="No automatic fallback",
+        created_at="2026-07-29T00:00:00+00:00",
+        deadline=None,
+        stage_number=1,
+        input_type="plan_revision",
+    )
+
+    save_pending_human_input(pending, task_dir)
+    loaded = load_pending_human_input(task_dir)
+
+    assert loaded is not None
+    assert loaded.input_type == "plan_revision"
+
+    payload = json.loads(
+        (task_dir / "pending-human-input.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert payload["input_type"] == "plan_revision"
+
+
+def test_old_pending_without_input_type_defaults_to_stage_decision(
+    tmp_path: Path,
+) -> None:
+    task_dir = tmp_path / "tasks" / "legacy"
+    task_dir.mkdir(parents=True)
+
+    path = task_dir / "pending-human-input.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "request_id": "legacy-request",
+                "task_id": "legacy-task",
+                "question": "Continue?",
+                "recommendation": "Continue",
+                "fallback": "Pause",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "deadline": None,
+                "stage_number": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_pending_human_input(task_dir)
+
+    assert loaded is not None
+    assert loaded.input_type == "stage_decision"
+
+
+def test_invalid_pending_input_type_is_rejected(
+    tmp_path: Path,
+) -> None:
+    task_dir = tmp_path / "tasks" / "invalid-type"
+    task_dir.mkdir(parents=True)
+
+    path = task_dir / "pending-human-input.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "request_id": "invalid-request",
+                "task_id": "task-1",
+                "question": "Continue?",
+                "recommendation": "Continue",
+                "fallback": "Pause",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "deadline": None,
+                "stage_number": 1,
+                "input_type": "unknown",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="input_type"):
+        load_pending_human_input(task_dir)

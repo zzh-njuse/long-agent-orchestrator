@@ -593,6 +593,7 @@ def _print_autonomous_outcome(
         payload["active_runtime_seconds"] = _active_call_runtime_seconds(state)
         if pending is not None:
             payload["waiting_for_input"] = True
+            payload["waiting_input_type"] = pending.input_type
             payload["question"] = pending.question
             payload["recommendation"] = pending.recommendation
             payload["fallback"] = pending.fallback
@@ -711,6 +712,7 @@ def _print_autonomous_outcome(
     # 人工决策等待信息
     if pending is not None:
         print("Waiting for input: True")
+        print(f"Input type: {pending.input_type}")
         print(f"Question: {pending.question}")
         print(f"Recommendation: {pending.recommendation}")
         print(f"Fallback: {pending.fallback}")

@@ -2981,6 +2981,7 @@ def test_F41_old_state_without_new_fields(
     assert loaded.task_id == "f41"
     # 新字段使用默认值
     assert loaded.recovery_attempted_stage is None
+    assert loaded.pending_input_type == "stage_decision"
     assert loaded.last_call_attempt_count == 0
     assert loaded.last_call_retry_count == 0
     assert loaded.last_call_retry_exhausted is False

@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal, cast
 
 from long_agent_orchestrator.handoff_docs import (
     _extract_h2_sections,
@@ -26,6 +27,9 @@ from long_agent_orchestrator.handoff_docs import (
 # ══════════════════════════════════════════════════════════════════
 # 数据结构
 # ══════════════════════════════════════════════════════════════════
+
+
+HumanInputType = Literal["stage_decision", "plan_revision"]
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,7 @@ class PendingHumanInput:
     created_at: str
     deadline: str | None
     stage_number: int
+    input_type: HumanInputType = "stage_decision"
 
 
 @dataclass(frozen=True)
@@ -70,6 +75,7 @@ class HumanResponse:
 _HUMAN_DECISION_FIELDS = ("Question", "Recommendation", "Fallback")
 _PENDING_SCHEMA_VERSION = 1
 _RESPONSE_SCHEMA_VERSION = 1
+_VALID_INPUT_TYPES = frozenset({"stage_decision", "plan_revision"})
 
 
 def _require_int_field(
@@ -252,6 +258,7 @@ def save_pending_human_input(
         "created_at": pending.created_at,
         "deadline": pending.deadline,
         "stage_number": pending.stage_number,
+        "input_type": pending.input_type,
     }
     return _atomic_write_json(
         _pending_file_path(task_directory),
@@ -259,6 +266,19 @@ def save_pending_human_input(
         dir=task_directory,
         prefix=".pending-human-",
     )
+
+
+def _pending_input_type(data: dict[str, object]) -> HumanInputType:
+    """读取请求类型；旧 JSON 缺失时兼容为 stage_decision。"""
+
+    value = data.get("input_type", "stage_decision")
+    if value not in _VALID_INPUT_TYPES:
+        raise ValueError(
+            "pending-human-input.json input_type must be "
+            "'stage_decision' or 'plan_revision', "
+            f"got {value!r}"
+        )
+    return cast(HumanInputType, value)
 
 
 def _validate_pending_payload(data: dict[str, object]) -> PendingHumanInput:
@@ -304,6 +324,7 @@ def _validate_pending_payload(data: dict[str, object]) -> PendingHumanInput:
             "stage_number",
             "pending-human-input.json",
         ),
+        input_type=_pending_input_type(data),
     )
 
 
@@ -453,6 +474,7 @@ def make_pending_human_input(
         created_at=datetime.now(UTC).isoformat(),
         deadline=deadline,
         stage_number=stage_number,
+        input_type="stage_decision",
     )
 
 
