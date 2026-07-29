@@ -3644,3 +3644,160 @@ JSON
     assert saved.stage_count == 1
     assert saved.status == "completed"
     assert saved.last_stage_result == "task_complete"
+
+
+
+def test_continuous_verification_failure_retries_same_plan_stage(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    call_count_file = tmp_path / "verification_retry_calls.txt"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": "verification-retry",
+        "objective": "Retry an ordinary external verification failure.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Retry verification",
+                "objective": "Pass verification on the second attempt.",
+                "dependencies": [],
+                "acceptance_criteria": [
+                    "retry-ready.txt exists.",
+                ],
+                "verification_commands": [
+                    "python3 -c \"from pathlib import Path; "
+                    "raise SystemExit(0 if "
+                    "Path('retry-ready.txt').exists() else 3)\""
+                ],
+                "max_attempts": 3,
+            }
+        ],
+    }
+
+    first_result = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+    second_result = stage_result_write_bash(
+        outcome="task_complete",
+        stage_number="PARSED",
+    )
+
+    script = tmp_path / "fake_verification_retry.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+if [ ! -f "{call_count_file}" ]; then
+    echo 0 > "{call_count_file}"
+fi
+
+COUNT=$(($(cat "{call_count_file}") + 1))
+echo "$COUNT" > "{call_count_file}"
+
+mkdir -p docs/agent
+
+if [ "$COUNT" -eq 1 ]; then
+    cat > docs/agent/PLAN.json <<'PLAN'
+{json.dumps(plan)}
+PLAN
+
+    {first_result}
+else
+    echo "ready" > retry-ready.txt
+    {second_result}
+fi
+
+cat > docs/agent/HANDOFF.md <<HANDOFF
+# Handoff
+
+## Overall progress
+Verification retry call $COUNT completed.
+
+## Completed this stage
+Processed attempt $COUNT for stage-001.
+
+## Current architecture
+Minimal verification retry fixture.
+
+## Verification
+External verification is authoritative.
+
+## Known issues
+None beyond the first expected verification failure.
+
+## Next actions
+Retry or finish according to the external report.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-29T00:00:0$COUNT+00:00_
+HANDOFF
+
+cat <<JSON
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "verification-retry-session-$COUNT",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Completed attempt $COUNT.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    exit_code = main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "verification-retry",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test automatic verification retry",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+            "--persistent-plan",
+            "--continuous",
+            "--max-stages",
+            "2",
+        ]
+    )
+
+    task_directory = _task_dir(state_root, "verification-retry")
+    saved = load_autonomous_state(task_directory)
+    persisted_plan = json.loads(
+        (
+            repository_path
+            / "docs"
+            / "agent"
+            / "PLAN.json"
+        ).read_text(encoding="utf-8")
+    )
+
+    assert exit_code == 0
+    assert saved is not None
+    assert saved.status == "completed"
+    assert saved.stage_count == 1
+    assert saved.last_stage_result == "task_complete"
+    assert call_count_file.read_text(encoding="utf-8").strip() == "2"
+
+    stage = persisted_plan["stages"][0]
+    assert stage["status"] == "completed"
+    assert stage["attempts"] == 2

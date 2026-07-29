@@ -44,6 +44,12 @@ def decide_autonomous_next_action(
     ):
         return "run_development_stage"
 
+    if (
+        not state.handoff_ready
+        and state.last_stage_result == "verification_failed"
+    ):
+        return "run_development_stage"
+
     if not state.handoff_ready and state.last_stage_result in (
         "max_turns",
         "no_marker",

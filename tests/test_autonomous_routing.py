@@ -133,3 +133,46 @@ def test_unknown_state_stops_without_guessing() -> None:
     )
 
     assert action == "stop_unhandled"
+
+
+
+def test_ordinary_verification_failure_retries_development() -> None:
+    state = _state(
+        handoff_ready=False,
+        last_stage_result="verification_failed",
+    )
+
+    assert (
+        decide_autonomous_next_action(
+            state,
+            stages_started=1,
+            max_stages=3,
+        )
+        == "run_development_stage"
+    )
+
+
+@pytest.mark.parametrize(
+    "last_stage_result",
+    [
+        "verification_timeout",
+        "verification_setup_error",
+        "verification_rejected",
+    ],
+)
+def test_verification_infrastructure_failures_do_not_auto_retry(
+    last_stage_result: str,
+) -> None:
+    state = _state(
+        handoff_ready=False,
+        last_stage_result=last_stage_result,
+    )
+
+    assert (
+        decide_autonomous_next_action(
+            state,
+            stages_started=1,
+            max_stages=3,
+        )
+        == "stop_unhandled"
+    )
