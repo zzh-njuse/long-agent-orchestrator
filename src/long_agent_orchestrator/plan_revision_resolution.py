@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -22,10 +23,15 @@ from long_agent_orchestrator.autonomous_state import (
 )
 from long_agent_orchestrator.human_input_runtime import HumanResolution
 from long_agent_orchestrator.plan_revision import (
+    PlanRevisionRequest,
     PlanRevisionRequestError,
     clear_plan_revision_request,
     load_plan_revision_request,
     screen_plan_revision_request,
+)
+from long_agent_orchestrator.plan_revision_audit import (
+    PlanRevisionAuditRecord,
+    save_plan_revision_audit,
 )
 
 PlanRevisionDecision = Literal["approve", "reject", "revise"]
@@ -192,6 +198,45 @@ def _block_resolution(
     )
 
 
+def _persist_plan_revision_audit(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    resolution: HumanResolution,
+    decision: PlanRevisionDecision,
+    current_plan: AutonomousPlanDocument,
+    request: PlanRevisionRequest,
+    resulting_plan: AutonomousPlanDocument,
+) -> PlanRevisionResolutionResult | None:
+    """Persist the immutable audit before mutating authoritative files."""
+
+    try:
+        record = PlanRevisionAuditRecord(
+            request_id=resolution.request_id,
+            task_id=state.task_id,
+            decision=decision,
+            resolved_at=datetime.fromisoformat(
+                resolution.resolved_at
+            ),
+            human_message=resolution.resolution,
+            current_plan=current_plan,
+            request=request,
+            resulting_plan=resulting_plan,
+        )
+        save_plan_revision_audit(task_directory, record)
+    except (OSError, ValueError) as exc:
+        return _block_resolution(
+            state=state,
+            task_directory=task_directory,
+            message=(
+                "cannot persist PLAN revision audit: "
+                f"{exc}"
+            ),
+        )
+
+    return None
+
+
 def apply_plan_revision_resolution(
     *,
     state: AutonomousState,
@@ -271,8 +316,28 @@ def apply_plan_revision_resolution(
                 current_plan,
                 request.proposed_plan,
             )
-            save_autonomous_plan(repository_path, approved_plan)
         except (AutonomousPlanError, ValueError) as exc:
+            return _block_resolution(
+                state=state,
+                task_directory=task_directory,
+                message=f"cannot apply approved PLAN revision: {exc}",
+            )
+
+        audit_failure = _persist_plan_revision_audit(
+            state=state,
+            task_directory=task_directory,
+            resolution=resolution,
+            decision=decision,
+            current_plan=current_plan,
+            request=request,
+            resulting_plan=approved_plan,
+        )
+        if audit_failure is not None:
+            return audit_failure
+
+        try:
+            save_autonomous_plan(repository_path, approved_plan)
+        except (OSError, AutonomousPlanError, ValueError) as exc:
             return _block_resolution(
                 state=state,
                 task_directory=task_directory,
@@ -298,8 +363,20 @@ def apply_plan_revision_resolution(
         )
 
     # Reject and revise both keep the authoritative current PLAN unchanged.
-    # Revision feedback is already recorded in DECISIONS.md by the generic
-    # human-resolution pipeline; a later stage may submit a new request.
+    # Revision feedback is also recorded in DECISIONS.md by the generic
+    # human-resolution pipeline.
+    audit_failure = _persist_plan_revision_audit(
+        state=state,
+        task_directory=task_directory,
+        resolution=resolution,
+        decision=decision,
+        current_plan=current_plan,
+        request=request,
+        resulting_plan=current_plan,
+    )
+    if audit_failure is not None:
+        return audit_failure
+
     clear_plan_revision_request(repository_path)
     _sync_state_to_plan(
         state=state,
