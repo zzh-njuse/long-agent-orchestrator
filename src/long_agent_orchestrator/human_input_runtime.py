@@ -419,7 +419,21 @@ def resolve_pending_input(
     finally:
         release_human_input_lock(lock_fd)
 
-    # 检查 response 是否及时（created_at 不晚于 deadline）
+    # PLAN 修订只能由明确的人工回答解决，不受 deadline 限制。
+    if response is not None and pending.input_type == "plan_revision":
+        return HumanResolution(
+            schema_version=_RESOLUTION_SCHEMA_VERSION,
+            task_id=pending.task_id,
+            request_id=pending.request_id,
+            question=pending.question,
+            recommendation=pending.recommendation,
+            fallback=pending.fallback,
+            resolution=response.message,
+            source="human",
+            resolved_at=now_str,
+        )
+
+    # 普通阶段决策要求回答不晚于 deadline。
     if response is not None and pending.deadline is not None:
         response_dt = _require_aware_iso(response.created_at, label="response.created_at")
         deadline_dt = _require_aware_iso(pending.deadline, label="pending.deadline")
@@ -447,7 +461,11 @@ def resolve_pending_input(
             resolved_at=now_str,
         )
 
-    # 无回答：检查 deadline
+    # PLAN 修订没有 deadline fallback，只能继续等待明确人工回答。
+    if pending.input_type == "plan_revision":
+        return None
+
+    # 普通阶段决策无回答时检查 deadline。
     if pending.deadline is not None:
         deadline_dt = _require_aware_iso(pending.deadline, label="pending.deadline")
         if now_dt >= deadline_dt:
@@ -744,12 +762,17 @@ def handle_waiting_input(
         )
         return WaitingInputResult(action="resolved", resolution=resolution)
 
-    # 4. 未解决
+    # 4. PLAN 修订必须显式等待人工处理。即使 continuous=True，
+    # 也立即返回，不轮询 deadline，不采用 fallback。
+    if pending.input_type == "plan_revision":
+        return WaitingInputResult(action="return", pending=pending)
+
+    # 5. 普通阶段决策未解决
     if not continuous:
         # 非 continuous 模式：立即返回，展示等待信息
         return WaitingInputResult(action="return", pending=pending)
 
-    # 5. continuous 模式：等待到 deadline
+    # 6. continuous 模式：等待到 deadline
     if pending.deadline is not None:
         _now_fn = now_fn if now_fn is not None else lambda: datetime.now(UTC).isoformat()
         now_str = _now_fn()

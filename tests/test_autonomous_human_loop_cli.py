@@ -44,8 +44,10 @@ from long_agent_orchestrator.handoff_docs import (
 )
 from long_agent_orchestrator.human_input import (
     HumanResponse,
+    PendingHumanInput,
     load_pending_human_input,
     save_human_response,
+    save_pending_human_input,
 )
 from long_agent_orchestrator.human_input_runtime import (
     HumanResolution,
@@ -1880,3 +1882,124 @@ def test_R4_resolution_crash_recovery(
     decisions_path = repository_path / "docs" / "agent" / "DECISIONS.md"
     content = decisions_path.read_text(encoding="utf-8")
     assert "req-crash-001" in content
+
+
+
+def test_R5_plan_revision_past_deadline_does_not_fallback(
+    tmp_path: Path,
+) -> None:
+    """PLAN 修订即使 deadline 已过也不得自动采用 fallback。"""
+    task_dir = tmp_path / "tasks" / "r5"
+    task_dir.mkdir(parents=True)
+
+    pending = PendingHumanInput(
+        schema_version=1,
+        request_id="revision-r5",
+        task_id="r5",
+        question="Approve PLAN revision?",
+        recommendation="Review the semantic changes.",
+        fallback="Approve automatically",
+        created_at="2026-07-26T12:00:00+00:00",
+        deadline="2026-07-26T12:15:00+00:00",
+        stage_number=1,
+        input_type="plan_revision",
+    )
+    save_pending_human_input(pending, task_dir)
+
+    resolution = resolve_pending_input(
+        task_directory=task_dir,
+        pending=pending,
+        now_fn=lambda: "2026-07-26T13:00:00+00:00",
+    )
+
+    assert resolution is None
+    assert load_human_resolution(task_dir) is None
+    assert load_pending_human_input(task_dir) == pending
+
+
+def test_R6_plan_revision_continuous_returns_without_waiting(
+    tmp_path: Path,
+) -> None:
+    """continuous 模式不得轮询或自动解决 PLAN 修订请求。"""
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    task_dir = tmp_path / "tasks" / "r6"
+    task_dir.mkdir(parents=True)
+
+    pending = PendingHumanInput(
+        schema_version=1,
+        request_id="revision-r6",
+        task_id="r6",
+        question="Approve PLAN revision?",
+        recommendation="Review the semantic changes.",
+        fallback="Approve automatically",
+        created_at="2026-07-26T12:00:00+00:00",
+        deadline="2026-07-26T12:15:00+00:00",
+        stage_number=1,
+        input_type="plan_revision",
+    )
+    save_pending_human_input(pending, task_dir)
+
+    with patch(
+        "long_agent_orchestrator.human_input_runtime."
+        "wait_for_human_response"
+    ) as wait_mock:
+        result = handle_waiting_input(
+            task_directory=task_dir,
+            repository_path=repository_path,
+            continuous=True,
+            now_fn=lambda: "2026-07-26T13:00:00+00:00",
+            sleep_fn=lambda _: pytest.fail("must not sleep"),
+            monotonic_fn=lambda: 0.0,
+        )
+
+    wait_mock.assert_not_called()
+    assert result.should_return
+    assert result.pending == pending
+    assert result.resolution is None
+    assert load_human_resolution(task_dir) is None
+    assert load_pending_human_input(task_dir) == pending
+
+
+def test_R7_plan_revision_accepts_explicit_human_response(
+    tmp_path: Path,
+) -> None:
+    """PLAN 修订只由匹配人工回答解决，即使回答晚于 deadline。"""
+    task_dir = tmp_path / "tasks" / "r7"
+    task_dir.mkdir(parents=True)
+
+    pending = PendingHumanInput(
+        schema_version=1,
+        request_id="revision-r7",
+        task_id="r7",
+        question="Approve PLAN revision?",
+        recommendation="Review the semantic changes.",
+        fallback="Approve automatically",
+        created_at="2026-07-26T12:00:00+00:00",
+        deadline="2026-07-26T12:15:00+00:00",
+        stage_number=1,
+        input_type="plan_revision",
+    )
+    save_pending_human_input(pending, task_dir)
+
+    save_human_response(
+        HumanResponse(
+            schema_version=1,
+            request_id=pending.request_id,
+            task_id=pending.task_id,
+            message="Reject this revision.",
+            created_at="2026-07-26T13:00:00+00:00",
+        ),
+        task_dir,
+    )
+
+    resolution = resolve_pending_input(
+        task_directory=task_dir,
+        pending=pending,
+        now_fn=lambda: "2026-07-26T13:01:00+00:00",
+    )
+
+    assert resolution is not None
+    assert resolution.source == "human"
+    assert resolution.resolution == "Reject this revision."
