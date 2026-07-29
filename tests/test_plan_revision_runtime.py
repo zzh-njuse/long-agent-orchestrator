@@ -26,6 +26,12 @@ from long_agent_orchestrator.plan_revision import (
     plan_revision_request_path,
     save_plan_revision_request,
 )
+from long_agent_orchestrator.plan_revision_audit import (
+    PlanRevisionAuditRecord,
+    load_plan_revision_audit,
+    plan_revision_audit_directory,
+    save_plan_revision_audit,
+)
 from long_agent_orchestrator.plan_revision_resolution import (
     apply_plan_revision_resolution,
     parse_plan_revision_decision,
@@ -324,6 +330,16 @@ def test_approve_applies_revision_and_preserves_unchanged_runtime(
     assert state.plan_revision == 2
     assert state.last_stage_result == "plan_exhausted"
 
+    audit = load_plan_revision_audit(
+        task_directory,
+        "revision-001",
+    )
+    assert audit is not None
+    assert audit.decision == "approve"
+    assert audit.current_plan.revision == 1
+    assert audit.resulting_plan.revision == 2
+    assert audit.resulting_plan == applied
+
 
 def test_reject_keeps_current_plan_and_clears_request(
     tmp_path: Path,
@@ -343,6 +359,15 @@ def test_reject_keeps_current_plan_and_clears_request(
     assert load_autonomous_plan(repository_path) == before
     assert not plan_revision_request_path(repository_path).exists()
     assert state.plan_revision == 1
+
+    audit = load_plan_revision_audit(
+        task_directory,
+        "revision-001",
+    )
+    assert audit is not None
+    assert audit.decision == "reject"
+    assert audit.current_plan == before
+    assert audit.resulting_plan == before
 
 
 def test_revision_feedback_requires_new_request(
@@ -365,6 +390,15 @@ def test_revision_feedback_requires_new_request(
     assert load_autonomous_plan(repository_path) == before
     assert not plan_revision_request_path(repository_path).exists()
     assert "new request is required" in (state.last_plan_error or "")
+
+    audit = load_plan_revision_audit(
+        task_directory,
+        "revision-001",
+    )
+    assert audit is not None
+    assert audit.decision == "revise"
+    assert audit.current_plan == before
+    assert audit.resulting_plan == before
 
 
 def test_stale_request_is_blocked_and_preserved(
@@ -494,3 +528,91 @@ def test_all_stage_execution_paths_use_shared_post_stage_handler() -> None:
 
     # One definition plus start, resume and LangGraph Development calls.
     assert source.count("_process_post_stage_human_requests(") == 4
+
+
+
+def test_audit_failure_preserves_plan_and_request(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    before = load_autonomous_plan(repository_path)
+    save_plan_revision_request(repository_path, _request())
+
+    def fail_audit(*args: object, **kwargs: object) -> Path:
+        del args, kwargs
+        raise OSError("simulated audit failure")
+
+    monkeypatch.setattr(
+        "long_agent_orchestrator.plan_revision_resolution."
+        "save_plan_revision_audit",
+        fail_audit,
+    )
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=_resolution(),
+    )
+
+    assert result.action == "blocked"
+    assert state.status == "blocked"
+    assert load_autonomous_plan(repository_path) == before
+    assert plan_revision_request_path(repository_path).exists()
+    assert load_plan_revision_audit(
+        task_directory,
+        "revision-001",
+    ) is None
+
+
+def test_existing_identical_audit_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    current = load_autonomous_plan(repository_path)
+    request = _request()
+    save_plan_revision_request(repository_path, request)
+
+    from long_agent_orchestrator.plan_revision_resolution import (
+        merge_approved_plan,
+    )
+
+    resulting = merge_approved_plan(
+        current,
+        request.proposed_plan,
+    )
+    resolution = _resolution()
+
+    save_plan_revision_audit(
+        task_directory,
+        PlanRevisionAuditRecord(
+            request_id=request.request_id,
+            task_id=request.task_id,
+            decision="approve",
+            resolved_at=datetime.fromisoformat(
+                resolution.resolved_at
+            ),
+            human_message=resolution.resolution,
+            current_plan=current,
+            request=request,
+            resulting_plan=resulting,
+        ),
+    )
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=resolution,
+    )
+
+    assert result.action == "applied"
+    assert load_autonomous_plan(repository_path) == resulting
+    assert len(
+        list(
+            plan_revision_audit_directory(
+                task_directory
+            ).glob("*.json")
+        )
+    ) == 1
