@@ -83,6 +83,12 @@ from long_agent_orchestrator.permissions import (
     AUTONOMOUS_ALLOWED_TOOLS,
     AUTONOMOUS_PERMISSION_MODE,
 )
+from long_agent_orchestrator.plan_revision_resolution import (
+    apply_plan_revision_resolution,
+)
+from long_agent_orchestrator.plan_revision_runtime import (
+    process_plan_revision_request,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
     StageResultSnapshot,
@@ -112,6 +118,13 @@ from long_agent_orchestrator.timeouts import (
 )
 from long_agent_orchestrator.transient_api_retry import (
     is_transient_api_failure,
+)
+from long_agent_orchestrator.verification import (
+    VerificationResultJsonError,
+    VerificationResultSchemaError,
+    load_verification_result,
+    run_verification_commands,
+    save_verification_result,
 )
 
 _GIT_TIMEOUT_SECONDS = 30
@@ -586,6 +599,7 @@ def _print_autonomous_outcome(
         payload["active_runtime_seconds"] = _active_call_runtime_seconds(state)
         if pending is not None:
             payload["waiting_for_input"] = True
+            payload["waiting_input_type"] = pending.input_type
             payload["question"] = pending.question
             payload["recommendation"] = pending.recommendation
             payload["fallback"] = pending.fallback
@@ -704,6 +718,7 @@ def _print_autonomous_outcome(
     # 人工决策等待信息
     if pending is not None:
         print("Waiting for input: True")
+        print(f"Input type: {pending.input_type}")
         print(f"Question: {pending.question}")
         print(f"Recommendation: {pending.recommendation}")
         print(f"Fallback: {pending.fallback}")
@@ -835,10 +850,59 @@ def _check_and_create_pending(
     )
 
     state.status = "waiting_input"
+    state.pending_input_type = "stage_decision"
     state.handoff_ready = True
     save_autonomous_state(state, task_directory)
 
     return True
+
+
+def _process_post_stage_human_requests(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    human_wait_minutes: int,
+    stage_document: StageResultDocument | None,
+) -> str:
+    """Process structured post-stage human requests in strict priority order.
+
+    Returns:
+        ``none`` — no unresolved human request;
+        ``waiting_input`` — a pending request was created;
+        ``blocked`` — the request combination or revision file was invalid.
+
+    PLAN revisions are checked even when external verification failed and
+    ``handoff_ready`` is false. This allows a failed stage to request a
+    legitimate change to the authoritative PLAN instead of entering an
+    automatic retry loop forever.
+    """
+
+    revision_result = process_plan_revision_request(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        has_stage_human_request=(
+            stage_document is not None
+            and stage_document.human_request is not None
+        ),
+    )
+
+    if revision_result.action == "blocked":
+        return "blocked"
+
+    if revision_result.action == "human_review":
+        return "waiting_input"
+
+    if state.handoff_ready and _check_and_create_pending(
+        state=state,
+        task_directory=task_directory,
+        human_wait_minutes=human_wait_minutes,
+        stage_document=stage_document,
+    ):
+        return "waiting_input"
+
+    return "none"
 
 
 def _sync_plan_state(
@@ -875,6 +939,26 @@ def _load_current_plan_stage(
     except (FileNotFoundError, AutonomousPlanError):
         # The bootstrap stage legitimately has no PLAN.json before Claude writes it.
         return None
+
+
+
+def _record_external_stage_verification(
+    *,
+    task_directory: Path,
+    repository_path: Path,
+    plan_stage: AutonomousPlanStage | None,
+) -> None:
+    """执行并保存当前 Development Stage 的外部验证报告。"""
+
+    if plan_stage is None:
+        return
+
+    result = run_verification_commands(
+        stage_id=plan_stage.stage_id,
+        commands=plan_stage.verification_commands,
+        repository_path=repository_path,
+    )
+    save_verification_result(task_directory, result)
 
 
 def _prepare_next_plan_stage(
@@ -975,6 +1059,19 @@ def _apply_plan_progress(
     stage_id = state.current_plan_stage_id or "stage-001"
 
     try:
+        try:
+            verification_result = load_verification_result(task_directory)
+        except FileNotFoundError as exc:
+            raise VerificationResultSchemaError(
+                "verification-result.json is missing"
+            ) from exc
+
+        if verification_result.stage_id != stage_id:
+            raise VerificationResultSchemaError(
+                "verification-result.json stage_id mismatch: "
+                f"expected {stage_id}, got {verification_result.stage_id}"
+            )
+
         plan_snapshot = load_plan_runtime_snapshot(task_directory)
         if plan_snapshot is not None:
             # PLAN.json runtime and future-stage definitions are orchestrator-owned
@@ -1002,27 +1099,47 @@ def _apply_plan_progress(
             stage_id=stage_id,
             stage_number=stage_document.stage_number,
             summary=stage_document.summary,
-            verification_passed=stage_document.verification.passed,
+            verification_passed=verification_result.passed,
         )
         save_autonomous_plan(repository_path, plan)
         clear_plan_runtime_snapshot(task_directory)
         current = get_plan_stage(plan, stage_id)
         _sync_plan_state(state, plan, repository_path)
-        state.current_plan_stage_id = None
-        state.current_plan_stage_title = None
+        if not verification_result.passed:
+            if state.stage_count > 0:
+                state.stage_count -= 1
 
-        if current.status == "blocked":
-            state.status = "blocked"
             state.handoff_ready = False
-            state.failure_kind = "plan_stage_failed"
-            state.last_stage_result = "plan_stage_failed"
-            state.last_plan_error = (
-                f"{stage_id} failed verification after {current.attempts} "
-                "attempts"
-            )
+            state.current_plan_stage_id = None
+            state.current_plan_stage_title = None
+
+            if current.status == "blocked":
+                state.status = "blocked"
+                state.failure_kind = "plan_stage_failed"
+                state.last_stage_result = "plan_stage_failed"
+                state.last_plan_error = (
+                    f"{stage_id} failed external verification after "
+                    f"{current.attempts} attempts "
+                    f"(status={verification_result.status})"
+                )
+            else:
+                state.status = "paused"
+                state.failure_kind = None
+                state.last_stage_result = (
+                    f"verification_{verification_result.status}"
+                )
+                state.last_plan_error = (
+                    f"{stage_id} external verification did not pass "
+                    f"(status={verification_result.status}); "
+                    "the stage remains pending"
+                )
+
             state.last_error = state.last_plan_error
             save_autonomous_state(state, task_directory)
             return stage_result
+
+        state.current_plan_stage_id = None
+        state.current_plan_stage_title = None
 
         if stage_result.is_task_complete and not all_plan_stages_completed(plan):
             state.status = "paused"
@@ -1050,6 +1167,19 @@ def _apply_plan_progress(
             )
             state.last_error = state.last_plan_error
 
+        save_autonomous_state(state, task_directory)
+        return stage_result
+    except (
+        VerificationResultJsonError,
+        VerificationResultSchemaError,
+    ) as exc:
+        if state.stage_count > 0:
+            state.stage_count -= 1
+        state.status = "paused"
+        state.handoff_ready = False
+        state.failure_kind = "verification_invalid"
+        state.last_stage_result = "verification_invalid"
+        state.last_error = f"External verification result error: {exc}"
         save_autonomous_state(state, task_directory)
         return stage_result
     except (FileNotFoundError, AutonomousPlanError) as exc:
@@ -1527,6 +1657,16 @@ def _run_single_stage(
 
     save_autonomous_state(state, task_directory)
 
+    if call_kind == "development":
+        _record_external_stage_verification(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            plan_stage=_load_current_plan_stage(
+                state=state,
+                repository_path=repository_path,
+            ),
+        )
+
     return state, stage_result, stage_document, outcome
 
 
@@ -1627,6 +1767,9 @@ def _recover_stage_once(
         expected_stage_number=expected_stage_number,
         plan_stage=current_plan_stage,
         interruption_context=interruption_context,
+        verification_result_path=(
+            task_directory / "verification-result.json"
+        ),
     )
     if state.plan_required and current_plan_stage is None:
         prompt += (
@@ -1999,13 +2142,21 @@ def _run_development_stage_once(
         if state.last_stage_result != "plan_invalid":
             clear_stage_snapshot(task_directory)
 
-        if state.handoff_ready and _check_and_create_pending(
-            state=state,
-            task_directory=task_directory,
-            human_wait_minutes=human_wait_minutes,
-            stage_document=stage_document,
-        ):
+        post_stage_human_action = (
+            _process_post_stage_human_requests(
+                state=state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                human_wait_minutes=human_wait_minutes,
+                stage_document=stage_document,
+            )
+        )
+
+        if post_stage_human_action == "waiting_input":
             return state, stages_started, "continue"
+
+        if post_stage_human_action == "blocked":
+            return state, stages_started, "break"
 
     if effective_result.is_task_complete and state.handoff_ready:
         return state, stages_started, "break"
@@ -2341,14 +2492,27 @@ def _run_autonomous_start(
             if state.last_stage_result != "plan_invalid":
                 clear_stage_snapshot(task_directory)
 
-            # 检查人工决策
+            # 检查 PLAN 修订请求与普通人工决策。
             human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
-            if state.handoff_ready and _check_and_create_pending(
-                state=state,
-                task_directory=task_directory,
-                human_wait_minutes=human_wait_minutes,
-                stage_document=stage_document,
-            ):
+            post_stage_human_action = (
+                _process_post_stage_human_requests(
+                    state=state,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    human_wait_minutes=human_wait_minutes,
+                    stage_document=stage_document,
+                )
+            )
+
+            if post_stage_human_action == "blocked":
+                _print_autonomous_outcome(
+                    state,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(state)
+
+            if post_stage_human_action == "waiting_input":
                 # 有人工决策，进入 waiting_input
                 if continuous:
                     # continuous 模式下进入 continuous loop 处理
@@ -2603,6 +2767,55 @@ def _run_autonomous_resume(
                     raise RuntimeError(
                         "Waiting-input continuation requires a resolution."
                     )
+                if resolution.input_type == "plan_revision":
+                    existing.last_decision_source = resolution.source
+
+                    plan_resolution = apply_plan_revision_resolution(
+                        state=existing,
+                        task_directory=task_directory,
+                        repository_path=repository_path,
+                        resolution=resolution,
+                    )
+
+                    if plan_resolution.action == "blocked":
+                        _print_autonomous_outcome(
+                            existing,
+                            json_output=arguments.json_output,
+                            task_directory=task_directory,
+                        )
+                        return _autonomous_exit_code(existing)
+
+                    # PLAN 审批不恢复旧 Claude session。
+                    existing.claude_session_id = None
+                    existing.current_stage_session_id = None
+                    save_autonomous_state(existing, task_directory)
+
+                    if continuous:
+                        state = _continuous_loop(
+                            state=existing,
+                            task_directory=task_directory,
+                            repository_path=repository_path,
+                            claude_executable=claude_executable,
+                            max_turns=max_turns,
+                            max_stages=max_stages,
+                            lock_fd=lock_fd,
+                            stages_started=0,
+                            human_wait_minutes=human_wait_minutes,
+                        )
+                        _print_autonomous_outcome(
+                            state,
+                            json_output=arguments.json_output,
+                            task_directory=task_directory,
+                        )
+                        return _autonomous_exit_code(state)
+
+                    _print_autonomous_outcome(
+                        existing,
+                        json_output=arguments.json_output,
+                        task_directory=task_directory,
+                    )
+                    return _autonomous_exit_code(existing)
+
                 existing.last_decision_source = resolution.source
                 existing.status = "paused"
                 save_autonomous_state(existing, task_directory)
@@ -2817,13 +3030,26 @@ def _run_autonomous_resume(
             if state.last_stage_result != "plan_invalid":
                 clear_stage_snapshot(task_directory)
 
-            # 检查人工决策
-            if state.handoff_ready and _check_and_create_pending(
-                state=state,
-                task_directory=task_directory,
-                human_wait_minutes=human_wait_minutes,
-                stage_document=stage_document,
-            ):
+            # 检查 PLAN 修订请求与普通人工决策。
+            post_stage_human_action = (
+                _process_post_stage_human_requests(
+                    state=state,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    human_wait_minutes=human_wait_minutes,
+                    stage_document=stage_document,
+                )
+            )
+
+            if post_stage_human_action == "blocked":
+                _print_autonomous_outcome(
+                    state,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(state)
+
+            if post_stage_human_action == "waiting_input":
                 # 有人工决策，进入 waiting_input
                 # continuous 模式下进入 continuous loop 处理
                 if continuous:

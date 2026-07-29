@@ -100,14 +100,18 @@ class TestValidTaskComplete:
 
 
 
-class TestTaskCompleteRequiresPassedVerification:
-    def test_rejected_when_verification_failed(self) -> None:
+class TestTaskCompleteVerificationDeclaration:
+    def test_preserves_failed_model_verification_claim(self) -> None:
         data = _make_data(
             outcome="task_complete",
             verification={"passed": False, "commands": ["pytest -q"]},
         )
-        with pytest.raises(StageResultSchemaError):
-            validate_stage_result_document(data)
+
+        document = validate_stage_result_document(data)
+
+        assert document.outcome == "task_complete"
+        assert document.verification.passed is False
+        assert document.verification.commands == ["pytest -q"]
 
     def test_stage_complete_may_record_failed_verification(self) -> None:
         data = _make_data(

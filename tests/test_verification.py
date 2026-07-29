@@ -1,5 +1,8 @@
+import shlex
+import sys
 from pathlib import Path
 
+import pytest
 from langchain_core.runnables import Runnable
 from langgraph.graph import END, START, StateGraph
 
@@ -7,7 +10,14 @@ from long_agent_orchestrator.task_state import (
     TaskState,
     create_initial_task_state,
 )
-from long_agent_orchestrator.verification import verify_step
+from long_agent_orchestrator.verification import (
+    load_verification_result,
+    run_verification_command,
+    run_verification_commands,
+    save_verification_result,
+    verification_result_path,
+    verify_step,
+)
 
 
 def _create_verification_state(
@@ -120,3 +130,167 @@ def test_verify_step_rejects_dangerous_command(
     assert result["failure_kind"] == "permission_denied"
     assert result["latest_test_summary"] is not None
     assert "not allowed" in result["latest_test_summary"]
+
+
+
+def _python_command(source: str) -> str:
+    return f"{shlex.quote(sys.executable)} -c {shlex.quote(source)}"
+
+
+def test_external_verification_collects_multiple_failures(
+    tmp_path: Path,
+) -> None:
+    result = run_verification_commands(
+        stage_id="stage-004",
+        repository_path=tmp_path,
+        commands=[
+            _python_command("raise SystemExit(3)"),
+            _python_command("print('second command ran')"),
+        ],
+    )
+
+    assert result.passed is False
+    assert result.status == "failed"
+    assert len(result.commands) == 2
+    assert result.commands[0].status == "failed"
+    assert result.commands[0].exit_code == 3
+    assert result.commands[1].status == "passed"
+    assert "second command ran" in result.commands[1].stdout
+
+
+def test_external_verification_timeout_stops_remaining_commands(
+    tmp_path: Path,
+) -> None:
+    result = run_verification_commands(
+        stage_id="stage-001",
+        repository_path=tmp_path,
+        commands=[
+            _python_command("import time; time.sleep(2)"),
+            _python_command("print('must not run')"),
+        ],
+        timeout_seconds=0.05,
+    )
+
+    assert result.status == "timeout"
+    assert result.passed is False
+    assert len(result.commands) == 1
+    assert result.commands[0].timed_out is True
+    assert result.commands[0].exit_code == 124
+
+
+def test_external_verification_classifies_setup_error(
+    tmp_path: Path,
+) -> None:
+    result = run_verification_command(
+        "definitely-not-an-installed-command --version",
+        tmp_path,
+    )
+
+    assert result.status == "setup_error"
+    assert result.success is False
+    assert result.exit_code == 127
+    assert result.stderr
+
+
+def test_external_verification_rejects_shell_interpreter(
+    tmp_path: Path,
+) -> None:
+    result = run_verification_command(
+        "bash -c 'echo unsafe'",
+        tmp_path,
+    )
+
+    assert result.status == "rejected"
+    assert result.exit_code == 126
+    assert "not allowed" in result.stderr
+
+
+def test_external_verification_preserves_output_tail(
+    tmp_path: Path,
+) -> None:
+    result = run_verification_command(
+        _python_command("print('A' * 100 + 'TAIL')"),
+        tmp_path,
+        max_output_characters=20,
+    )
+
+    assert result.status == "passed"
+    assert "truncated" in result.stdout
+    assert result.stdout.endswith("TAIL\n")
+
+
+def test_external_verification_result_round_trip(
+    tmp_path: Path,
+) -> None:
+    task_directory = tmp_path / "state"
+    repository = tmp_path / "repo"
+    repository.mkdir()
+
+    result = run_verification_commands(
+        stage_id="stage-002",
+        repository_path=repository,
+        commands=[_python_command("print('ok')")],
+    )
+
+    path = save_verification_result(task_directory, result)
+
+    assert path == verification_result_path(task_directory)
+    assert path.is_file()
+
+    loaded = load_verification_result(task_directory)
+
+    assert loaded == result
+    assert loaded.passed is True
+    assert loaded.status == "passed"
+    assert loaded.commands[0].status == "passed"
+
+
+
+def test_external_verification_infrastructure_failure_has_priority(
+    tmp_path: Path,
+) -> None:
+    result = run_verification_commands(
+        stage_id="stage-003",
+        repository_path=tmp_path,
+        commands=[
+            _python_command("raise SystemExit(3)"),
+            _python_command("import time; time.sleep(2)"),
+            _python_command("print('must not run')"),
+        ],
+        timeout_seconds=0.05,
+    )
+
+    assert result.passed is False
+    assert result.status == "timeout"
+    assert len(result.commands) == 2
+    assert result.commands[0].status == "failed"
+    assert result.commands[1].status == "timeout"
+
+
+def test_external_verification_rejects_string_command_sequence(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="sequence of command strings",
+    ):
+        run_verification_commands(
+            stage_id="stage-001",
+            repository_path=tmp_path,
+            commands="python --version",
+        )
+
+
+def test_external_verification_replaces_invalid_utf8_output(
+    tmp_path: Path,
+) -> None:
+    result = run_verification_command(
+        _python_command(
+            "import sys; "
+            "sys.stdout.buffer.write(b'\\xffTAIL')"
+        ),
+        tmp_path,
+    )
+
+    assert result.status == "passed"
+    assert "\ufffdTAIL" in result.stdout

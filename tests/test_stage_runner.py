@@ -452,11 +452,11 @@ def test_recovery_prompt_enforces_fast_finalization() -> None:
     prompt = recovery_prompt(Path("/tmp/repository"))
 
     required_rules = (
-        "Run only the verification_commands",
-        "Run each verification command at most once",
-        "Stop verification after the first failed command",
+        "Read the authoritative external verification report",
+        "Do not execute verification commands yourself",
         "Immediately update the recovery handoff",
         "Do NOT modify implementation or test code",
+        "Do NOT run tests, builds, linters, type checks",
         "Do NOT create temporary debugging or reproduction scripts",
         "Do NOT invent extra verification commands",
         "Do NOT investigate a verification failure",

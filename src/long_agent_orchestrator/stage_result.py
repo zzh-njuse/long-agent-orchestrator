@@ -183,8 +183,7 @@ def validate_stage_result_document(data: dict[str, object]) -> StageResultDocume
     10. task_complete 时 human_request 必须为 null。
     11. human_request 非 null 时 outcome 必须为 stage_complete。
     12. JSON 对象不得包含未知字段，包括嵌套对象。
-    13. task_complete 时 verification.passed 必须为 true。
-    14. 不允许依靠自由文本、Marker 或正则推断任何字段。
+    13. 不允许依靠自由文本、Marker 或正则推断任何字段。
     """
     # ── 未知顶层字段 ──
     unknown = set(data.keys()) - _TOP_LEVEL_KEYS
@@ -246,11 +245,6 @@ def validate_stage_result_document(data: dict[str, object]) -> StageResultDocume
     if outcome == "task_complete" and human_request is not None:
         raise StageResultSchemaError(
             "human_request must be null when outcome is task_complete"
-        )
-
-    if outcome == "task_complete" and not verification.passed:
-        raise StageResultSchemaError(
-            "verification.passed must be true when outcome is task_complete"
         )
 
     if human_request is not None and outcome != "stage_complete":

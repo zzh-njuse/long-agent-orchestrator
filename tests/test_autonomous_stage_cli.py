@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from fake_claude_helpers import stage_result_write_bash
 
+from long_agent_orchestrator.autonomous_plan import AutonomousPlanStage
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
@@ -17,9 +18,18 @@ from long_agent_orchestrator.autonomous_state import (
     load_autonomous_state,
     release_autonomous_lock,
 )
-from long_agent_orchestrator.cli import main
+from long_agent_orchestrator.cli import (
+    _record_external_stage_verification,
+    main,
+)
 from long_agent_orchestrator.handoff_docs import (
     load_stage_snapshot,
+)
+from long_agent_orchestrator.verification import (
+    load_verification_result,
+)
+from long_agent_orchestrator.verification import (
+    run_verification_commands as real_run_verification_commands,
 )
 
 # ══════════════════════════════════════════════════════════════════
@@ -2971,6 +2981,7 @@ def test_F41_old_state_without_new_fields(
     assert loaded.task_id == "f41"
     # 新字段使用默认值
     assert loaded.recovery_attempted_stage is None
+    assert loaded.pending_input_type == "stage_decision"
     assert loaded.last_call_attempt_count == 0
     assert loaded.last_call_retry_count == 0
     assert loaded.last_call_retry_exhausted is False
@@ -3278,3 +3289,701 @@ JSON
     finalizer_args = argument_lines[4]
     assert "--resume" not in finalizer_args
     assert "development-api-session" not in finalizer_args
+
+
+
+def test_external_stage_verification_report_is_recorded(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    repository_path.mkdir()
+    task_directory = tmp_path / "state"
+
+    stage = AutonomousPlanStage(
+        stage_id="stage-001",
+        title="External verification",
+        objective="Generate an authoritative verification report.",
+        acceptance_criteria=["The verification command passes."],
+        verification_commands=[
+            "python -c \"print('external-report')\""
+        ],
+        status="in_progress",
+        attempts=1,
+    )
+
+    _record_external_stage_verification(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        plan_stage=stage,
+    )
+
+    result = load_verification_result(task_directory)
+
+    assert result.stage_id == "stage-001"
+    assert result.passed is True
+    assert result.status == "passed"
+    assert len(result.commands) == 1
+    assert "external-report" in result.commands[0].stdout
+
+
+def test_development_call_writes_external_verification_report(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+    state_root = tmp_path / "state"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": "external-verification-wiring",
+        "objective": "Test external verification wiring.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Verify wiring",
+                "objective": "Write an external verification report.",
+                "dependencies": [],
+                "acceptance_criteria": ["The command passes."],
+                "verification_commands": [
+                    "python3 -c \"print('wired-report')\""
+                ],
+            }
+        ],
+    }
+
+    fake_claude = _make_fake_claude(
+        tmp_path,
+        extra_lines=(
+            "mkdir -p docs/agent\n"
+            "cat > docs/agent/PLAN.json <<'PLAN'\n"
+            f"{json.dumps(plan)}\n"
+            "PLAN"
+        ),
+    )
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "external-verification-wiring",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test external verification wiring",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(fake_claude),
+            "--persistent-plan",
+        ]
+    )
+
+    result = load_verification_result(
+        _task_dir(state_root, "external-verification-wiring")
+    )
+
+    assert result.stage_id == "stage-001"
+    assert result.passed is True
+    assert "wired-report" in result.commands[0].stdout
+
+
+def test_external_verification_failure_rejects_stage_completion(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+    state_root = tmp_path / "state"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": "external-verification-failure",
+        "objective": "Reject a stage whose external verification fails.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Fail external verification",
+                "objective": "Prove the external report is authoritative.",
+                "dependencies": [],
+                "acceptance_criteria": ["The external command must pass."],
+                "verification_commands": [
+                    "python3 -c \"raise SystemExit(3)\""
+                ],
+            }
+        ],
+    }
+
+    result_writer = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+
+    script = tmp_path / "fake_external_verification_failure.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+mkdir -p docs/agent
+
+cat > docs/agent/PLAN.json <<'PLAN'
+{json.dumps(plan)}
+PLAN
+
+cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+The implementation stage claims completion.
+
+## Completed this stage
+Created the stage output.
+
+## Current architecture
+Minimal integration-test fixture.
+
+## Verification
+The model claims verification passed.
+
+## Known issues
+None reported by the model.
+
+## Next actions
+Use the authoritative external report.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-29T00:00:00+00:00_
+HANDOFF
+
+{result_writer}
+
+cat <<'JSON'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "external-verification-failure-session",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Stage completed.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "external-verification-failure",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test authoritative external verification failure",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+            "--persistent-plan",
+        ]
+    )
+
+    task_directory = _task_dir(
+        state_root,
+        "external-verification-failure",
+    )
+    saved = load_autonomous_state(task_directory)
+    verification = load_verification_result(task_directory)
+
+    assert saved is not None
+    assert verification.status == "failed"
+    assert saved.stage_count == 0
+    assert saved.handoff_ready is False
+    assert saved.last_stage_result == "verification_failed"
+
+
+def test_recovery_prompt_reads_report_without_running_commands(
+    tmp_path: Path,
+) -> None:
+    from long_agent_orchestrator.stage_runner import recovery_prompt
+
+    report_path = tmp_path / "verification-result.json"
+
+    prompt = recovery_prompt(
+        tmp_path,
+        verification_result_path=report_path,
+    )
+
+    assert str(report_path) in prompt
+    assert "sole authority for verification status" in prompt
+    assert "Do not execute or repeat any verification command" in prompt
+    assert "Run only the verification_commands" not in prompt
+
+
+def test_external_verification_pass_overrides_model_failure_claim(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+    state_root = tmp_path / "state"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": "external-verification-pass",
+        "objective": "Trust the external verification report.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Pass external verification",
+                "objective": "Prove the external report is authoritative.",
+                "dependencies": [],
+                "acceptance_criteria": ["The external command passes."],
+                "verification_commands": [
+                    "python3 -c \"print('authoritative-pass')\""
+                ],
+            }
+        ],
+    }
+
+    result_writer = stage_result_write_bash(
+        outcome="task_complete",
+        stage_number="PARSED",
+    ).replace(
+        '"passed": true',
+        '"passed": false',
+    )
+
+    script = tmp_path / "fake_external_verification_pass.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+mkdir -p docs/agent
+
+cat > docs/agent/PLAN.json <<'PLAN'
+{json.dumps(plan)}
+PLAN
+
+cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+The task is complete.
+
+## Completed this stage
+Completed the planned implementation.
+
+## Current architecture
+Minimal integration-test fixture.
+
+## Verification
+The model incorrectly claims verification failed.
+
+## Known issues
+None.
+
+## Next actions
+None.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-29T00:00:00+00:00_
+HANDOFF
+
+{result_writer}
+
+cat <<'JSON'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "external-verification-pass-session",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Task completed.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "external-verification-pass",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test authoritative external verification success",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+            "--persistent-plan",
+        ]
+    )
+
+    task_directory = _task_dir(
+        state_root,
+        "external-verification-pass",
+    )
+    saved = load_autonomous_state(task_directory)
+    verification = load_verification_result(task_directory)
+
+    assert saved is not None
+    assert verification.status == "passed"
+    assert verification.passed is True
+    assert saved.stage_count == 1
+    assert saved.status == "completed"
+    assert saved.last_stage_result == "task_complete"
+
+
+
+def test_continuous_verification_failure_retries_same_plan_stage(
+    tmp_path: Path,
+) -> None:
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    call_count_file = tmp_path / "verification_retry_calls.txt"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": "verification-retry",
+        "objective": "Retry an ordinary external verification failure.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Retry verification",
+                "objective": "Pass verification on the second attempt.",
+                "dependencies": [],
+                "acceptance_criteria": [
+                    "retry-ready.txt exists.",
+                ],
+                "verification_commands": [
+                    "python3 -c \"from pathlib import Path; "
+                    "raise SystemExit(0 if "
+                    "Path('retry-ready.txt').exists() else 3)\""
+                ],
+                "max_attempts": 3,
+            }
+        ],
+    }
+
+    first_result = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+    second_result = stage_result_write_bash(
+        outcome="task_complete",
+        stage_number="PARSED",
+    )
+
+    script = tmp_path / "fake_verification_retry.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+if [ ! -f "{call_count_file}" ]; then
+    echo 0 > "{call_count_file}"
+fi
+
+COUNT=$(($(cat "{call_count_file}") + 1))
+echo "$COUNT" > "{call_count_file}"
+
+mkdir -p docs/agent
+
+if [ "$COUNT" -eq 1 ]; then
+    cat > docs/agent/PLAN.json <<'PLAN'
+{json.dumps(plan)}
+PLAN
+
+    {first_result}
+else
+    echo "ready" > retry-ready.txt
+    {second_result}
+fi
+
+cat > docs/agent/HANDOFF.md <<HANDOFF
+# Handoff
+
+## Overall progress
+Verification retry call $COUNT completed.
+
+## Completed this stage
+Processed attempt $COUNT for stage-001.
+
+## Current architecture
+Minimal verification retry fixture.
+
+## Verification
+External verification is authoritative.
+
+## Known issues
+None beyond the first expected verification failure.
+
+## Next actions
+Retry or finish according to the external report.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-29T00:00:0$COUNT+00:00_
+HANDOFF
+
+cat <<JSON
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "verification-retry-session-$COUNT",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Completed attempt $COUNT.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    exit_code = main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "verification-retry",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test automatic verification retry",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+            "--persistent-plan",
+            "--continuous",
+            "--max-stages",
+            "2",
+        ]
+    )
+
+    task_directory = _task_dir(state_root, "verification-retry")
+    saved = load_autonomous_state(task_directory)
+    persisted_plan = json.loads(
+        (
+            repository_path
+            / "docs"
+            / "agent"
+            / "PLAN.json"
+        ).read_text(encoding="utf-8")
+    )
+
+    assert exit_code == 0
+    assert saved is not None
+    assert saved.status == "completed"
+    assert saved.stage_count == 1
+    assert saved.last_stage_result == "task_complete"
+    assert call_count_file.read_text(encoding="utf-8").strip() == "2"
+
+    stage = persisted_plan["stages"][0]
+    assert stage["status"] == "completed"
+    assert stage["attempts"] == 2
+
+
+
+@pytest.mark.parametrize(
+    ("expected_status", "verification_command"),
+    [
+        (
+            "timeout",
+            "python3 -c \"import time; time.sleep(2)\"",
+        ),
+        (
+            "setup_error",
+            "definitely-missing-verification-command",
+        ),
+        (
+            "rejected",
+            "git reset --hard",
+        ),
+    ],
+)
+def test_verification_infrastructure_failure_does_not_auto_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    expected_status: str,
+    verification_command: str,
+) -> None:
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    call_count_file = tmp_path / f"{expected_status}-calls.txt"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": f"verification-{expected_status}",
+        "objective": "Preserve infrastructure verification failures.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Infrastructure verification",
+                "objective": "Stop safely without automatic retry.",
+                "dependencies": [],
+                "acceptance_criteria": [
+                    "Infrastructure failures remain visible.",
+                ],
+                "verification_commands": [verification_command],
+                "max_attempts": 3,
+            }
+        ],
+    }
+
+    result_writer = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+
+    script = tmp_path / f"fake_{expected_status}.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+if [ ! -f "{call_count_file}" ]; then
+    echo 0 > "{call_count_file}"
+fi
+
+COUNT=$(($(cat "{call_count_file}") + 1))
+echo "$COUNT" > "{call_count_file}"
+
+mkdir -p docs/agent
+
+cat > docs/agent/PLAN.json <<'PLAN'
+{json.dumps(plan)}
+PLAN
+
+cat > docs/agent/HANDOFF.md <<HANDOFF
+# Handoff
+
+## Overall progress
+Infrastructure verification attempt $COUNT completed.
+
+## Completed this stage
+Produced a structured stage result.
+
+## Current architecture
+Minimal infrastructure-failure fixture.
+
+## Verification
+The external verification report is authoritative.
+
+## Known issues
+External verification status: {expected_status}.
+
+## Next actions
+Inspect the external verification failure.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-29T00:00:00+00:00_
+HANDOFF
+
+{result_writer}
+
+cat <<JSON
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "verification-{expected_status}-$COUNT",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Produced stage result.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    def run_with_short_timeout(**kwargs: object) -> object:
+        return real_run_verification_commands(
+            timeout_seconds=0.05,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(
+        "long_agent_orchestrator.cli.run_verification_commands",
+        run_with_short_timeout,
+    )
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            f"verification-{expected_status}",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test infrastructure verification handling",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+            "--persistent-plan",
+            "--continuous",
+            "--max-stages",
+            "2",
+        ]
+    )
+
+    task_directory = _task_dir(
+        state_root,
+        f"verification-{expected_status}",
+    )
+    saved = load_autonomous_state(task_directory)
+    verification = load_verification_result(task_directory)
+    persisted_plan = json.loads(
+        (
+            repository_path
+            / "docs"
+            / "agent"
+            / "PLAN.json"
+        ).read_text(encoding="utf-8")
+    )
+
+    assert saved is not None
+    assert verification.status == expected_status
+    assert saved.status == "paused"
+    assert saved.stage_count == 0
+    assert saved.handoff_ready is False
+    assert saved.last_stage_result == f"verification_{expected_status}"
+    assert call_count_file.read_text(encoding="utf-8").strip() == "1"
+
+    stage = persisted_plan["stages"][0]
+    assert stage["status"] == "pending"
+    assert stage["attempts"] == 1

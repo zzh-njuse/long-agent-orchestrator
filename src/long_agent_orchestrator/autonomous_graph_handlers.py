@@ -19,8 +19,16 @@ from long_agent_orchestrator.human_input_runtime import (
     WaitingInputResult,
     handle_waiting_input,
 )
+from long_agent_orchestrator.plan_revision_resolution import (
+    PlanRevisionResolutionResult,
+    apply_plan_revision_resolution,
+)
 
 WaitingInputHandler = Callable[..., WaitingInputResult]
+PlanRevisionResolutionHandler = Callable[
+    ...,
+    PlanRevisionResolutionResult,
+]
 CompletionAuditHandler = Callable[
     ...,
     tuple[AutonomousState, object],
@@ -53,6 +61,9 @@ def create_autonomous_runtime_action_handlers(
     task_directory: Path,
     repository_path: Path,
     waiting_input_handler: WaitingInputHandler = handle_waiting_input,
+    plan_revision_resolution_handler: PlanRevisionResolutionHandler = (
+        apply_plan_revision_resolution
+    ),
     completion_audit_handler: CompletionAuditHandler | None = None,
     development_stage_handler: DevelopmentStageHandler | None = None,
     recovery_handler: RecoveryHandler | None = None,
@@ -95,6 +106,36 @@ def create_autonomous_runtime_action_handlers(
 
             if resolution is None:
                 raise RuntimeError("resolved waiting_input result did not contain a resolution")
+
+            if resolution.input_type == "plan_revision":
+                autonomous_state.last_decision_source = resolution.source
+
+                revision_result = plan_revision_resolution_handler(
+                    state=autonomous_state,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    resolution=resolution,
+                )
+
+                autonomous_state.claude_session_id = None
+                autonomous_state.current_stage_session_id = None
+                save_state_handler(
+                    autonomous_state,
+                    task_directory,
+                )
+
+                if revision_result.action == "blocked":
+                    loop_directive = "break"
+                elif state["stages_started"] >= state["max_stages"]:
+                    loop_directive = "break"
+                else:
+                    loop_directive = "continue"
+
+                return {
+                    "autonomous_state": autonomous_state,
+                    "reached_node": "handle_waiting_input",
+                    "loop_directive": loop_directive,
+                }
 
             resume_completion_audit = (
                 autonomous_state.last_stage_result == "completion_audit_pending_input"
