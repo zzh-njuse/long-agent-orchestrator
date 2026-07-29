@@ -146,3 +146,165 @@ def test_created_at_requires_timezone() -> None:
                 "created_at": datetime(2026, 7, 29),
             }
         )
+
+
+def _current_plan() -> AutonomousPlanDocument:
+    return AutonomousPlanDocument(
+        task_id="task-1",
+        objective="Complete the original task.",
+        revision=1,
+        stages=[
+            AutonomousPlanStage(
+                stage_id="stage-001",
+                title="Original stage",
+                objective="Implement the original stage.",
+                acceptance_criteria=["Original behavior works."],
+                verification_commands=["pytest -q"],
+                status="in_progress",
+                attempts=1,
+            )
+        ],
+    )
+
+
+def test_semantic_revision_requires_human_review() -> None:
+    from long_agent_orchestrator.plan_revision import (
+        screen_plan_revision_request,
+    )
+
+    request = _request().model_copy(
+        update={
+            "change_types": [
+                "objective",
+                "acceptance_criteria",
+                "stage_structure",
+            ],
+            "proposed_plan": _proposed_plan(),
+        }
+    )
+
+    result = screen_plan_revision_request(
+        _current_plan(),
+        request,
+    )
+
+    assert result.decision == "human_review"
+    assert result.detected_change_types == [
+        "acceptance_criteria",
+        "objective",
+        "stage_structure",
+    ]
+
+
+def test_stale_base_revision_is_rejected() -> None:
+    from long_agent_orchestrator.plan_revision import (
+        screen_plan_revision_request,
+    )
+
+    request = _request().model_copy(
+        update={"base_revision": 2}
+    )
+
+    result = screen_plan_revision_request(
+        _current_plan(),
+        request,
+    )
+
+    assert result.decision == "rejected"
+    assert any("base_revision" in reason for reason in result.reasons)
+
+
+def test_runtime_field_changes_are_rejected() -> None:
+    from long_agent_orchestrator.plan_revision import (
+        screen_plan_revision_request,
+    )
+
+    proposed = _proposed_plan()
+    proposed.stages[0].status = "in_progress"
+    proposed.stages[0].attempts = 2
+
+    request = _request().model_copy(
+        update={"proposed_plan": proposed}
+    )
+
+    result = screen_plan_revision_request(
+        _current_plan(),
+        request,
+    )
+
+    assert result.decision == "rejected"
+    assert any("runtime fields" in reason for reason in result.reasons)
+
+
+def test_mismatched_declared_changes_are_rejected() -> None:
+    from long_agent_orchestrator.plan_revision import (
+        screen_plan_revision_request,
+    )
+
+    request = _request().model_copy(
+        update={"change_types": ["objective"]}
+    )
+
+    result = screen_plan_revision_request(
+        _current_plan(),
+        request,
+    )
+
+    assert result.decision == "rejected"
+    assert any("do not match" in reason for reason in result.reasons)
+
+
+def test_no_semantic_change_is_rejected() -> None:
+    from long_agent_orchestrator.plan_revision import (
+        screen_plan_revision_request,
+    )
+
+    current = _current_plan()
+    proposed = current.model_copy(deep=True)
+    proposed.revision = 2
+
+    for stage in proposed.stages:
+        stage.status = "pending"
+        stage.attempts = 0
+        stage.completed_stage_number = None
+        stage.last_summary = None
+
+    request = _request().model_copy(
+        update={
+            "change_types": ["objective"],
+            "proposed_plan": proposed,
+        }
+    )
+
+    result = screen_plan_revision_request(current, request)
+
+    assert result.decision == "rejected"
+    assert any("no substantive" in reason for reason in result.reasons)
+
+
+def test_task_conflict_without_plan_diff_requires_human_review() -> None:
+    from long_agent_orchestrator.plan_revision import (
+        screen_plan_revision_request,
+    )
+
+    current = _current_plan()
+    proposed = current.model_copy(deep=True)
+    proposed.revision = 2
+
+    for stage in proposed.stages:
+        stage.status = "pending"
+        stage.attempts = 0
+        stage.completed_stage_number = None
+        stage.last_summary = None
+
+    request = _request().model_copy(
+        update={
+            "change_types": ["task_conflict"],
+            "proposed_plan": proposed,
+        }
+    )
+
+    result = screen_plan_revision_request(current, request)
+
+    assert result.decision == "human_review"
+    assert result.detected_change_types == []

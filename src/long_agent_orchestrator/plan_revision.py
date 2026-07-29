@@ -11,7 +11,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from long_agent_orchestrator.autonomous_plan import AutonomousPlanDocument
+from long_agent_orchestrator.autonomous_plan import (
+    AutonomousPlanDocument,
+    AutonomousPlanStage,
+)
 
 SCHEMA_VERSION = 1
 
@@ -163,3 +166,145 @@ def clear_plan_revision_request(repository_path: Path) -> None:
         plan_revision_request_path(repository_path).unlink()
     except FileNotFoundError:
         pass
+
+
+PlanRevisionScreeningDecision = Literal["human_review", "rejected"]
+
+
+class PlanRevisionScreeningResult(BaseModel):
+    """Result of orchestrator pre-screening before human review."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: PlanRevisionScreeningDecision
+    detected_change_types: list[PlanRevisionChangeType]
+    reasons: list[str] = Field(min_length=1)
+
+
+def _stage_semantic_map(
+    plan: AutonomousPlanDocument,
+) -> dict[str, AutonomousPlanStage]:
+    return {stage.stage_id: stage for stage in plan.stages}
+
+
+def _has_model_owned_runtime_fields(
+    plan: AutonomousPlanDocument,
+) -> bool:
+    return any(
+        stage.status != "pending"
+        or stage.attempts != 0
+        or stage.completed_stage_number is not None
+        or stage.last_summary is not None
+        for stage in plan.stages
+    )
+
+
+def _detect_plan_change_types(
+    current_plan: AutonomousPlanDocument,
+    proposed_plan: AutonomousPlanDocument,
+) -> set[PlanRevisionChangeType]:
+    detected: set[PlanRevisionChangeType] = set()
+
+    if current_plan.objective != proposed_plan.objective:
+        detected.add("objective")
+
+    current_ids = [stage.stage_id for stage in current_plan.stages]
+    proposed_ids = [stage.stage_id for stage in proposed_plan.stages]
+
+    if current_ids != proposed_ids:
+        detected.add("stage_structure")
+
+    current_stages = _stage_semantic_map(current_plan)
+    proposed_stages = _stage_semantic_map(proposed_plan)
+
+    for stage_id in current_stages.keys() & proposed_stages.keys():
+        current = current_stages[stage_id]
+        proposed = proposed_stages[stage_id]
+
+        if (
+            current.title != proposed.title
+            or current.objective != proposed.objective
+        ):
+            detected.add("stage_structure")
+
+        if current.acceptance_criteria != proposed.acceptance_criteria:
+            detected.add("acceptance_criteria")
+
+        if current.verification_commands != proposed.verification_commands:
+            detected.add("verification_commands")
+
+        if current.dependencies != proposed.dependencies:
+            detected.add("dependencies")
+
+    return detected
+
+
+def screen_plan_revision_request(
+    current_plan: AutonomousPlanDocument,
+    request: PlanRevisionRequest,
+) -> PlanRevisionScreeningResult:
+    """Pre-screen a model request without applying or approving it."""
+
+    rejection_reasons: list[str] = []
+
+    if request.task_id != current_plan.task_id:
+        rejection_reasons.append(
+            "request task_id does not match the current PLAN"
+        )
+
+    if request.base_revision != current_plan.revision:
+        rejection_reasons.append(
+            "request base_revision does not match the current PLAN revision"
+        )
+
+    current_stage_ids = {
+        stage.stage_id for stage in current_plan.stages
+    }
+    if request.requested_by_stage_id not in current_stage_ids:
+        rejection_reasons.append(
+            "requested_by_stage_id does not exist in the current PLAN"
+        )
+
+    if _has_model_owned_runtime_fields(request.proposed_plan):
+        rejection_reasons.append(
+            "proposed_plan must not set orchestrator-owned runtime fields"
+        )
+
+    detected = _detect_plan_change_types(
+        current_plan,
+        request.proposed_plan,
+    )
+
+    declared = set(request.change_types)
+    declared_semantic = declared - {"task_conflict"}
+
+    if declared_semantic != detected:
+        rejection_reasons.append(
+            "declared change_types do not match the proposed PLAN changes"
+        )
+
+    if not detected and "task_conflict" not in declared:
+        rejection_reasons.append(
+            "revision request contains no substantive semantic change"
+        )
+
+    if rejection_reasons:
+        return PlanRevisionScreeningResult(
+            decision="rejected",
+            detected_change_types=sorted(detected),
+            reasons=rejection_reasons,
+        )
+
+    reasons = [
+        "request changes human-controlled PLAN semantics"
+    ]
+    if "task_conflict" in declared:
+        reasons.append(
+            "request declares a conflict with the authoritative TASK"
+        )
+
+    return PlanRevisionScreeningResult(
+        decision="human_review",
+        detected_change_types=sorted(detected),
+        reasons=reasons,
+    )
