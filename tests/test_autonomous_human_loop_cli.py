@@ -2003,3 +2003,69 @@ def test_R7_plan_revision_accepts_explicit_human_response(
     assert resolution is not None
     assert resolution.source == "human"
     assert resolution.resolution == "Reject this revision."
+    assert resolution.input_type == "plan_revision"
+
+
+
+def test_R8_plan_revision_resolution_round_trip(
+    tmp_path: Path,
+) -> None:
+    """human-resolution.json 保留 PLAN 修订请求类型。"""
+    task_dir = tmp_path / "tasks" / "r8"
+    task_dir.mkdir(parents=True)
+
+    resolution = HumanResolution(
+        schema_version=1,
+        task_id="r8",
+        request_id="revision-r8",
+        question="Approve PLAN revision?",
+        recommendation="Review the semantic changes.",
+        fallback="No automatic fallback.",
+        resolution="Approve",
+        source="human",
+        resolved_at="2026-07-29T08:00:00+00:00",
+        input_type="plan_revision",
+    )
+
+    save_human_resolution(resolution, task_dir)
+    loaded = load_human_resolution(task_dir)
+
+    assert loaded == resolution
+
+    payload = json.loads(
+        (task_dir / "human-resolution.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert payload["input_type"] == "plan_revision"
+
+
+def test_R9_old_resolution_without_input_type_defaults_to_stage_decision(
+    tmp_path: Path,
+) -> None:
+    """旧 human-resolution.json 缺少类型时保持兼容。"""
+    task_dir = tmp_path / "tasks" / "r9"
+    task_dir.mkdir(parents=True)
+
+    path = task_dir / "human-resolution.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "task_id": "r9",
+                "request_id": "legacy-r9",
+                "question": "Continue?",
+                "recommendation": "Continue",
+                "fallback": "Pause",
+                "resolution": "Continue",
+                "source": "human",
+                "resolved_at": "2026-07-29T08:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_human_resolution(task_dir)
+
+    assert loaded is not None
+    assert loaded.input_type == "stage_decision"

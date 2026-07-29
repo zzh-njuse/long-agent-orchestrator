@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 from long_agent_orchestrator.handoff_docs import (
     append_decision,
@@ -25,6 +26,7 @@ from long_agent_orchestrator.handoff_docs import (
     handoff_md_path,
 )
 from long_agent_orchestrator.human_input import (
+    HumanInputType,
     PendingHumanInput,
     acquire_human_input_lock,
     clear_human_response,
@@ -97,6 +99,7 @@ def _extract_h2_sections(markdown: str) -> dict[str, str]:
 _RESOLUTION_SCHEMA_VERSION = 1
 _RESOLUTION_FILENAME = "human-resolution.json"
 _VALID_SOURCES = frozenset({"human", "fallback"})
+_VALID_INPUT_TYPES = frozenset({"stage_decision", "plan_revision"})
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,7 @@ class HumanResolution:
     resolution: str
     source: str  # "human" 或 "fallback"
     resolved_at: str
+    input_type: HumanInputType = "stage_decision"
 
 
 def _validate_resolution_invariants(resolution: HumanResolution) -> None:
@@ -133,6 +137,11 @@ def _validate_resolution_invariants(resolution: HumanResolution) -> None:
         raise ValueError("resolution.resolution must not be empty")
     if not resolution.question:
         raise ValueError("resolution.question must not be empty")
+    if resolution.input_type not in _VALID_INPUT_TYPES:
+        raise ValueError(
+            "resolution.input_type must be 'stage_decision' or "
+            f"'plan_revision', got: {resolution.input_type!r}"
+        )
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -191,6 +200,7 @@ def save_human_resolution(
         "resolution": resolution.resolution,
         "source": resolution.source,
         "resolved_at": resolution.resolved_at,
+        "input_type": resolution.input_type,
     }
     return _atomic_write_json(
         _resolution_file_path(task_directory),
@@ -253,6 +263,15 @@ def load_human_resolution(
     if not question_str:
         raise ValueError("human-resolution.json question must not be empty")
 
+    input_type_value = str(data.get("input_type", "stage_decision"))
+    if input_type_value not in _VALID_INPUT_TYPES:
+        raise ValueError(
+            "human-resolution.json input_type must be "
+            "'stage_decision' or 'plan_revision', "
+            f"got: {input_type_value!r}"
+        )
+    input_type = cast(HumanInputType, input_type_value)
+
     return HumanResolution(
         schema_version=int(data["schema_version"]),
         task_id=str(data["task_id"]),
@@ -263,6 +282,7 @@ def load_human_resolution(
         resolution=resolution_str,
         source=source,
         resolved_at=str(data["resolved_at"]),
+        input_type=input_type,
     )
 
 
@@ -431,6 +451,7 @@ def resolve_pending_input(
             resolution=response.message,
             source="human",
             resolved_at=now_str,
+            input_type=pending.input_type,
         )
 
     # 普通阶段决策要求回答不晚于 deadline。
@@ -459,6 +480,7 @@ def resolve_pending_input(
             resolution=response.message,
             source="human",
             resolved_at=now_str,
+            input_type=pending.input_type,
         )
 
     # PLAN 修订没有 deadline fallback，只能继续等待明确人工回答。
@@ -480,6 +502,7 @@ def resolve_pending_input(
                 resolution=pending.fallback,
                 source="fallback",
                 resolved_at=now_str,
+                input_type=pending.input_type,
             )
 
     # deadline 未到期且无回答
@@ -806,6 +829,7 @@ def handle_waiting_input(
                     resolution=response.message,
                     source="human",
                     resolved_at=resolved_now,
+                    input_type=pending.input_type,
                 )
             else:
                 # 超时 → fallback
@@ -819,6 +843,7 @@ def handle_waiting_input(
                     resolution=pending.fallback,
                     source="fallback",
                     resolved_at=resolved_now,
+                    input_type=pending.input_type,
                 )
 
             # 落盘
@@ -842,6 +867,7 @@ def handle_waiting_input(
         resolution=pending.fallback,
         source="fallback",
         resolved_at=now_str,
+        input_type=pending.input_type,
     )
     apply_human_resolution(
         resolution=resolution,
