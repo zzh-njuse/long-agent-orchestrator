@@ -86,6 +86,9 @@ from long_agent_orchestrator.permissions import (
 from long_agent_orchestrator.plan_revision_resolution import (
     apply_plan_revision_resolution,
 )
+from long_agent_orchestrator.plan_revision_runtime import (
+    process_plan_revision_request,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
     StageResultSnapshot,
@@ -847,10 +850,59 @@ def _check_and_create_pending(
     )
 
     state.status = "waiting_input"
+    state.pending_input_type = "stage_decision"
     state.handoff_ready = True
     save_autonomous_state(state, task_directory)
 
     return True
+
+
+def _process_post_stage_human_requests(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    human_wait_minutes: int,
+    stage_document: StageResultDocument | None,
+) -> str:
+    """Process structured post-stage human requests in strict priority order.
+
+    Returns:
+        ``none`` — no unresolved human request;
+        ``waiting_input`` — a pending request was created;
+        ``blocked`` — the request combination or revision file was invalid.
+
+    PLAN revisions are checked even when external verification failed and
+    ``handoff_ready`` is false. This allows a failed stage to request a
+    legitimate change to the authoritative PLAN instead of entering an
+    automatic retry loop forever.
+    """
+
+    revision_result = process_plan_revision_request(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        has_stage_human_request=(
+            stage_document is not None
+            and stage_document.human_request is not None
+        ),
+    )
+
+    if revision_result.action == "blocked":
+        return "blocked"
+
+    if revision_result.action == "human_review":
+        return "waiting_input"
+
+    if state.handoff_ready and _check_and_create_pending(
+        state=state,
+        task_directory=task_directory,
+        human_wait_minutes=human_wait_minutes,
+        stage_document=stage_document,
+    ):
+        return "waiting_input"
+
+    return "none"
 
 
 def _sync_plan_state(
@@ -2090,13 +2142,21 @@ def _run_development_stage_once(
         if state.last_stage_result != "plan_invalid":
             clear_stage_snapshot(task_directory)
 
-        if state.handoff_ready and _check_and_create_pending(
-            state=state,
-            task_directory=task_directory,
-            human_wait_minutes=human_wait_minutes,
-            stage_document=stage_document,
-        ):
+        post_stage_human_action = (
+            _process_post_stage_human_requests(
+                state=state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                human_wait_minutes=human_wait_minutes,
+                stage_document=stage_document,
+            )
+        )
+
+        if post_stage_human_action == "waiting_input":
             return state, stages_started, "continue"
+
+        if post_stage_human_action == "blocked":
+            return state, stages_started, "break"
 
     if effective_result.is_task_complete and state.handoff_ready:
         return state, stages_started, "break"
@@ -2432,14 +2492,27 @@ def _run_autonomous_start(
             if state.last_stage_result != "plan_invalid":
                 clear_stage_snapshot(task_directory)
 
-            # 检查人工决策
+            # 检查 PLAN 修订请求与普通人工决策。
             human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
-            if state.handoff_ready and _check_and_create_pending(
-                state=state,
-                task_directory=task_directory,
-                human_wait_minutes=human_wait_minutes,
-                stage_document=stage_document,
-            ):
+            post_stage_human_action = (
+                _process_post_stage_human_requests(
+                    state=state,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    human_wait_minutes=human_wait_minutes,
+                    stage_document=stage_document,
+                )
+            )
+
+            if post_stage_human_action == "blocked":
+                _print_autonomous_outcome(
+                    state,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(state)
+
+            if post_stage_human_action == "waiting_input":
                 # 有人工决策，进入 waiting_input
                 if continuous:
                     # continuous 模式下进入 continuous loop 处理
@@ -2957,13 +3030,26 @@ def _run_autonomous_resume(
             if state.last_stage_result != "plan_invalid":
                 clear_stage_snapshot(task_directory)
 
-            # 检查人工决策
-            if state.handoff_ready and _check_and_create_pending(
-                state=state,
-                task_directory=task_directory,
-                human_wait_minutes=human_wait_minutes,
-                stage_document=stage_document,
-            ):
+            # 检查 PLAN 修订请求与普通人工决策。
+            post_stage_human_action = (
+                _process_post_stage_human_requests(
+                    state=state,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    human_wait_minutes=human_wait_minutes,
+                    stage_document=stage_document,
+                )
+            )
+
+            if post_stage_human_action == "blocked":
+                _print_autonomous_outcome(
+                    state,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(state)
+
+            if post_stage_human_action == "waiting_input":
                 # 有人工决策，进入 waiting_input
                 # continuous 模式下进入 continuous loop 处理
                 if continuous:

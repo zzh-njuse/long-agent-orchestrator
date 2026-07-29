@@ -1,7 +1,9 @@
+import inspect
 import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import long_agent_orchestrator.cli as cli_module
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
     AutonomousPlanStage,
@@ -11,6 +13,9 @@ from long_agent_orchestrator.autonomous_plan import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     load_autonomous_state,
+)
+from long_agent_orchestrator.cli import (
+    _process_post_stage_human_requests,
 )
 from long_agent_orchestrator.human_input import (
     load_pending_human_input,
@@ -28,6 +33,7 @@ from long_agent_orchestrator.plan_revision_resolution import (
 from long_agent_orchestrator.plan_revision_runtime import (
     process_plan_revision_request,
 )
+from long_agent_orchestrator.stage_result import HumanRequest
 
 
 def _current_plan() -> AutonomousPlanDocument:
@@ -399,3 +405,92 @@ def test_plan_revision_fallback_is_rejected(
     assert result.action == "blocked"
     assert state.status == "blocked"
     assert plan_revision_request_path(repository_path).exists()
+
+
+
+def test_post_stage_flow_creates_plan_revision_pending(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    state.handoff_ready = False
+    state.last_stage_result = "verification_failed"
+
+    save_plan_revision_request(repository_path, _request())
+
+    action = _process_post_stage_human_requests(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        human_wait_minutes=15,
+        stage_document=None,
+    )
+
+    pending = load_pending_human_input(task_directory)
+
+    assert action == "waiting_input"
+    assert state.status == "waiting_input"
+    assert state.pending_input_type == "plan_revision"
+    assert state.last_stage_result == "plan_revision_pending_input"
+    assert pending is not None
+    assert pending.input_type == "plan_revision"
+    assert pending.deadline is None
+
+
+def test_post_stage_flow_rejected_revision_continues_current_plan(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+
+    save_plan_revision_request(
+        repository_path,
+        _request(change_types=["acceptance_criteria"]),
+    )
+
+    action = _process_post_stage_human_requests(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        human_wait_minutes=15,
+        stage_document=None,
+    )
+
+    assert action == "none"
+    assert state.status == "paused"
+    assert load_pending_human_input(task_directory) is None
+    assert not plan_revision_request_path(repository_path).exists()
+    assert "rejected" in (state.last_plan_error or "")
+
+
+def test_post_stage_flow_blocks_dual_human_requests(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    save_plan_revision_request(repository_path, _request())
+
+    class StageDocument:
+        human_request = HumanRequest(
+            question="Choose deployment target?",
+            recommendation="Use staging.",
+            fallback="Do not deploy.",
+        )
+
+    action = _process_post_stage_human_requests(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        human_wait_minutes=15,
+        stage_document=StageDocument(),  # type: ignore[arg-type]
+    )
+
+    assert action == "blocked"
+    assert state.status == "blocked"
+    assert state.failure_kind == "plan_revision_invalid"
+    assert "cannot submit both" in (state.last_plan_error or "")
+    assert plan_revision_request_path(repository_path).exists()
+
+
+def test_all_stage_execution_paths_use_shared_post_stage_handler() -> None:
+    source = inspect.getsource(cli_module)
+
+    # One definition plus start, resume and LangGraph Development calls.
+    assert source.count("_process_post_stage_human_requests(") == 4
