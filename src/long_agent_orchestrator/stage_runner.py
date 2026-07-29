@@ -152,12 +152,13 @@ def recovery_prompt(
     expected_stage_number: int | None = None,
     plan_stage: AutonomousPlanStage | None = None,
     interruption_context: str | None = None,
+    verification_result_path: Path | None = None,
 ) -> str:
     """构建独立 finalizer prompt。
 
     当开发调用达到 max_turns，或连续模式下缺少合法
     STAGE_RESULT.json 时，外层启动一个全新 Claude session。
-    finalizer 只负责审查当前工作、运行验证并完成交接，
+    finalizer 只负责审查当前工作、读取外部验证结果并完成交接，
     不恢复原开发 session，也不继续扩展功能范围。
     """
     docs_dir = repository_path / _AGENT_DIR
@@ -167,6 +168,17 @@ def recovery_prompt(
     stage_number_line = ""
     if expected_stage_number is not None:
         stage_number_line = f"\nExpected stage_number: {expected_stage_number}"
+
+    verification_section = ""
+    if verification_result_path is not None:
+        verification_section = (
+            "\n"
+            "## Authoritative External Verification\n"
+            "\n"
+            f"Read this report: {verification_result_path}\n"
+            "This report is the sole authority for verification status.\n"
+            "Do not execute or repeat any verification command.\n"
+        )
 
     interruption_section = ""
     if interruption_context:
@@ -202,25 +214,23 @@ def recovery_prompt(
         "and inspect the current git diff.\n"
         "2. Determine exactly what the interrupted development session changed "
         "for the current stage.\n"
-        "3. Run only the verification_commands listed for the authoritative "
-        "planned stage. If no planned stage exists, run only the existing "
-        "documented commands required to assess the current work.\n"
-        "4. Run each verification command at most once. Do not rerun commands "
-        "after success or failure.\n"
-        "5. Stop verification after the first failed command. Record the exact "
-        "command, exit status, and first actionable error instead of debugging it.\n"
-        "6. Immediately update the recovery handoff after verification:\n"
+        "3. Read the authoritative external verification report supplied "
+        "below. Do not execute verification commands yourself.\n"
+        "4. Record its exact status, failed commands, exit codes, and actionable "
+        "error tails truthfully in the handoff.\n"
+        "5. Immediately update the recovery handoff:\n"
         f"   - {docs_dir / 'HANDOFF.md'}\n"
         "   - docs/agent/STAGE_RESULT.json\n"
-        "7. Preserve DECISIONS.md. Append only when an actual durable decision "
+        "6. Preserve DECISIONS.md. Append only when an actual durable decision "
         "must be recorded.\n"
-        "8. If verification fails, record verification.passed=false and leave "
-        "the repair for a later development session.\n"
-        "9. Use task_complete only when the entire original task is complete and "
-        "verification.passed is true.\n"
+        "7. If external verification failed, record verification.passed=false "
+        "and leave repair work for a later development session.\n"
+        "8. Use task_complete only when the entire original task is complete and "
+        "the external verification report passed.\n"
         "\n"
         f"{stage_guardrails()}"
         f"{plan_context}"
+        f"{verification_section}"
         f"{interruption_section}"
         "\n"
         "## Finalizer Restrictions\n"
@@ -230,6 +240,8 @@ def recovery_prompt(
         "of thought.\n"
         "- Do NOT modify implementation or test code, even for a seemingly "
         "small correction.\n"
+        "- Do NOT run tests, builds, linters, type checks, or any other "
+        "verification command.\n"
         "- Do NOT perform refactors, research, feature implementation, or "
         "exploratory debugging.\n"
         "- Do NOT create temporary debugging or reproduction scripts under "

@@ -114,6 +114,9 @@ from long_agent_orchestrator.transient_api_retry import (
     is_transient_api_failure,
 )
 from long_agent_orchestrator.verification import (
+    VerificationResultJsonError,
+    VerificationResultSchemaError,
+    load_verification_result,
     run_verification_commands,
     save_verification_result,
 )
@@ -999,6 +1002,19 @@ def _apply_plan_progress(
     stage_id = state.current_plan_stage_id or "stage-001"
 
     try:
+        try:
+            verification_result = load_verification_result(task_directory)
+        except FileNotFoundError as exc:
+            raise VerificationResultSchemaError(
+                "verification-result.json is missing"
+            ) from exc
+
+        if verification_result.stage_id != stage_id:
+            raise VerificationResultSchemaError(
+                "verification-result.json stage_id mismatch: "
+                f"expected {stage_id}, got {verification_result.stage_id}"
+            )
+
         plan_snapshot = load_plan_runtime_snapshot(task_directory)
         if plan_snapshot is not None:
             # PLAN.json runtime and future-stage definitions are orchestrator-owned
@@ -1026,27 +1042,47 @@ def _apply_plan_progress(
             stage_id=stage_id,
             stage_number=stage_document.stage_number,
             summary=stage_document.summary,
-            verification_passed=stage_document.verification.passed,
+            verification_passed=verification_result.passed,
         )
         save_autonomous_plan(repository_path, plan)
         clear_plan_runtime_snapshot(task_directory)
         current = get_plan_stage(plan, stage_id)
         _sync_plan_state(state, plan, repository_path)
-        state.current_plan_stage_id = None
-        state.current_plan_stage_title = None
+        if not verification_result.passed:
+            if state.stage_count > 0:
+                state.stage_count -= 1
 
-        if current.status == "blocked":
-            state.status = "blocked"
             state.handoff_ready = False
-            state.failure_kind = "plan_stage_failed"
-            state.last_stage_result = "plan_stage_failed"
-            state.last_plan_error = (
-                f"{stage_id} failed verification after {current.attempts} "
-                "attempts"
-            )
+            state.current_plan_stage_id = None
+            state.current_plan_stage_title = None
+
+            if current.status == "blocked":
+                state.status = "blocked"
+                state.failure_kind = "plan_stage_failed"
+                state.last_stage_result = "plan_stage_failed"
+                state.last_plan_error = (
+                    f"{stage_id} failed external verification after "
+                    f"{current.attempts} attempts "
+                    f"(status={verification_result.status})"
+                )
+            else:
+                state.status = "paused"
+                state.failure_kind = None
+                state.last_stage_result = (
+                    f"verification_{verification_result.status}"
+                )
+                state.last_plan_error = (
+                    f"{stage_id} external verification did not pass "
+                    f"(status={verification_result.status}); "
+                    "the stage remains pending"
+                )
+
             state.last_error = state.last_plan_error
             save_autonomous_state(state, task_directory)
             return stage_result
+
+        state.current_plan_stage_id = None
+        state.current_plan_stage_title = None
 
         if stage_result.is_task_complete and not all_plan_stages_completed(plan):
             state.status = "paused"
@@ -1074,6 +1110,19 @@ def _apply_plan_progress(
             )
             state.last_error = state.last_plan_error
 
+        save_autonomous_state(state, task_directory)
+        return stage_result
+    except (
+        VerificationResultJsonError,
+        VerificationResultSchemaError,
+    ) as exc:
+        if state.stage_count > 0:
+            state.stage_count -= 1
+        state.status = "paused"
+        state.handoff_ready = False
+        state.failure_kind = "verification_invalid"
+        state.last_stage_result = "verification_invalid"
+        state.last_error = f"External verification result error: {exc}"
         save_autonomous_state(state, task_directory)
         return stage_result
     except (FileNotFoundError, AutonomousPlanError) as exc:
@@ -1661,6 +1710,9 @@ def _recover_stage_once(
         expected_stage_number=expected_stage_number,
         plan_stage=current_plan_stage,
         interruption_context=interruption_context,
+        verification_result_path=(
+            task_directory / "verification-result.json"
+        ),
     )
     if state.plan_required and current_plan_stage is None:
         prompt += (
