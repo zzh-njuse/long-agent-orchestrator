@@ -15,10 +15,15 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.human_input import (
     load_pending_human_input,
 )
+from long_agent_orchestrator.human_input_runtime import HumanResolution
 from long_agent_orchestrator.plan_revision import (
     PlanRevisionRequest,
     plan_revision_request_path,
     save_plan_revision_request,
+)
+from long_agent_orchestrator.plan_revision_resolution import (
+    apply_plan_revision_resolution,
+    parse_plan_revision_decision,
 )
 from long_agent_orchestrator.plan_revision_runtime import (
     process_plan_revision_request,
@@ -254,3 +259,143 @@ def test_runtime_plan_revision_does_not_change_authoritative_plan(
     )
 
     assert after == before
+
+
+
+def _resolution(
+    *,
+    request_id: str = "revision-001",
+    message: str = "approve",
+    source: str = "human",
+) -> HumanResolution:
+    return HumanResolution(
+        schema_version=1,
+        task_id="task-1",
+        request_id=request_id,
+        question="Approve PLAN revision?",
+        recommendation="Review the proposed PLAN.",
+        fallback="No automatic fallback.",
+        resolution=message,
+        source=source,
+        resolved_at="2026-07-29T09:00:00+00:00",
+        input_type="plan_revision",
+    )
+
+
+def test_plan_revision_decision_parser_is_conservative() -> None:
+    assert parse_plan_revision_decision("approve") == "approve"
+    assert parse_plan_revision_decision("批准") == "approve"
+    assert parse_plan_revision_decision("reject") == "reject"
+    assert parse_plan_revision_decision("拒绝") == "reject"
+
+    # Extra/ambiguous text must never accidentally approve.
+    assert parse_plan_revision_decision("approve after changes") == "revise"
+    assert parse_plan_revision_decision("Please change stage 2") == "revise"
+
+
+def test_approve_applies_revision_and_preserves_unchanged_runtime(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    save_plan_revision_request(repository_path, _request())
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=_resolution(),
+    )
+
+    applied = load_autonomous_plan(repository_path)
+
+    assert result.action == "applied"
+    assert applied.revision == 2
+    assert applied.objective == "Complete the revised task."
+    assert applied.stages[0].status == "completed"
+    assert applied.stages[0].attempts == 1
+    assert applied.stages[0].completed_stage_number == 1
+    assert not plan_revision_request_path(repository_path).exists()
+    assert state.plan_revision == 2
+    assert state.last_stage_result == "plan_exhausted"
+
+
+def test_reject_keeps_current_plan_and_clears_request(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    before = load_autonomous_plan(repository_path)
+    save_plan_revision_request(repository_path, _request())
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=_resolution(message="reject"),
+    )
+
+    assert result.action == "rejected"
+    assert load_autonomous_plan(repository_path) == before
+    assert not plan_revision_request_path(repository_path).exists()
+    assert state.plan_revision == 1
+
+
+def test_revision_feedback_requires_new_request(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    before = load_autonomous_plan(repository_path)
+    save_plan_revision_request(repository_path, _request())
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=_resolution(
+            message="Revise stage 1 acceptance criteria."
+        ),
+    )
+
+    assert result.action == "revision_requested"
+    assert load_autonomous_plan(repository_path) == before
+    assert not plan_revision_request_path(repository_path).exists()
+    assert "new request is required" in (state.last_plan_error or "")
+
+
+def test_stale_request_is_blocked_and_preserved(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    save_plan_revision_request(repository_path, _request())
+
+    newer = _current_plan()
+    newer.revision = 2
+    save_autonomous_plan(repository_path, newer)
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=_resolution(),
+    )
+
+    assert result.action == "blocked"
+    assert state.status == "blocked"
+    assert plan_revision_request_path(repository_path).exists()
+
+
+def test_plan_revision_fallback_is_rejected(
+    tmp_path: Path,
+) -> None:
+    repository_path, task_directory, state = _setup(tmp_path)
+    save_plan_revision_request(repository_path, _request())
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        resolution=_resolution(source="fallback"),
+    )
+
+    assert result.action == "blocked"
+    assert state.status == "blocked"
+    assert plan_revision_request_path(repository_path).exists()
