@@ -59,6 +59,9 @@ from long_agent_orchestrator.autonomous_stage_execution import (
 from long_agent_orchestrator.autonomous_stage_execution import (
     _structured_stage_result_contract as _structured_stage_result_contract,
 )
+from long_agent_orchestrator.autonomous_stage_outcome import (
+    StageOutcomeProcessor,
+)
 from long_agent_orchestrator.autonomous_state import (
     AutonomousLockAcquireError,
     AutonomousState,
@@ -82,7 +85,6 @@ from long_agent_orchestrator.handoff_docs import (
     DevDocsSnapshot,
     HandoffValidationError,
     HandoffValidationResult,
-    clear_stage_snapshot,
     create_all_dev_docs,
     load_stage_snapshot,
     save_stage_snapshot,
@@ -1470,6 +1472,114 @@ def _run_completion_audit_once(
 # ══════════════════════════════════════════════════════════════════
 
 
+def _create_stage_outcome_processor(
+    *,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+) -> StageOutcomeProcessor:
+    """构造共享的 development 调用后处理器。"""
+    runtime = AutonomousInvocationContext(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+    )
+
+    def validate_stage_handoff_callback(
+        target_repository: Path,
+        target_task_directory: Path,
+        stage_result: StageResult,
+    ) -> tuple[
+        StageResult,
+        HandoffValidationResult | None,
+    ]:
+        return _validate_stage_handoff(
+            repository_path=target_repository,
+            task_directory=target_task_directory,
+            stage_result=stage_result,
+        )
+
+    def apply_plan_progress_callback(
+        target_state: AutonomousState,
+        target_repository: Path,
+        target_task_directory: Path,
+        stage_result: StageResult,
+        stage_document: StageResultDocument | None,
+    ) -> StageResult:
+        return _apply_plan_progress(
+            state=target_state,
+            repository_path=target_repository,
+            task_directory=target_task_directory,
+            stage_result=stage_result,
+            stage_document=stage_document,
+        )
+
+    def process_human_requests_callback(
+        target_state: AutonomousState,
+        target_task_directory: Path,
+        target_repository: Path,
+        target_human_wait_minutes: int,
+        stage_document: StageResultDocument | None,
+    ) -> str:
+        return _process_post_stage_human_requests(
+            state=target_state,
+            task_directory=target_task_directory,
+            repository_path=target_repository,
+            human_wait_minutes=(target_human_wait_minutes),
+            stage_document=stage_document,
+        )
+
+    def can_attempt_recovery_callback(
+        target_state: AutonomousState,
+        stage_result: StageResult,
+        allow_incomplete_result: bool,
+    ) -> bool:
+        return _can_attempt_recovery(
+            state=target_state,
+            stage_result=stage_result,
+            allow_incomplete_result=(allow_incomplete_result),
+        )
+
+    def recover_stage_once_callback(
+        target_state: AutonomousState,
+        target_max_turns: int,
+    ) -> tuple[
+        AutonomousState,
+        StageResultDocument | None,
+    ]:
+        return _recover_stage_once(
+            state=target_state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
+            max_turns=target_max_turns,
+        )
+
+    def create_pending_callback(
+        target_state: AutonomousState,
+        target_task_directory: Path,
+        target_human_wait_minutes: int,
+        stage_document: StageResultDocument | None,
+    ) -> bool:
+        return _check_and_create_pending(
+            state=target_state,
+            task_directory=target_task_directory,
+            human_wait_minutes=(target_human_wait_minutes),
+            stage_document=stage_document,
+        )
+
+    return StageOutcomeProcessor(
+        runtime=runtime,
+        validate_stage_handoff=(validate_stage_handoff_callback),
+        format_validation_errors=(_format_validation_errors),
+        apply_plan_progress=(apply_plan_progress_callback),
+        process_post_stage_human_requests=(process_human_requests_callback),
+        can_attempt_recovery=(can_attempt_recovery_callback),
+        recover_stage_once=(recover_stage_once_callback),
+        create_pending=create_pending_callback,
+    )
+
+
 def _create_development_stage_service(
     *,
     task_directory: Path,
@@ -1503,12 +1613,6 @@ def _create_development_stage_service(
         development_completed=development_completed,
     )
 
-    recovery = _create_recovery_service(
-        task_directory=task_directory,
-        repository_path=repository_path,
-        claude_executable=claude_executable,
-    )
-
     def prepare_next_plan_stage_callback(
         target_state: AutonomousState,
         target_repository: Path,
@@ -1531,74 +1635,18 @@ def _create_development_stage_service(
             state=target_state,
         )
 
-    def validate_stage_handoff_callback(
-        target_repository: Path,
-        target_task_directory: Path,
-        stage_result: StageResult,
-    ) -> tuple[
-        StageResult,
-        HandoffValidationResult | None,
-    ]:
-        return _validate_stage_handoff(
-            repository_path=target_repository,
-            task_directory=target_task_directory,
-            stage_result=stage_result,
-        )
-
-    def apply_plan_progress_callback(
-        target_state: AutonomousState,
-        target_repository: Path,
-        target_task_directory: Path,
-        stage_result: StageResult,
-        stage_document: StageResultDocument | None,
-    ) -> StageResult:
-        return _apply_plan_progress(
-            state=target_state,
-            repository_path=target_repository,
-            task_directory=target_task_directory,
-            stage_result=stage_result,
-            stage_document=stage_document,
-        )
-
-    def process_post_stage_human_requests_callback(
-        target_state: AutonomousState,
-        target_task_directory: Path,
-        target_repository: Path,
-        target_human_wait_minutes: int,
-        stage_document: StageResultDocument | None,
-    ) -> str:
-        return _process_post_stage_human_requests(
-            state=target_state,
-            task_directory=target_task_directory,
-            repository_path=target_repository,
-            human_wait_minutes=(target_human_wait_minutes),
-            stage_document=stage_document,
-        )
-
-    def create_pending_callback(
-        target_state: AutonomousState,
-        target_task_directory: Path,
-        target_human_wait_minutes: int,
-        stage_document: StageResultDocument | None,
-    ) -> bool:
-        return _check_and_create_pending(
-            state=target_state,
-            task_directory=target_task_directory,
-            human_wait_minutes=(target_human_wait_minutes),
-            stage_document=stage_document,
-        )
-
     return DevelopmentStageService(
         runtime=runtime,
         stage_execution=stage_execution,
-        recovery=recovery,
+        outcome_processor=(
+            _create_stage_outcome_processor(
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=claude_executable,
+            )
+        ),
         prepare_next_plan_stage=(prepare_next_plan_stage_callback),
         prepare_stage=prepare_stage_callback,
-        validate_stage_handoff=(validate_stage_handoff_callback),
-        format_validation_errors=(_format_validation_errors),
-        apply_plan_progress=(apply_plan_progress_callback),
-        process_post_stage_human_requests=(process_post_stage_human_requests_callback),
-        create_pending=create_pending_callback,
     )
 
 
@@ -1800,6 +1848,11 @@ def _run_autonomous_start(
     # --continuous 和 --max-stages
     continuous = getattr(arguments, "continuous", False)
     max_stages = getattr(arguments, "max_stages", 20)
+    human_wait_minutes = getattr(
+        arguments,
+        "human_wait_minutes",
+        15,
+    )
     persistent_plan = getattr(arguments, "persistent_plan", False)
 
     context_metrics_path = Path(arguments.context_metrics_file).expanduser().resolve()
@@ -1886,137 +1939,58 @@ def _run_autonomous_start(
         )
 
         # 交接验证：有标记时必须验证
-        effective_result, validation = _validate_stage_handoff(
-            repository_path=repository_path,
+        outcome_processor = _create_stage_outcome_processor(
             task_directory=task_directory,
-            stage_result=stage_result,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
         )
 
-        if validation is not None and not validation.passed:
-            # 标记存在但验证失败 → 降级
-            state.handoff_ready = False
-            state.last_stage_result = "handoff_invalid"
-            state.last_error = _format_validation_errors(validation)
-            state.status = "paused"
-            # 回退 stage_count（已由 update_state_after_stage 增加）
-            state.stage_count -= 1
-            # 保留当前 session_id 以便后续修复交接
-            save_autonomous_state(state, task_directory)
-        elif validation is not None and validation.passed:
-            effective_result = _apply_plan_progress(
-                state=state,
-                repository_path=repository_path,
-                task_directory=task_directory,
-                stage_result=effective_result,
-                stage_document=stage_document,
-            )
-
-            if state.last_stage_result != "plan_invalid":
-                clear_stage_snapshot(task_directory)
-
-            # 检查 PLAN 修订请求与普通人工决策。
-            human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
-            post_stage_human_action = _process_post_stage_human_requests(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                human_wait_minutes=human_wait_minutes,
-                stage_document=stage_document,
-            )
-
-            if post_stage_human_action == "blocked":
-                _print_autonomous_outcome(
-                    state,
-                    json_output=arguments.json_output,
-                    task_directory=task_directory,
-                )
-                return _autonomous_exit_code(state)
-
-            if post_stage_human_action == "waiting_input":
-                # 有人工决策，进入 waiting_input
-                if continuous:
-                    # continuous 模式下进入 continuous loop 处理
-                    state = _continuous_loop(
-                        state=state,
-                        task_directory=task_directory,
-                        repository_path=repository_path,
-                        claude_executable=claude_executable,
-                        max_turns=max_turns,
-                        max_stages=max_stages,
-                        lock_fd=lock_fd,
-                        stages_started=1,
-                        human_wait_minutes=human_wait_minutes,
-                    )
-                    _print_autonomous_outcome(
-                        state,
-                        json_output=arguments.json_output,
-                        task_directory=task_directory,
-                    )
-                    return _autonomous_exit_code(state)
-
-                # 非 continuous：直接返回 waiting_input
-                _print_autonomous_outcome(
-                    state,
-                    json_output=arguments.json_output,
-                    task_directory=task_directory,
-                )
-                return _autonomous_exit_code(state)
-
-        # 异常收尾：启动一次独立 fresh-session finalizer
-        if _can_attempt_recovery(
+        processed = outcome_processor.process(
             state=state,
-            stage_result=effective_result,
+            stage_result=stage_result,
+            stage_document=stage_document,
+            max_turns=max_turns,
+            human_wait_minutes=human_wait_minutes,
             allow_incomplete_result=continuous,
-        ):
-            state, recovery_document = _recover_stage_once(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                claude_executable=claude_executable,
-                max_turns=max_turns,
-            )
+        )
+        state = processed.state
 
-            # finalizer 成功后检查人工决策
-            if state.handoff_ready and state.last_stage_result in (
-                "stage_complete",
-                "task_complete",
-            ):
-                human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
-                if _check_and_create_pending(
+        if processed.action == "blocked":
+            _print_autonomous_outcome(
+                state,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(state)
+
+        if processed.action == "waiting_input":
+            if continuous:
+                state = _continuous_loop(
                     state=state,
                     task_directory=task_directory,
+                    repository_path=repository_path,
+                    claude_executable=claude_executable,
+                    max_turns=max_turns,
+                    max_stages=max_stages,
+                    lock_fd=lock_fd,
+                    stages_started=1,
                     human_wait_minutes=human_wait_minutes,
-                    stage_document=recovery_document,
-                ):
-                    # 有人工决策
-                    if continuous:
-                        state = _continuous_loop(
-                            state=state,
-                            task_directory=task_directory,
-                            repository_path=repository_path,
-                            claude_executable=claude_executable,
-                            max_turns=max_turns,
-                            max_stages=max_stages,
-                            lock_fd=lock_fd,
-                            stages_started=1,
-                            human_wait_minutes=human_wait_minutes,
-                        )
-                        _print_autonomous_outcome(
-                            state,
-                            json_output=arguments.json_output,
-                            task_directory=task_directory,
-                        )
-                        return _autonomous_exit_code(state)
+                )
 
-                    _print_autonomous_outcome(
-                        state,
-                        json_output=arguments.json_output,
-                        task_directory=task_directory,
-                    )
-                    return _autonomous_exit_code(state)
+                _print_autonomous_outcome(
+                    state,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(state)
 
-        # 连续运行
-        # 首个阶段已启动，stages_started = 1
+            _print_autonomous_outcome(
+                state,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(state)
+
         if continuous and state.status not in ("completed", "blocked"):
             human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
             state = _continuous_loop(
@@ -2429,135 +2403,58 @@ def _run_autonomous_resume(
         )
 
         # 交接验证：有标记时必须验证
-        effective_result, validation = _validate_stage_handoff(
-            repository_path=repository_path,
+        outcome_processor = _create_stage_outcome_processor(
             task_directory=task_directory,
-            stage_result=stage_result,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
         )
 
-        if validation is not None and not validation.passed:
-            # 标记存在但验证失败 → 降级
-            state.handoff_ready = False
-            state.last_stage_result = "handoff_invalid"
-            state.last_error = _format_validation_errors(validation)
-            state.status = "paused"
-            # 回退 stage_count
-            state.stage_count -= 1
-            # 保留当前 session_id 以便后续修复交接
-            save_autonomous_state(state, task_directory)
-        elif validation is not None and validation.passed:
-            effective_result = _apply_plan_progress(
-                state=state,
-                repository_path=repository_path,
-                task_directory=task_directory,
-                stage_result=effective_result,
-                stage_document=stage_document,
-            )
-
-            if state.last_stage_result != "plan_invalid":
-                clear_stage_snapshot(task_directory)
-
-            # 检查 PLAN 修订请求与普通人工决策。
-            post_stage_human_action = _process_post_stage_human_requests(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                human_wait_minutes=human_wait_minutes,
-                stage_document=stage_document,
-            )
-
-            if post_stage_human_action == "blocked":
-                _print_autonomous_outcome(
-                    state,
-                    json_output=arguments.json_output,
-                    task_directory=task_directory,
-                )
-                return _autonomous_exit_code(state)
-
-            if post_stage_human_action == "waiting_input":
-                # 有人工决策，进入 waiting_input
-                # continuous 模式下进入 continuous loop 处理
-                if continuous:
-                    state = _continuous_loop(
-                        state=state,
-                        task_directory=task_directory,
-                        repository_path=repository_path,
-                        claude_executable=claude_executable,
-                        max_turns=max_turns,
-                        max_stages=max_stages,
-                        lock_fd=lock_fd,
-                        stages_started=1,
-                        human_wait_minutes=human_wait_minutes,
-                    )
-                    _print_autonomous_outcome(
-                        state,
-                        json_output=arguments.json_output,
-                        task_directory=task_directory,
-                    )
-                    return _autonomous_exit_code(state)
-
-                # 非 continuous：直接返回 waiting_input
-                _print_autonomous_outcome(
-                    state,
-                    json_output=arguments.json_output,
-                    task_directory=task_directory,
-                )
-                return _autonomous_exit_code(state)
-
-        # 异常收尾：启动一次独立 fresh-session finalizer
-        if _can_attempt_recovery(
+        processed = outcome_processor.process(
             state=state,
-            stage_result=effective_result,
+            stage_result=stage_result,
+            stage_document=stage_document,
+            max_turns=max_turns,
+            human_wait_minutes=human_wait_minutes,
             allow_incomplete_result=continuous,
-        ):
-            state, recovery_document = _recover_stage_once(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                claude_executable=claude_executable,
-                max_turns=max_turns,
-            )
+        )
+        state = processed.state
 
-            # finalizer 成功后检查人工决策
-            if state.handoff_ready and state.last_stage_result in (
-                "stage_complete",
-                "task_complete",
-            ):
-                if _check_and_create_pending(
+        if processed.action == "blocked":
+            _print_autonomous_outcome(
+                state,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(state)
+
+        if processed.action == "waiting_input":
+            if continuous:
+                state = _continuous_loop(
                     state=state,
                     task_directory=task_directory,
+                    repository_path=repository_path,
+                    claude_executable=claude_executable,
+                    max_turns=max_turns,
+                    max_stages=max_stages,
+                    lock_fd=lock_fd,
+                    stages_started=1,
                     human_wait_minutes=human_wait_minutes,
-                    stage_document=recovery_document,
-                ):
-                    # 有人工决策
-                    if continuous:
-                        state = _continuous_loop(
-                            state=state,
-                            task_directory=task_directory,
-                            repository_path=repository_path,
-                            claude_executable=claude_executable,
-                            max_turns=max_turns,
-                            max_stages=max_stages,
-                            lock_fd=lock_fd,
-                            stages_started=1,
-                            human_wait_minutes=human_wait_minutes,
-                        )
-                        _print_autonomous_outcome(
-                            state,
-                            json_output=arguments.json_output,
-                            task_directory=task_directory,
-                        )
-                        return _autonomous_exit_code(state)
+                )
 
-                    _print_autonomous_outcome(
-                        state,
-                        json_output=arguments.json_output,
-                        task_directory=task_directory,
-                    )
-                    return _autonomous_exit_code(state)
+                _print_autonomous_outcome(
+                    state,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(state)
 
-        # 连续运行
-        # resume 的首个阶段已启动，stages_started = 1
+            _print_autonomous_outcome(
+                state,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(state)
+
         if continuous and state.status not in ("completed", "blocked"):
             state = _continuous_loop(
                 state=state,

@@ -1,0 +1,230 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from long_agent_orchestrator.autonomous_runtime import (
+    AutonomousInvocationContext,
+)
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousState,
+    save_autonomous_state,
+)
+from long_agent_orchestrator.handoff_docs import (
+    HandoffValidationResult,
+    clear_stage_snapshot,
+)
+from long_agent_orchestrator.stage_result import (
+    StageResultDocument,
+)
+from long_agent_orchestrator.stage_runner import (
+    StageResult,
+)
+
+StageOutcomeAction = Literal[
+    "continue",
+    "waiting_input",
+    "blocked",
+    "task_complete",
+]
+
+ValidateStageHandoff = Callable[
+    [
+        Path,
+        Path,
+        StageResult,
+    ],
+    tuple[
+        StageResult,
+        HandoffValidationResult | None,
+    ],
+]
+FormatValidationErrors = Callable[
+    [HandoffValidationResult],
+    str,
+]
+ApplyPlanProgress = Callable[
+    [
+        AutonomousState,
+        Path,
+        Path,
+        StageResult,
+        StageResultDocument | None,
+    ],
+    StageResult,
+]
+ProcessPostStageHumanRequests = Callable[
+    [
+        AutonomousState,
+        Path,
+        Path,
+        int,
+        StageResultDocument | None,
+    ],
+    str,
+]
+CanAttemptRecovery = Callable[
+    [
+        AutonomousState,
+        StageResult,
+        bool,
+    ],
+    bool,
+]
+RecoverStageOnce = Callable[
+    [
+        AutonomousState,
+        int,
+    ],
+    tuple[
+        AutonomousState,
+        StageResultDocument | None,
+    ],
+]
+CreatePending = Callable[
+    [
+        AutonomousState,
+        Path,
+        int,
+        StageResultDocument | None,
+    ],
+    bool,
+]
+
+
+@dataclass(frozen=True)
+class StageOutcome:
+    """一次开发调用完成后的统一处理结果。"""
+
+    state: AutonomousState
+    effective_result: StageResult
+    action: StageOutcomeAction
+
+
+@dataclass(frozen=True)
+class StageOutcomeProcessor:
+    """处理开发调用后的 handoff、计划、人工请求与恢复。"""
+
+    runtime: AutonomousInvocationContext
+    validate_stage_handoff: ValidateStageHandoff
+    format_validation_errors: FormatValidationErrors
+    apply_plan_progress: ApplyPlanProgress
+    process_post_stage_human_requests: ProcessPostStageHumanRequests
+    can_attempt_recovery: CanAttemptRecovery
+    recover_stage_once: RecoverStageOnce
+    create_pending: CreatePending
+
+    def process(
+        self,
+        *,
+        state: AutonomousState,
+        stage_result: StageResult,
+        stage_document: StageResultDocument | None,
+        max_turns: int,
+        human_wait_minutes: int,
+        allow_incomplete_result: bool,
+    ) -> StageOutcome:
+        """收敛一次 development 调用产生的状态。"""
+        task_directory = self.runtime.task_directory
+        repository_path = self.runtime.repository_path
+
+        (
+            effective_result,
+            validation,
+        ) = self.validate_stage_handoff(
+            repository_path,
+            task_directory,
+            stage_result,
+        )
+
+        if validation is not None and not validation.passed:
+            state.handoff_ready = False
+            state.last_stage_result = "handoff_invalid"
+            state.last_error = self.format_validation_errors(validation)
+            state.status = "paused"
+            state.stage_count -= 1
+
+            save_autonomous_state(
+                state,
+                task_directory,
+            )
+
+        if validation is not None and validation.passed:
+            effective_result = self.apply_plan_progress(
+                state,
+                repository_path,
+                task_directory,
+                effective_result,
+                stage_document,
+            )
+
+            if state.last_stage_result != "plan_invalid":
+                clear_stage_snapshot(task_directory)
+
+            post_stage_action = self.process_post_stage_human_requests(
+                state,
+                task_directory,
+                repository_path,
+                human_wait_minutes,
+                stage_document,
+            )
+
+            if post_stage_action == "waiting_input":
+                return StageOutcome(
+                    state=state,
+                    effective_result=effective_result,
+                    action="waiting_input",
+                )
+
+            if post_stage_action == "blocked":
+                return StageOutcome(
+                    state=state,
+                    effective_result=effective_result,
+                    action="blocked",
+                )
+
+        if effective_result.is_task_complete and state.handoff_ready:
+            return StageOutcome(
+                state=state,
+                effective_result=effective_result,
+                action="task_complete",
+            )
+
+        if self.can_attempt_recovery(
+            state,
+            effective_result,
+            allow_incomplete_result,
+        ):
+            (
+                state,
+                recovery_document,
+            ) = self.recover_stage_once(
+                state,
+                max_turns,
+            )
+
+            if (
+                state.handoff_ready
+                and state.last_stage_result
+                in {
+                    "stage_complete",
+                    "task_complete",
+                }
+                and self.create_pending(
+                    state,
+                    task_directory,
+                    human_wait_minutes,
+                    recovery_document,
+                )
+            ):
+                return StageOutcome(
+                    state=state,
+                    effective_result=effective_result,
+                    action="waiting_input",
+                )
+
+        return StageOutcome(
+            state=state,
+            effective_result=effective_result,
+            action="continue",
+        )

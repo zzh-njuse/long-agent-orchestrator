@@ -256,9 +256,7 @@ def test_runtime_plan_revision_does_not_change_authoritative_plan(
 ) -> None:
     repository_path, task_directory, state = _setup(tmp_path)
     before = json.loads(
-        (
-            repository_path / "docs" / "agent" / "PLAN.json"
-        ).read_text(encoding="utf-8")
+        (repository_path / "docs" / "agent" / "PLAN.json").read_text(encoding="utf-8")
     )
     save_plan_revision_request(repository_path, _request())
 
@@ -269,13 +267,10 @@ def test_runtime_plan_revision_does_not_change_authoritative_plan(
     )
 
     after = json.loads(
-        (
-            repository_path / "docs" / "agent" / "PLAN.json"
-        ).read_text(encoding="utf-8")
+        (repository_path / "docs" / "agent" / "PLAN.json").read_text(encoding="utf-8")
     )
 
     assert after == before
-
 
 
 def _resolution(
@@ -385,9 +380,7 @@ def test_revision_feedback_requires_new_request(
         state=state,
         task_directory=task_directory,
         repository_path=repository_path,
-        resolution=_resolution(
-            message="Revise stage 1 acceptance criteria."
-        ),
+        resolution=_resolution(message="Revise stage 1 acceptance criteria."),
     )
 
     assert result.action == "revision_requested"
@@ -443,7 +436,6 @@ def test_plan_revision_fallback_is_rejected(
     assert result.action == "blocked"
     assert state.status == "blocked"
     assert plan_revision_request_path(repository_path).exists()
-
 
 
 def test_post_stage_flow_creates_plan_revision_pending(
@@ -527,12 +519,28 @@ def test_post_stage_flow_blocks_dual_human_requests(
     assert plan_revision_request_path(repository_path).exists()
 
 
-def test_all_stage_execution_paths_use_shared_post_stage_handler() -> None:
-    source = inspect.getsource(cli_module)
+def test_all_stage_execution_paths_use_shared_outcome_processor() -> None:
+    from long_agent_orchestrator.autonomous_development_stage import (
+        DevelopmentStageService,
+    )
+    from long_agent_orchestrator.autonomous_stage_outcome import (
+        StageOutcomeProcessor,
+    )
 
-    # One definition plus start, resume and LangGraph Development calls.
-    assert source.count("_process_post_stage_human_requests(") == 4
+    cli_source = inspect.getsource(cli_module)
+    processor_source = inspect.getsource(StageOutcomeProcessor.process)
+    development_source = inspect.getsource(DevelopmentStageService.run_once)
 
+    # One factory definition plus start, resume, and
+    # LangGraph development-stage construction.
+    assert cli_source.count("_create_stage_outcome_processor(") == 4
+
+    # The legacy handler remains only as its definition and
+    # the compatibility callback used by the shared processor.
+    assert cli_source.count("_process_post_stage_human_requests(") == 2
+
+    assert "self.process_post_stage_human_requests(" in processor_source
+    assert "outcome_processor.process(" in development_source
 
 
 def test_audit_failure_preserves_plan_and_request(
@@ -548,8 +556,7 @@ def test_audit_failure_preserves_plan_and_request(
         raise OSError("simulated audit failure")
 
     monkeypatch.setattr(
-        "long_agent_orchestrator.plan_revision_resolution."
-        "save_plan_revision_audit",
+        "long_agent_orchestrator.plan_revision_resolution.save_plan_revision_audit",
         fail_audit,
     )
 
@@ -564,10 +571,13 @@ def test_audit_failure_preserves_plan_and_request(
     assert state.status == "blocked"
     assert load_autonomous_plan(repository_path) == before
     assert plan_revision_request_path(repository_path).exists()
-    assert load_plan_revision_audit(
-        task_directory,
-        "revision-001",
-    ) is None
+    assert (
+        load_plan_revision_audit(
+            task_directory,
+            "revision-001",
+        )
+        is None
+    )
 
 
 def test_existing_identical_audit_is_idempotent(
@@ -594,9 +604,7 @@ def test_existing_identical_audit_is_idempotent(
             request_id=request.request_id,
             task_id=request.task_id,
             decision="approve",
-            resolved_at=datetime.fromisoformat(
-                resolution.resolved_at
-            ),
+            resolved_at=datetime.fromisoformat(resolution.resolved_at),
             human_message=resolution.resolution,
             current_plan=current,
             request=request,
@@ -613,14 +621,7 @@ def test_existing_identical_audit_is_idempotent(
 
     assert result.action == "applied"
     assert load_autonomous_plan(repository_path) == resulting
-    assert len(
-        list(
-            plan_revision_audit_directory(
-                task_directory
-            ).glob("*.json")
-        )
-    ) == 1
-
+    assert len(list(plan_revision_audit_directory(task_directory).glob("*.json"))) == 1
 
 
 def test_successful_plan_resolution_clears_transaction_intent(
@@ -658,8 +659,7 @@ def test_blocked_plan_resolution_preserves_transaction_intent(
         raise OSError("simulated audit failure")
 
     monkeypatch.setattr(
-        "long_agent_orchestrator.plan_revision_resolution."
-        "save_plan_revision_audit",
+        "long_agent_orchestrator.plan_revision_resolution.save_plan_revision_audit",
         fail_audit,
     )
 
@@ -673,7 +673,6 @@ def test_blocked_plan_resolution_preserves_transaction_intent(
     assert result.action == "blocked"
     assert load_human_resolution(task_directory) == resolution
     assert plan_revision_request_path(repository_path).exists()
-
 
 
 def _save_approved_recovery_audit(
@@ -705,9 +704,7 @@ def _save_approved_recovery_audit(
             request_id=request.request_id,
             task_id=request.task_id,
             decision="approve",
-            resolved_at=datetime.fromisoformat(
-                resolution.resolved_at
-            ),
+            resolved_at=datetime.fromisoformat(resolution.resolved_at),
             human_message=resolution.resolution,
             current_plan=current,
             request=request,
