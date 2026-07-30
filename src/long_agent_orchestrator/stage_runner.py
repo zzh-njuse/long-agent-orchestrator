@@ -21,7 +21,10 @@ from long_agent_orchestrator.autonomous_state import (
     is_task_complete,
 )
 from long_agent_orchestrator.budget import BudgetUsage
-from long_agent_orchestrator.handoff_docs import _AGENT_DIR
+from long_agent_orchestrator.handoff_docs import (
+    _AGENT_DIR,
+    REQUIRED_HANDOFF_SECTIONS,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
     StageResultJsonError,
@@ -32,6 +35,31 @@ from long_agent_orchestrator.stage_result import (
 )
 
 # ── 共享阶段护栏 ──
+
+
+def handoff_heading_contract() -> str:
+    """Build the exact HANDOFF heading protocol.
+
+    The heading list comes directly from the validator contract so
+    prompt instructions cannot drift from HANDOFF validation.
+    """
+    required_headings = "".join(
+        f"   ## {section}\n"
+        for section in REQUIRED_HANDOFF_SECTIONS
+    )
+
+    return (
+        "8. HANDOFF.md heading contract:\n"
+        "   The following level-two headings are protocol "
+        "identifiers and MUST appear exactly as written:\n"
+        f"{required_headings}"
+        "   Do NOT rename, number, decorate, prefix, or append "
+        "any text to these headings.\n"
+        "   In particular, do NOT add stage IDs, parentheses, "
+        "colons, suffixes, prefixes, or emojis.\n"
+        "   Invalid example: ## Completed this stage (015)\n"
+        "   Valid example: ## Completed this stage\n"
+    )
 
 
 def stage_guardrails() -> str:
@@ -78,6 +106,7 @@ def stage_guardrails() -> str:
         "   - If a human question is pending, you have NOT resolved it "
         "yourself.\n"
         "   - You have NOT performed any next-stage work.\n"
+        f"{handoff_heading_contract()}"
     )
 
 
