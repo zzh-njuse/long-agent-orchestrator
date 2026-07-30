@@ -181,6 +181,7 @@ def recovery_prompt(
     expected_stage_number: int | None = None,
     plan_stage: AutonomousPlanStage | None = None,
     interruption_context: str | None = None,
+    recovery_failure: str | None = None,
     verification_result_path: Path | None = None,
 ) -> str:
     """构建独立 finalizer prompt。
@@ -207,6 +208,25 @@ def recovery_prompt(
             f"Read this report: {verification_result_path}\n"
             "This report is the sole authority for verification status.\n"
             "Do not execute or repeat any verification command.\n"
+        )
+
+    recovery_failure_section = ""
+    if recovery_failure:
+        recovery_failure_section = (
+            "\n"
+            "## Authoritative Recovery Failure\n"
+            "\n"
+            "The outer orchestrator rejected the previous "
+            "handoff for the exact reason below:\n"
+            "\n"
+            f"{recovery_failure}\n"
+            "\n"
+            "You MUST fix every listed recovery error in the "
+            "agent documents. Do not merely summarize or "
+            "restate the error.\n"
+            "After editing, re-read the affected files and "
+            "confirm that each exact protocol requirement is "
+            "satisfied before writing STAGE_RESULT.json.\n"
         )
 
     interruption_section = ""
@@ -260,6 +280,7 @@ def recovery_prompt(
         f"{stage_guardrails()}"
         f"{plan_context}"
         f"{verification_section}"
+        f"{recovery_failure_section}"
         f"{interruption_section}"
         "\n"
         "## Finalizer Restrictions\n"

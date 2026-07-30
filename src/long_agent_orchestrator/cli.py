@@ -1768,7 +1768,6 @@ def _recover_stage_once(
     interruption_context = (
         f"Reason: {state.last_stage_result}\n"
         f"Duration: {state.last_call_duration_seconds or 0:.1f}s\n"
-        f"Last error: {state.last_error or 'none'}\n"
         f"Previous stage: {state.current_plan_stage_id or 'unknown'}"
     )
 
@@ -1777,6 +1776,7 @@ def _recover_stage_once(
         expected_stage_number=expected_stage_number,
         plan_stage=current_plan_stage,
         interruption_context=interruption_context,
+        recovery_failure=state.last_error,
         verification_result_path=(
             task_directory / "verification-result.json"
         ),

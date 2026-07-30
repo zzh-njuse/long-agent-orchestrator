@@ -10,6 +10,7 @@ import json
 import os
 import tempfile
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
@@ -390,6 +391,42 @@ def take_dev_docs_snapshot(repository_path: Path) -> DevDocsSnapshot:
     )
 
 
+def _closest_non_exact_h2_heading(
+    required: str,
+    sections: dict[str, str],
+) -> str | None:
+    """Return a likely decorated or misspelled protocol heading."""
+    candidates = [
+        heading
+        for heading in sections
+        if heading != required
+    ]
+    if not candidates:
+        return None
+
+    required_key = required.casefold()
+
+    best_heading = max(
+        candidates,
+        key=lambda heading: SequenceMatcher(
+            None,
+            required_key,
+            heading.casefold(),
+        ).ratio(),
+    )
+
+    best_ratio = SequenceMatcher(
+        None,
+        required_key,
+        best_heading.casefold(),
+    ).ratio()
+
+    if best_ratio < 0.75:
+        return None
+
+    return best_heading
+
+
 def _extract_h2_sections(markdown: str) -> dict[str, str]:
     """从 Markdown 文本中提取所有二级标题及其内容。
 
@@ -688,10 +725,30 @@ def validate_handoff(
         sections = _extract_h2_sections(current_handoff)
         for required in REQUIRED_HANDOFF_SECTIONS:
             if required not in sections:
+                message = (
+                    "HANDOFF.md missing required section: "
+                    f"{required}"
+                )
+
+                non_exact_heading = (
+                    _closest_non_exact_h2_heading(
+                        required,
+                        sections,
+                    )
+                )
+
+                if non_exact_heading is not None:
+                    message += (
+                        "\nExpected exact heading:\n"
+                        f"## {required}\n"
+                        "Found non-exact heading:\n"
+                        f"## {non_exact_heading}"
+                    )
+
                 errors.append(
                     HandoffValidationError(
                         rule="handoff_md_section",
-                        message=f"HANDOFF.md missing required section: {required}",
+                        message=message,
                     )
                 )
 

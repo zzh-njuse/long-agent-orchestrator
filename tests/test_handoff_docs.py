@@ -590,3 +590,87 @@ def test_snapshot_returns_none_for_missing_files(tmp_path: Path) -> None:
     assert snapshot.task_md is None
     assert snapshot.handoff_md is None
     assert snapshot.decisions_md is None
+
+
+def test_validate_handoff_reports_non_exact_heading(
+    tmp_path: Path,
+) -> None:
+    """A decorated protocol heading is reported explicitly."""
+    repository_path = tmp_path / "repo"
+    agent_dir = repository_path / "docs" / "agent"
+    agent_dir.mkdir(parents=True)
+
+    task_path = agent_dir / "TASK.md"
+    handoff_path = agent_dir / "HANDOFF.md"
+    decisions_path = agent_dir / "DECISIONS.md"
+
+    task_path.write_text(
+        "# Task\n\nTest exact headings.\n",
+        encoding="utf-8",
+    )
+    decisions_path.write_text(
+        "# Decisions\n",
+        encoding="utf-8",
+    )
+
+    initial_handoff = (
+        "# Handoff\n\n"
+        "## Overall progress\nInitialized.\n\n"
+        "## Completed this stage\nNothing yet.\n\n"
+        "## Current architecture\nNone.\n\n"
+        "## Verification\nNot run.\n\n"
+        "## Known issues\nNone.\n\n"
+        "## Next actions\nBegin work.\n\n"
+        "## Human decision\n"
+        "Question: None\n"
+        "Recommendation: None\n"
+        "Fallback: None\n"
+    )
+
+    handoff_path.write_text(
+        initial_handoff,
+        encoding="utf-8",
+    )
+
+    snapshot = take_dev_docs_snapshot(repository_path)
+
+    invalid_handoff = initial_handoff.replace(
+        "## Completed this stage\n",
+        "## Completed this stage (015)\n",
+        1,
+    ).replace(
+        "Nothing yet.",
+        "Stage work completed.",
+        1,
+    )
+
+    handoff_path.write_text(
+        invalid_handoff,
+        encoding="utf-8",
+    )
+
+    result = validate_handoff(
+        repository_path,
+        snapshot,
+        stage_completed=True,
+    )
+
+    assert result.passed is False
+
+    error = next(
+        error
+        for error in result.errors
+        if error.rule == "handoff_md_section"
+        and "Completed this stage" in error.message
+    )
+
+    assert (
+        "Expected exact heading:\n"
+        "## Completed this stage"
+        in error.message
+    )
+    assert (
+        "Found non-exact heading:\n"
+        "## Completed this stage (015)"
+        in error.message
+    )

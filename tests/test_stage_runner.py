@@ -464,3 +464,31 @@ def test_recovery_prompt_enforces_fast_finalization() -> None:
 
     for rule in required_rules:
         assert rule in prompt
+
+
+def test_recovery_prompt_highlights_authoritative_failure() -> None:
+    failure = (
+        "handoff_md_section: HANDOFF.md missing required "
+        "section: Completed this stage\n"
+        "Expected exact heading:\n"
+        "## Completed this stage\n"
+        "Found non-exact heading:\n"
+        "## Completed this stage (015)"
+    )
+
+    prompt = recovery_prompt(
+        Path("/tmp/repository"),
+        expected_stage_number=15,
+        recovery_failure=failure,
+    )
+
+    assert "## Authoritative Recovery Failure" in prompt
+    assert failure in prompt
+    assert "fix every listed recovery error" in prompt
+    assert "Do not merely summarize or restate" in prompt
+    assert "re-read the affected files" in prompt
+    assert (
+        "confirm that each exact protocol requirement is "
+        "satisfied"
+        in prompt
+    )
