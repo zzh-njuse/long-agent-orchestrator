@@ -38,6 +38,9 @@ from long_agent_orchestrator.autonomous_plan import (
     save_autonomous_plan,
     save_plan_runtime_snapshot,
 )
+from long_agent_orchestrator.autonomous_runtime import (
+    AutonomousInvocationContext,
+)
 from long_agent_orchestrator.autonomous_state import (
     AutonomousLockAcquireError,
     AutonomousState,
@@ -1406,9 +1409,7 @@ def _repository_latest_mtime(repository_path: Path) -> float:
 def _run_single_stage(
     *,
     state: AutonomousState,
-    task_directory: Path,
-    repository_path: Path,
-    claude_executable: str,
+    runtime: AutonomousInvocationContext,
     max_turns: int,
     prompt: str,
     resume_session_id: str | None = None,
@@ -1431,7 +1432,10 @@ def _run_single_stage(
     阶段完成和人工请求的事实来源均为 STAGE_RESULT.json。
     Claude 回复中的 Marker 不参与状态转换。
     """
-    logs_directory = task_directory / "logs"
+    task_directory = runtime.task_directory
+    repository_path = runtime.repository_path
+    claude_executable = runtime.claude_executable
+    logs_directory = runtime.logs_directory
     logs_directory.mkdir(parents=True, exist_ok=True)
 
     runner = BudgetedClaudeRunner(
@@ -1820,9 +1824,11 @@ def _recover_stage_once(
         outcome,
     ) = _run_single_stage(
         state=state,
-        task_directory=task_directory,
-        repository_path=repository_path,
-        claude_executable=claude_executable,
+        runtime=AutonomousInvocationContext(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
+        ),
         max_turns=finalizer_turns,
         prompt=prompt,
         resume_session_id=None,
@@ -1969,9 +1975,11 @@ def _run_completion_audit_once(
             _outcome,
         ) = _run_single_stage(
             state=state,
-            task_directory=task_directory,
-            repository_path=repository_path,
-            claude_executable=claude_executable,
+            runtime=AutonomousInvocationContext(
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=claude_executable,
+            ),
             max_turns=min(max_turns, _FINALIZER_MAX_TURNS),
             prompt=prompt,
             resume_session_id=None,
@@ -2128,9 +2136,11 @@ def _run_development_stage_once(
     state, stage_result, stage_document, _outcome = (
         _run_single_stage(
             state=state,
-            task_directory=task_directory,
-            repository_path=repository_path,
-            claude_executable=claude_executable,
+            runtime=AutonomousInvocationContext(
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=claude_executable,
+            ),
             max_turns=max_turns,
             prompt=prompt,
             resume_session_id=None,
@@ -2489,9 +2499,11 @@ def _run_autonomous_start(
         # 执行第一个阶段
         state, stage_result, stage_document, outcome = _run_single_stage(
             state=initial_state,
-            task_directory=task_directory,
-            repository_path=repository_path,
-            claude_executable=claude_executable,
+            runtime=AutonomousInvocationContext(
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=claude_executable,
+            ),
             max_turns=max_turns,
             prompt=prompt,
             is_new_session=True,
@@ -3045,9 +3057,11 @@ def _run_autonomous_resume(
         # 执行阶段
         state, stage_result, stage_document, outcome = _run_single_stage(
             state=existing,
-            task_directory=task_directory,
-            repository_path=repository_path,
-            claude_executable=claude_executable,
+            runtime=AutonomousInvocationContext(
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=claude_executable,
+            ),
             max_turns=max_turns,
             prompt=prompt,
             resume_session_id=resume_session_id,
