@@ -3,8 +3,10 @@
 import inspect
 from pathlib import Path
 
+from long_agent_orchestrator.autonomous_stage_execution import (
+    StageExecutionService,
+)
 from long_agent_orchestrator.cli import (
-    _run_single_stage,
     _structured_stage_result_contract,
 )
 
@@ -17,10 +19,7 @@ def test_structured_contract_contains_authoritative_requirements() -> None:
         expected_stage_number=7,
     )
 
-    assert (
-        "/tmp/example-repository/docs/agent/STAGE_RESULT.json"
-        in contract
-    )
+    assert "/tmp/example-repository/docs/agent/STAGE_RESULT.json" in contract
     assert '"schema_version": 1' in contract
     assert '"stage_number": 7' in contract
     assert '"outcome": "stage_complete"' in contract
@@ -30,8 +29,8 @@ def test_structured_contract_contains_authoritative_requirements() -> None:
     assert "task_complete MUST always use human_request: null" in contract
 
 
-def test_run_single_stage_always_appends_structured_contract() -> None:
-    source = inspect.getsource(_run_single_stage)
+def test_stage_execution_service_always_appends_structured_contract() -> None:
+    source = inspect.getsource(StageExecutionService.run)
 
     assert "_structured_stage_result_contract(" in source
     assert "expected_stage_number=expected_stage_number" in source

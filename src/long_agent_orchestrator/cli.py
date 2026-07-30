@@ -42,8 +42,13 @@ from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
 from long_agent_orchestrator.autonomous_stage_execution import (
-    _resolve_stage_result_after_run,
-    _structured_stage_result_contract,
+    StageExecutionService,
+)
+from long_agent_orchestrator.autonomous_stage_execution import (
+    _resolve_stage_result_after_run as _resolve_stage_result_after_run,
+)
+from long_agent_orchestrator.autonomous_stage_execution import (
+    _structured_stage_result_contract as _structured_stage_result_contract,
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousLockAcquireError,
@@ -89,10 +94,6 @@ from long_agent_orchestrator.human_input_runtime import (
     create_pending_for_stage,
     handle_waiting_input,
 )
-from long_agent_orchestrator.permissions import (
-    AUTONOMOUS_ALLOWED_TOOLS,
-    AUTONOMOUS_PERMISSION_MODE,
-)
 from long_agent_orchestrator.plan_revision_resolution import (
     apply_plan_revision_resolution,
     prepare_plan_revision_recovery_state,
@@ -102,7 +103,6 @@ from long_agent_orchestrator.plan_revision_runtime import (
 )
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
-    take_stage_result_snapshot,
 )
 from long_agent_orchestrator.stage_runner import (
     NO_MARKER_RESULT,
@@ -112,7 +112,6 @@ from long_agent_orchestrator.stage_runner import (
     new_stage_prompt,
     recovery_prompt,
     stage_guardrails,
-    update_state_after_stage,
 )
 from long_agent_orchestrator.task_launcher import (
     TaskRunResult,
@@ -121,13 +120,6 @@ from long_agent_orchestrator.task_launcher import (
 )
 from long_agent_orchestrator.task_runtime import TaskRuntimeContext
 from long_agent_orchestrator.task_store import load_task_state
-from long_agent_orchestrator.timeouts import (
-    IDLE_ACTIVITY_TIMEOUT_SECONDS,
-    WRITE_CLAUDE_TIMEOUT_SECONDS,
-)
-from long_agent_orchestrator.transient_api_retry import (
-    is_transient_api_failure,
-)
 from long_agent_orchestrator.verification import (
     VerificationResultJsonError,
     VerificationResultSchemaError,
@@ -171,7 +163,6 @@ def _active_call_runtime_seconds(state: AutonomousState) -> float | None:
     return max(0.0, (datetime.now(UTC) - started).total_seconds())
 
 
-
 def _seconds_since(timestamp: str | None) -> float | None:
     """Return seconds elapsed since an ISO timestamp."""
     if not timestamp:
@@ -200,14 +191,11 @@ def _autonomous_health(state: AutonomousState) -> str:
     return "stale_running_process"
 
 
-
 def _positive_int(value: str) -> int:
     """argparse 类型：正整数（>= 1）。"""
     ivalue = int(value)
     if ivalue < 1:
-        raise argparse.ArgumentTypeError(
-            f"must be a positive integer >= 1, got {value!r}"
-        )
+        raise argparse.ArgumentTypeError(f"must be a positive integer >= 1, got {value!r}")
     return ivalue
 
 
@@ -215,20 +203,12 @@ def _positive_float(value: str) -> float:
     """argparse 类型：正浮点数（> 0）。"""
     fvalue = float(value)
     if fvalue <= 0:
-        raise argparse.ArgumentTypeError(
-            f"must be a positive number > 0, got {value!r}"
-        )
+        raise argparse.ArgumentTypeError(f"must be a positive number > 0, got {value!r}")
     return fvalue
 
 
 def _default_context_metrics_file() -> Path:
-    return (
-        Path.home()
-        / ".local"
-        / "share"
-        / "nvidia-model-shim"
-        / "request-metrics.ndjson"
-    )
+    return Path.home() / ".local" / "share" / "nvidia-model-shim" / "request-metrics.ndjson"
 
 
 def _positive_int_or_none(value: str) -> int | None:
@@ -240,9 +220,7 @@ def _positive_int_or_none(value: str) -> int | None:
         return None
     ivalue = int(value)
     if ivalue < 1:
-        raise argparse.ArgumentTypeError(
-            f"must be a positive integer >= 1, got {value!r}"
-        )
+        raise argparse.ArgumentTypeError(f"must be a positive integer >= 1, got {value!r}")
     return ivalue
 
 
@@ -636,10 +614,7 @@ def _print_autonomous_outcome(
     print(f"Handoff ready: {state.handoff_ready}")
     print(f"Persistent plan: {state.plan_required}")
     if state.plan_required:
-        print(
-            "Plan progress: "
-            f"{state.completed_plan_stages}/{state.plan_stage_count or '-'}"
-        )
+        print(f"Plan progress: {state.completed_plan_stages}/{state.plan_stage_count or '-'}")
         print(f"Plan revision: {state.plan_revision or '-'}")
         print(f"Plan stage: {state.current_plan_stage_id or '-'}")
         if state.current_plan_stage_title:
@@ -652,24 +627,12 @@ def _print_autonomous_outcome(
     print(f"API attempts: {state.last_call_attempt_count}")
     print(f"API retries: {state.last_call_retry_count}")
     print(f"Retry exhausted: {state.last_call_retry_exhausted}")
-    retry_delays = (
-        ", ".join(
-            f"{delay:g}"
-            for delay in state.last_call_retry_delays_seconds
-        )
-        or "-"
-    )
+    retry_delays = ", ".join(f"{delay:g}" for delay in state.last_call_retry_delays_seconds) or "-"
     print(f"Retry delays: {retry_delays}")
 
     print(f"Recovery required: {state.recovery_required}")
-    print(
-        "Recovery attempts: "
-        f"{state.recovery_attempt_count}/2"
-    )
-    print(
-        "Recovery last failure: "
-        f"{state.recovery_last_failure or '-'}"
-    )
+    print(f"Recovery attempts: {state.recovery_attempt_count}/2")
+    print(f"Recovery last failure: {state.recovery_last_failure or '-'}")
 
     print(f"Context guard: {state.context_guard_enabled}")
     if state.context_guard_enabled:
@@ -703,11 +666,7 @@ def _print_autonomous_outcome(
         if state.last_call_duration_seconds is not None:
             print(f"Last call duration: {state.last_call_duration_seconds:.1f}s")
         print(f"Last terminal reason: {state.last_call_terminal_reason or '-'}")
-        last_turns = (
-            state.last_call_num_turns
-            if state.last_call_num_turns is not None
-            else "-"
-        )
+        last_turns = state.last_call_num_turns if state.last_call_num_turns is not None else "-"
         print(f"Last turns: {last_turns}")
 
     if state.latest_log_path:
@@ -904,8 +863,7 @@ def _process_post_stage_human_requests(
         task_directory=task_directory,
         repository_path=repository_path,
         has_stage_human_request=(
-            stage_document is not None
-            and stage_document.human_request is not None
+            stage_document is not None and stage_document.human_request is not None
         ),
     )
 
@@ -960,7 +918,6 @@ def _load_current_plan_stage(
     except (FileNotFoundError, AutonomousPlanError):
         # The bootstrap stage legitimately has no PLAN.json before Claude writes it.
         return None
-
 
 
 def _record_external_stage_verification(
@@ -1030,8 +987,7 @@ def _prepare_next_plan_stage(
                 state.failure_kind = "plan_blocked"
                 state.last_stage_result = "plan_blocked"
                 state.last_plan_error = (
-                    "PLAN.json has no ready pending stage; check dependencies "
-                    "and blocked stages"
+                    "PLAN.json has no ready pending stage; check dependencies and blocked stages"
                 )
             state.last_error = state.last_plan_error
             save_autonomous_state(state, task_directory)
@@ -1083,9 +1039,7 @@ def _apply_plan_progress(
         try:
             verification_result = load_verification_result(task_directory)
         except FileNotFoundError as exc:
-            raise VerificationResultSchemaError(
-                "verification-result.json is missing"
-            ) from exc
+            raise VerificationResultSchemaError("verification-result.json is missing") from exc
 
         if verification_result.stage_id != stage_id:
             raise VerificationResultSchemaError(
@@ -1146,9 +1100,7 @@ def _apply_plan_progress(
             else:
                 state.status = "paused"
                 state.failure_kind = None
-                state.last_stage_result = (
-                    f"verification_{verification_result.status}"
-                )
+                state.last_stage_result = f"verification_{verification_result.status}"
                 state.last_plan_error = (
                     f"{stage_id} external verification did not pass "
                     f"(status={verification_result.status}); "
@@ -1175,10 +1127,7 @@ def _apply_plan_progress(
             save_autonomous_state(state, task_directory)
             return STAGE_COMPLETE_RESULT
 
-        if (
-            stage_result.is_stage_complete
-            and all_plan_stages_completed(plan)
-        ):
+        if stage_result.is_stage_complete and all_plan_stages_completed(plan):
             state.status = "paused"
             state.handoff_ready = False
             state.last_stage_result = "plan_exhausted"
@@ -1237,7 +1186,6 @@ def _prepare_stage(
 # ══════════════════════════════════════════════════════════════════
 
 
-
 def _repository_latest_mtime(repository_path: Path) -> float:
     """Return latest modification time of meaningful project files."""
     latest = 0.0
@@ -1281,263 +1229,37 @@ def _run_single_stage(
     StageResultDocument | None,
     BudgetedRunResult,
 ]:
-    """执行单个 Claude 调用并更新持久化状态。
+    """兼容入口：委托 StageExecutionService 执行单次调用。"""
 
-    ``call_kind`` 用于区分正常开发调用与独立 finalizer。
-    调用开始、Claude 子进程 PID、调用结束结果都会立即写入
-    autonomous-state.json，因此 ``autonomous-status`` 在长调用期间
-    也能显示真实运行状态。
-
-    阶段完成和人工请求的事实来源均为 STAGE_RESULT.json。
-    Claude 回复中的 Marker 不参与状态转换。
-    """
-    task_directory = runtime.task_directory
-    repository_path = runtime.repository_path
-    claude_executable = runtime.claude_executable
-    runner = runtime.create_runner(state)
-
-    expected_stage_number = state.stage_count + 1
-    stage_result_snapshot = take_stage_result_snapshot(repository_path)
-    stage_document: StageResultDocument | None = None
-
-    last_repository_mtime = _repository_latest_mtime(repository_path)
-
-    context_monitor = runtime.create_context_monitor(state)
-    context_guard_error: str | None = None
-
-    # 先持久化“调用已开始”，不要等 Claude 返回后才更新 Calls/Session。
-    state.status = "running"
-    state.failure_kind = None
-    state.last_error = None
-    state.active_call_sequence += 1
-    state.active_call = True
-    state.active_call_kind = call_kind
-    state.active_call_started_at = _utc_now_iso()
-    state.last_activity_at = _utc_now_iso()
-    state.active_call_pid = None
-    state.active_resume_session_id = resume_session_id
-    state.active_claude_executable = claude_executable
-    state.orchestrator_pid = os.getpid()
-    state.active_context_guard_level = None
-    save_autonomous_state(state, task_directory)
-
-    def _process_started(pid: int) -> None:
-        state.active_call_pid = pid
-        save_autonomous_state(state, task_directory)
-
-    def _process_monitor(_pid: int) -> str | None:
-        nonlocal context_guard_error, last_repository_mtime
-
-        observation = (
-            context_monitor.poll()
-            if context_monitor is not None
-            else None
-        )
-
-        current_repository_mtime = _repository_latest_mtime(repository_path)
-        repository_changed = (
-            current_repository_mtime > last_repository_mtime
-        )
-
-        if observation is None and not repository_changed:
-            idle_seconds = _seconds_since(state.last_activity_at)
-
-            if (
-                idle_seconds is not None
-                and idle_seconds > IDLE_ACTIVITY_TIMEOUT_SECONDS
-            ):
-                state.last_error = (
-                    "Claude session idle timeout: "
-                    f"no activity for {idle_seconds:.0f}s"
-                )
-                save_autonomous_state(state, task_directory)
-                return "idle_timeout"
-
-            return None
-
-        if repository_changed:
-            last_repository_mtime = current_repository_mtime
-
-        state.last_activity_at = _utc_now_iso()
-
-        if observation is not None:
-            state.latest_request_metric_at = observation.timestamp
-            state.latest_request_model = observation.model
-            state.latest_request_body_bytes = observation.raw_body_bytes
-            state.latest_request_messages_bytes = observation.messages_bytes
-            state.latest_request_tools_bytes = observation.tools_bytes
-            state.context_guard_level = observation.level
-            state.active_context_guard_level = observation.level
-
-            if observation.level == "hard_limit":
-                state.context_guard_triggered_at = _utc_now_iso()
-                state.context_rotation_count += 1
-                context_guard_error = (
-                    "Context guard stopped the current Claude session at "
-                    f"{observation.raw_body_bytes:,} request bytes "
-                    f"(hard limit {state.context_hard_limit_bytes:,}). "
-                    "A fresh-session finalizer will inspect and close the stage."
-                )
-                state.last_error = context_guard_error
-                save_autonomous_state(state, task_directory)
-                return "context_guard"
-
-        save_autonomous_state(state, task_directory)
-        return None
-
-    # 所有调用路径统一追加结构化结果协议。
-    effective_prompt = (
-        prompt.rstrip()
-        + "\n\n"
-        + _structured_stage_result_contract(
-            repository_path,
-            expected_stage_number=expected_stage_number,
-        )
-    )
-    if state.plan_required and state.current_plan_stage_id is not None:
-        effective_prompt += (
-            "\n\nPersistent plan stage for this invocation: "
-            f"{state.current_plan_stage_id}. The STAGE_RESULT summary and "
-            "verification must describe this stage only. Do not edit runtime "
-            "status fields in PLAN.json; the orchestrator owns them.\n"
-        )
-
-    try:
-        outcome = runner.run(
-            effective_prompt,
-            max_turns=max_turns,
-            resume_session_id=resume_session_id,
-            effort=state.effort,
-            permission_mode=AUTONOMOUS_PERMISSION_MODE,
-            allowed_tools=AUTONOMOUS_ALLOWED_TOOLS,
-            task_id=state.task_id,
-            node_name="autonomous",
-            timeout_seconds=WRITE_CLAUDE_TIMEOUT_SECONDS,
-            metadata={
-                "call_kind": call_kind,
-                "active_call_sequence": state.active_call_sequence,
-                "expected_stage_number": expected_stage_number,
-                "resume_session_id": resume_session_id,
-            },
-            process_started_callback=_process_started,
-            process_monitor_callback=(
-                _process_monitor if context_monitor is not None else None
+    def _development_completed(
+        updated_state: AutonomousState,
+    ) -> None:
+        _record_external_stage_verification(
+            task_directory=runtime.task_directory,
+            repository_path=runtime.repository_path,
+            plan_stage=_load_current_plan_stage(
+                state=updated_state,
+                repository_path=runtime.repository_path,
             ),
-            process_monitor_interval_seconds=state.context_poll_seconds,
         )
-    except BaseException as exc:
-        # Ctrl+C / 进程级异常也要清理 running 标志，避免留下假运行状态。
-        state.active_call = False
-        state.active_call_pid = None
-        state.active_call_kind = None
-        state.active_context_guard_level = None
-        state.active_resume_session_id = None
-        state.active_claude_executable = None
-        state.orchestrator_pid = None
-        state.last_call_completed_at = _utc_now_iso()
-        state.last_call_kind = call_kind
-        if isinstance(exc, KeyboardInterrupt):
-            state.status = "paused"
-            state.last_stage_result = "interrupted"
-            state.last_error = "Claude call interrupted by user"
-        else:
-            state.status = "blocked"
-            state.failure_kind = "process_error"
-            state.last_stage_result = "error:process_error"
-            state.last_error = f"orchestrator call failed: {exc}"[:500]
-        save_autonomous_state(state, task_directory)
-        raise
 
-    result_text = outcome.result.result or ""
-    failure_kind = outcome.result.failure_kind
+    service = StageExecutionService(
+        runtime=runtime,
+        utc_now_iso=_utc_now_iso,
+        seconds_since=_seconds_since,
+        repository_latest_mtime=_repository_latest_mtime,
+        development_completed=_development_completed,
+    )
 
-    (
-        stage_result,
-        stage_document,
-        last_error,
-        effective_failure_kind,
-    ) = _resolve_stage_result_after_run(
-        repository_path=repository_path,
-        expected_stage_number=expected_stage_number,
-        snapshot=stage_result_snapshot,
-        outcome_success=outcome.success,
-        failure_kind=failure_kind,
-        error_text=outcome.result.error_text or "",
+    return service.run(
+        state=state,
+        max_turns=max_turns,
+        prompt=prompt,
+        resume_session_id=resume_session_id,
+        is_new_session=is_new_session,
+        call_kind=call_kind,
         require_stage_result_update=require_stage_result_update,
     )
-
-    if (
-        effective_failure_kind == "context_limit"
-        and context_guard_error is not None
-    ):
-        last_error = context_guard_error
-
-    update_state_after_stage(
-        state,
-        stage_result=stage_result,
-        session_id=outcome.result.session_id,
-        is_new_session=is_new_session,
-        budget_usage=outcome.budget_usage,
-        log_path=str(outcome.log_path),
-        result_text=result_text,
-        failure_kind=effective_failure_kind,
-        last_error=last_error,
-    )
-
-    if outcome.result.session_id is not None:
-        if call_kind == "finalizer":
-            state.last_finalizer_session_id = outcome.result.session_id
-        elif call_kind == "completion_audit":
-            state.last_completion_audit_session_id = outcome.result.session_id
-        else:
-            state.last_development_session_id = outcome.result.session_id
-
-    state.active_call = False
-    state.active_call_pid = None
-    state.active_call_kind = None
-    state.active_context_guard_level = None
-    state.active_resume_session_id = None
-    state.active_claude_executable = None
-    state.orchestrator_pid = None
-    state.last_call_completed_at = _utc_now_iso()
-    state.last_call_kind = call_kind
-    state.last_call_duration_seconds = outcome.result.duration_seconds
-    state.last_call_terminal_reason = outcome.result.terminal_reason
-    state.last_call_num_turns = outcome.result.num_turns
-    state.last_call_exit_code = outcome.result.exit_code
-    state.last_call_attempt_count = outcome.attempt_count
-    state.last_call_retry_count = outcome.retry_count
-    state.last_call_retry_exhausted = outcome.retry_exhausted
-    state.last_call_retry_delays_seconds = list(
-        outcome.retry_delays_seconds
-    )
-
-    # 仅开发调用在瞬时 API 故障重试耗尽且已有 turns 时进入 recovery。
-    # finalizer 自己失败时不得再次触发 recovery，避免无限恢复循环。
-    if (
-        call_kind == "development"
-        and outcome.retry_exhausted
-        and is_transient_api_failure(outcome.result)
-        and (outcome.result.num_turns or 0) > 0
-    ):
-        state.status = "paused"
-        state.handoff_ready = False
-        state.last_stage_result = "api_retry_exhausted"
-        state.recovery_required = True
-
-    save_autonomous_state(state, task_directory)
-
-    if call_kind == "development":
-        _record_external_stage_verification(
-            task_directory=task_directory,
-            repository_path=repository_path,
-            plan_stage=_load_current_plan_stage(
-                state=state,
-                repository_path=repository_path,
-            ),
-        )
-
-    return state, stage_result, stage_document, outcome
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -1584,10 +1306,7 @@ def _can_attempt_recovery(
 
     # 同一阶段最多允许有限次数独立 finalizer。
     # 避免 recovery 失败后无限循环，同时保留一次重试机会。
-    if (
-        state.recovery_attempted_stage == state.stage_count
-        and state.recovery_attempt_count >= 2
-    ):
+    if state.recovery_attempted_stage == state.stage_count and state.recovery_attempt_count >= 2:
         return False
 
     return True
@@ -1607,9 +1326,7 @@ def _recover_stage_once(
     达到 turn 上限或上下文膨胀的开发 session。finalizer 只审查现有
     diff、运行验证、更新 handoff 并写入 STAGE_RESULT.json。
     """
-    recovering_handoff_only = (
-        state.last_stage_result == "handoff_invalid"
-    )
+    recovering_handoff_only = state.last_stage_result == "handoff_invalid"
 
     state.recovery_attempted_stage = state.stage_count
     state.recovery_attempt_count += 1
@@ -1641,9 +1358,7 @@ def _recover_stage_once(
         plan_stage=current_plan_stage,
         interruption_context=interruption_context,
         recovery_failure=state.last_error,
-        verification_result_path=(
-            task_directory / "verification-result.json"
-        ),
+        verification_result_path=(task_directory / "verification-result.json"),
     )
     if state.plan_required and current_plan_stage is None:
         prompt += (
@@ -1706,10 +1421,7 @@ def _recover_stage_once(
                 stage_result=effective_result,
                 stage_document=stage_document,
             )
-            if (
-                effective_result.is_valid_completion
-                and state.last_stage_result != "plan_invalid"
-            ):
+            if effective_result.is_valid_completion and state.last_stage_result != "plan_invalid":
                 clear_stage_snapshot(task_directory)
 
                 # Recovery 已成功完成，清除异常恢复状态。
@@ -1741,9 +1453,7 @@ def _recover_stage_once(
     state.last_stage_result = "recovery_incomplete"
 
     state.recovery_last_failure = (
-        outcome.result.terminal_reason
-        or outcome.result.subtype
-        or "unknown"
+        outcome.result.terminal_reason or outcome.result.subtype or "unknown"
     )
 
     state.claude_session_id = None
@@ -1835,9 +1545,7 @@ def _run_completion_audit_once(
             clear_plan_runtime_snapshot(task_directory)
         if state.last_stage_result == "interrupted":
             state.last_stage_result = "plan_exhausted"
-            state.last_plan_error = (
-                "Completion audit was interrupted; resume to run a fresh audit"
-            )
+            state.last_plan_error = "Completion audit was interrupted; resume to run a fresh audit"
             state.last_error = state.last_plan_error
             save_autonomous_state(state, task_directory)
         raise
@@ -1864,8 +1572,7 @@ def _run_completion_audit_once(
         state.handoff_ready = False
         state.last_stage_result = "plan_exhausted"
         state.last_plan_error = (
-            state.last_error
-            or "Completion audit did not produce a valid structured result"
+            state.last_error or "Completion audit did not produce a valid structured result"
         )
         state.last_error = state.last_plan_error
         state.claude_session_id = None
@@ -1933,7 +1640,6 @@ def _run_completion_audit_once(
 # ══════════════════════════════════════════════════════════════════
 
 
-
 def _run_development_stage_once(
     *,
     state: AutonomousState,
@@ -1974,36 +1680,30 @@ def _run_development_stage_once(
 
     state.recovery_attempted_stage = None
 
-    state, stage_result, stage_document, _outcome = (
-        _run_single_stage(
-            state=state,
-            runtime=AutonomousInvocationContext(
-                task_directory=task_directory,
-                repository_path=repository_path,
-                claude_executable=claude_executable,
-            ),
-            max_turns=max_turns,
-            prompt=prompt,
-            resume_session_id=None,
-            is_new_session=True,
-        )
+    state, stage_result, stage_document, _outcome = _run_single_stage(
+        state=state,
+        runtime=AutonomousInvocationContext(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
+        ),
+        max_turns=max_turns,
+        prompt=prompt,
+        resume_session_id=None,
+        is_new_session=True,
     )
     stages_started += 1
 
-    effective_result, validation = (
-        _validate_stage_handoff(
-            repository_path=repository_path,
-            task_directory=task_directory,
-            stage_result=stage_result,
-        )
+    effective_result, validation = _validate_stage_handoff(
+        repository_path=repository_path,
+        task_directory=task_directory,
+        stage_result=stage_result,
     )
 
     if validation is not None and not validation.passed:
         state.handoff_ready = False
         state.last_stage_result = "handoff_invalid"
-        state.last_error = _format_validation_errors(
-            validation
-        )
+        state.last_error = _format_validation_errors(validation)
         state.status = "paused"
         state.stage_count -= 1
         save_autonomous_state(
@@ -2023,14 +1723,12 @@ def _run_development_stage_once(
         if state.last_stage_result != "plan_invalid":
             clear_stage_snapshot(task_directory)
 
-        post_stage_human_action = (
-            _process_post_stage_human_requests(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                human_wait_minutes=human_wait_minutes,
-                stage_document=stage_document,
-            )
+        post_stage_human_action = _process_post_stage_human_requests(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            human_wait_minutes=human_wait_minutes,
+            stage_document=stage_document,
         )
 
         if post_stage_human_action == "waiting_input":
@@ -2057,8 +1755,7 @@ def _run_development_stage_once(
 
         if (
             state.handoff_ready
-            and state.last_stage_result
-            in ("stage_complete", "task_complete")
+            and state.last_stage_result in ("stage_complete", "task_complete")
             and _check_and_create_pending(
                 state=state,
                 task_directory=task_directory,
@@ -2069,7 +1766,6 @@ def _run_development_stage_once(
             return state, stages_started, "continue"
 
     return state, stages_started, "continue"
-
 
 
 def _run_recovery_once(
@@ -2108,8 +1804,7 @@ def _run_recovery_once(
 
     if (
         state.handoff_ready
-        and state.last_stage_result
-        in ("stage_complete", "task_complete")
+        and state.last_stage_result in ("stage_complete", "task_complete")
         and _check_and_create_pending(
             state=state,
             task_directory=task_directory,
@@ -2154,22 +1849,16 @@ def _continuous_loop(
                         循环在此基础上继续计数。
         human_wait_minutes: 等待人工决策的超时分钟数。
     """
-    action_handlers = (
-        create_autonomous_runtime_action_handlers(
-            task_directory=task_directory,
-            repository_path=repository_path,
-            waiting_input_handler=handle_waiting_input,
-            completion_audit_handler=(
-                _run_completion_audit_once
-            ),
-            development_stage_handler=(
-                _run_development_stage_once
-            ),
-            recovery_handler=_run_recovery_once,
-            claude_executable=claude_executable,
-            max_turns=max_turns,
-            human_wait_minutes=human_wait_minutes,
-        )
+    action_handlers = create_autonomous_runtime_action_handlers(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        waiting_input_handler=handle_waiting_input,
+        completion_audit_handler=(_run_completion_audit_once),
+        development_stage_handler=(_run_development_stage_once),
+        recovery_handler=_run_recovery_once,
+        claude_executable=claude_executable,
+        max_turns=max_turns,
+        human_wait_minutes=human_wait_minutes,
     )
 
     while True:
@@ -2214,9 +1903,7 @@ def _run_autonomous_start(
     # 检查是否已有自主状态
     existing = load_autonomous_state(task_directory)
     if existing is not None:
-        raise ValueError(
-            "Autonomous task already exists; use the autonomous-resume command"
-        )
+        raise ValueError("Autonomous task already exists; use the autonomous-resume command")
 
     repository_path = Path(arguments.repository).expanduser().resolve()
     base_commit = _validate_repository(repository_path, require_clean=True)
@@ -2226,9 +1913,7 @@ def _run_autonomous_start(
     task_file = arguments.task_file
 
     if description is not None and task_file is not None:
-        raise ValueError(
-            "Cannot specify both --description and --task-file"
-        )
+        raise ValueError("Cannot specify both --description and --task-file")
 
     if description is not None:
         task_description = str(description).strip()
@@ -2238,9 +1923,7 @@ def _run_autonomous_start(
             raise ValueError(f"Task file does not exist: {task_file_path}")
         task_description = task_file_path.read_text(encoding="utf-8").strip()
     else:
-        raise ValueError(
-            "Must specify either --description or --task-file"
-        )
+        raise ValueError("Must specify either --description or --task-file")
 
     if not task_description:
         raise ValueError("task description must not be blank")
@@ -2256,9 +1939,7 @@ def _run_autonomous_start(
     max_stages = getattr(arguments, "max_stages", 20)
     persistent_plan = getattr(arguments, "persistent_plan", False)
 
-    context_metrics_path = Path(
-        arguments.context_metrics_file
-    ).expanduser().resolve()
+    context_metrics_path = Path(arguments.context_metrics_file).expanduser().resolve()
     context_config = ContextGuardConfig(
         enabled=bool(arguments.context_guard),
         metrics_file=str(context_metrics_path),
@@ -2279,8 +1960,7 @@ def _run_autonomous_start(
         # 创建开发文档：任一已存在时启动失败
         if persistent_plan and autonomous_plan_path(repository_path).exists():
             raise FileExistsError(
-                "PLAN.json already exists: "
-                f"{autonomous_plan_path(repository_path)}"
+                f"PLAN.json already exists: {autonomous_plan_path(repository_path)}"
             )
 
         create_all_dev_docs(
@@ -2301,18 +1981,10 @@ def _run_autonomous_start(
             continuous_run=continuous,
             stage_count=0,
             plan_required=persistent_plan,
-            plan_path=(
-                str(autonomous_plan_path(repository_path))
-                if persistent_plan
-                else None
-            ),
-            current_plan_stage_id=(
-                "stage-001" if persistent_plan else None
-            ),
+            plan_path=(str(autonomous_plan_path(repository_path)) if persistent_plan else None),
+            current_plan_stage_id=("stage-001" if persistent_plan else None),
             current_plan_stage_title=(
-                "Bootstrap persistent plan and execute stage-001"
-                if persistent_plan
-                else None
+                "Bootstrap persistent plan and execute stage-001" if persistent_plan else None
             ),
             context_guard_enabled=context_config.enabled,
             context_metrics_file=context_config.metrics_file,
@@ -2381,14 +2053,12 @@ def _run_autonomous_start(
 
             # 检查 PLAN 修订请求与普通人工决策。
             human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
-            post_stage_human_action = (
-                _process_post_stage_human_requests(
-                    state=state,
-                    task_directory=task_directory,
-                    repository_path=repository_path,
-                    human_wait_minutes=human_wait_minutes,
-                    stage_document=stage_document,
-                )
+            post_stage_human_action = _process_post_stage_human_requests(
+                state=state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                human_wait_minutes=human_wait_minutes,
+                stage_document=stage_document,
             )
 
             if post_stage_human_action == "blocked":
@@ -2444,10 +2114,9 @@ def _run_autonomous_start(
             )
 
             # finalizer 成功后检查人工决策
-            if (
-                state.handoff_ready
-                and state.last_stage_result
-                in ("stage_complete", "task_complete")
+            if state.handoff_ready and state.last_stage_result in (
+                "stage_complete",
+                "task_complete",
             ):
                 human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
                 if _check_and_create_pending(
@@ -2534,8 +2203,7 @@ def _run_autonomous_resume(
             lock_fd = acquire_autonomous_lock(task_directory)
         except AutonomousLockAcquireError:
             raise ValueError(
-                "Task is currently running in another process; "
-                "cannot resume while it is active"
+                "Task is currently running in another process; cannot resume while it is active"
             ) from None
     else:
         lock_fd = acquire_autonomous_lock(task_directory)
@@ -2596,9 +2264,7 @@ def _run_autonomous_resume(
 
         metrics_file = existing.context_metrics_file
         if arguments.context_metrics_file is not None:
-            metrics_file = str(
-                Path(arguments.context_metrics_file).expanduser().resolve()
-            )
+            metrics_file = str(Path(arguments.context_metrics_file).expanduser().resolve())
         if context_enabled and not metrics_file:
             metrics_file = str(_default_context_metrics_file().resolve())
 
@@ -2640,8 +2306,7 @@ def _run_autonomous_resume(
                 # 无 pending 且无 resolution → 状态损坏
                 existing.status = "blocked"
                 existing.last_error = (
-                    "waiting_input state corrupted: "
-                    "no pending and no resolution found"
+                    "waiting_input state corrupted: no pending and no resolution found"
                 )
                 save_autonomous_state(existing, task_directory)
                 _print_autonomous_outcome(
@@ -2665,14 +2330,11 @@ def _run_autonomous_resume(
                 # 决策已解决
                 # 不增加 segment_count 或 stage_count
                 resume_completion_audit = (
-                    existing.last_stage_result
-                    == "completion_audit_pending_input"
+                    existing.last_stage_result == "completion_audit_pending_input"
                 )
                 resolution = result.resolution
                 if resolution is None:
-                    raise RuntimeError(
-                        "Waiting-input continuation requires a resolution."
-                    )
+                    raise RuntimeError("Waiting-input continuation requires a resolution.")
                 if resolution.input_type == "plan_revision":
                     existing.last_decision_source = resolution.source
 
@@ -2792,10 +2454,7 @@ def _run_autonomous_resume(
             return _autonomous_exit_code(existing)
 
         # ── 所有计划阶段已完成：运行独立完成审计 ──
-        if (
-            existing.plan_required
-            and existing.last_stage_result == "plan_exhausted"
-        ):
+        if existing.plan_required and existing.last_stage_result == "plan_exhausted":
             if continuous:
                 existing.continuous_run = True
             state, _audit_document = _run_completion_audit_once(
@@ -2882,12 +2541,9 @@ def _run_autonomous_resume(
             if current_plan_stage is not None:
                 prompt += "\n\n" + plan_stage_context(current_plan_stage)
             elif existing.plan_required:
-                prompt += (
-                    "\n\n"
-                    + bootstrap_plan_contract(
-                        repository_path,
-                        task_id=existing.task_id,
-                    )
+                prompt += "\n\n" + bootstrap_plan_contract(
+                    repository_path,
+                    task_id=existing.task_id,
                 )
             is_new_session = resume_session_id is None
 
@@ -2939,14 +2595,12 @@ def _run_autonomous_resume(
                 clear_stage_snapshot(task_directory)
 
             # 检查 PLAN 修订请求与普通人工决策。
-            post_stage_human_action = (
-                _process_post_stage_human_requests(
-                    state=state,
-                    task_directory=task_directory,
-                    repository_path=repository_path,
-                    human_wait_minutes=human_wait_minutes,
-                    stage_document=stage_document,
-                )
+            post_stage_human_action = _process_post_stage_human_requests(
+                state=state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                human_wait_minutes=human_wait_minutes,
+                stage_document=stage_document,
             )
 
             if post_stage_human_action == "blocked":
@@ -3002,10 +2656,9 @@ def _run_autonomous_resume(
             )
 
             # finalizer 成功后检查人工决策
-            if (
-                state.handoff_ready
-                and state.last_stage_result
-                in ("stage_complete", "task_complete")
+            if state.handoff_ready and state.last_stage_result in (
+                "stage_complete",
+                "task_complete",
             ):
                 if _check_and_create_pending(
                     state=state,
@@ -3111,8 +2764,7 @@ def _run_autonomous_answer(
         pending = load_pending_human_input(task_directory)
         if pending is None:
             raise ValueError(
-                "No pending human input for this task. "
-                "The task is not waiting for a decision."
+                "No pending human input for this task. The task is not waiting for a decision."
             )
 
         # 检查是否已有未消费 response
@@ -3400,8 +3052,7 @@ def _add_continuous_arguments(
         type=_positive_int,
         default=15,
         help=(
-            "Minutes to wait for human decision before using fallback "
-            "(default: 15, must be >= 1)"
+            "Minutes to wait for human decision before using fallback (default: 15, must be >= 1)"
         ),
     )
 
@@ -3558,10 +3209,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Clean Git repository to modify",
     )
-    autonomous_start_description_group = (
-        autonomous_start_parser.add_mutually_exclusive_group(
-            required=True,
-        )
+    autonomous_start_description_group = autonomous_start_parser.add_mutually_exclusive_group(
+        required=True,
     )
     autonomous_start_description_group.add_argument(
         "--description",
@@ -3585,10 +3234,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--effort",
         choices=CLAUDE_EFFORT_LEVELS,
         default=DEFAULT_CLAUDE_EFFORT,
-        help=(
-            "Claude Code effort level "
-            "(default: %(default)s)"
-        ),
+        help=("Claude Code effort level (default: %(default)s)"),
     )
     autonomous_start_parser.add_argument(
         "--persistent-plan",
@@ -3604,9 +3250,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     autonomous_resume_parser = commands.add_parser(
         "autonomous-resume",
-        help=(
-            "Resume a paused, blocked, or stale-running autonomous Claude task"
-        ),
+        help=("Resume a paused, blocked, or stale-running autonomous Claude task"),
     )
     _add_lookup_arguments(autonomous_resume_parser)
     autonomous_resume_parser.add_argument(
@@ -3623,10 +3267,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--effort",
         choices=CLAUDE_EFFORT_LEVELS,
         default=None,
-        help=(
-            "Override the persisted Claude Code effort "
-            "(default: reuse task setting)"
-        ),
+        help=("Override the persisted Claude Code effort (default: reuse task setting)"),
     )
     _add_continuous_arguments(autonomous_resume_parser)
     _add_context_guard_arguments(autonomous_resume_parser, resume=True)
