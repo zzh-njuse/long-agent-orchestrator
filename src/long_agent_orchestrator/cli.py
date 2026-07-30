@@ -58,10 +58,7 @@ from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedClaudeRunner,
     BudgetedRunResult,
 )
-from long_agent_orchestrator.context_guard import (
-    ContextGuardConfig,
-    ContextMetricsMonitor,
-)
+from long_agent_orchestrator.context_guard import ContextGuardConfig
 from long_agent_orchestrator.effort import (
     CLAUDE_EFFORT_LEVELS,
     DEFAULT_CLAUDE_EFFORT,
@@ -1297,16 +1294,7 @@ def _run_single_stage(
     task_directory = runtime.task_directory
     repository_path = runtime.repository_path
     claude_executable = runtime.claude_executable
-    logs_directory = runtime.logs_directory
-    logs_directory.mkdir(parents=True, exist_ok=True)
-
-    runner = BudgetedClaudeRunner(
-        working_directory=repository_path,
-        run_directory=logs_directory,
-        executable=claude_executable,
-        limits=EFFECT_FIRST_LIMITS,
-    )
-    runner.restore_usage(state.budget_usage)
+    runner = runtime.create_runner(state)
 
     expected_stage_number = state.stage_count + 1
     stage_result_snapshot = take_stage_result_snapshot(repository_path)
@@ -1314,17 +1302,8 @@ def _run_single_stage(
 
     last_repository_mtime = _repository_latest_mtime(repository_path)
 
-    context_monitor: ContextMetricsMonitor | None = None
+    context_monitor = runtime.create_context_monitor(state)
     context_guard_error: str | None = None
-    if state.context_guard_enabled:
-        context_config = ContextGuardConfig(
-            enabled=True,
-            metrics_file=state.context_metrics_file,
-            warning_bytes=state.context_warning_bytes,
-            hard_limit_bytes=state.context_hard_limit_bytes,
-            poll_seconds=state.context_poll_seconds,
-        )
-        context_monitor = ContextMetricsMonitor(context_config)
 
     # 先持久化“调用已开始”，不要等 Claude 返回后才更新 Calls/Session。
     state.status = "running"
