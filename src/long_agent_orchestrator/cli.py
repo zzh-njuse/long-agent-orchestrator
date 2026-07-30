@@ -25,23 +25,22 @@ from long_agent_orchestrator.autonomous_graph_store import (
 )
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
-    AutonomousPlanError,
     AutonomousPlanStage,
-    all_plan_stages_completed,
     autonomous_plan_path,
-    begin_plan_stage,
     bootstrap_plan_contract,
-    clear_plan_runtime_snapshot,
-    completed_plan_stage_count,
-    finish_plan_stage,
-    get_plan_stage,
-    load_autonomous_plan,
-    load_plan_runtime_snapshot,
-    next_ready_plan_stage,
-    normalize_bootstrap_plan,
     plan_stage_context,
-    save_autonomous_plan,
-    save_plan_runtime_snapshot,
+)
+from long_agent_orchestrator.autonomous_plan_runtime import (
+    apply_plan_progress as apply_plan_progress_runtime,
+)
+from long_agent_orchestrator.autonomous_plan_runtime import (
+    load_current_plan_stage as load_current_plan_stage_runtime,
+)
+from long_agent_orchestrator.autonomous_plan_runtime import (
+    prepare_next_plan_stage as prepare_next_plan_stage_runtime,
+)
+from long_agent_orchestrator.autonomous_plan_runtime import (
+    sync_plan_state as sync_plan_state_runtime,
 )
 from long_agent_orchestrator.autonomous_recovery import (
     RecoveryService,
@@ -117,7 +116,6 @@ from long_agent_orchestrator.stage_result import (
 )
 from long_agent_orchestrator.stage_runner import (
     NO_MARKER_RESULT,
-    STAGE_COMPLETE_RESULT,
     StageResult,
     new_stage_prompt,
     stage_guardrails,
@@ -130,9 +128,6 @@ from long_agent_orchestrator.task_launcher import (
 from long_agent_orchestrator.task_runtime import TaskRuntimeContext
 from long_agent_orchestrator.task_store import load_task_state
 from long_agent_orchestrator.verification import (
-    VerificationResultJsonError,
-    VerificationResultSchemaError,
-    load_verification_result,
     run_verification_commands,
     save_verification_result,
 )
@@ -898,13 +893,12 @@ def _sync_plan_state(
     plan: AutonomousPlanDocument,
     repository_path: Path,
 ) -> None:
-    """Mirror concise PLAN.json progress into autonomous-state.json."""
-
-    state.plan_path = str(autonomous_plan_path(repository_path))
-    state.plan_revision = plan.revision
-    state.plan_stage_count = len(plan.stages)
-    state.completed_plan_stages = completed_plan_stage_count(plan)
-    state.last_plan_error = None
+    """兼容入口：同步 PLAN 运行状态。"""
+    sync_plan_state_runtime(
+        state,
+        plan,
+        repository_path,
+    )
 
 
 def _load_current_plan_stage(
@@ -912,21 +906,11 @@ def _load_current_plan_stage(
     state: AutonomousState,
     repository_path: Path,
 ) -> AutonomousPlanStage | None:
-    """Load the current planned stage for prompt/finalizer context."""
-
-    if not state.plan_required or state.current_plan_stage_id is None:
-        return None
-
-    try:
-        plan = load_autonomous_plan(
-            repository_path,
-            expected_task_id=state.task_id,
-        )
-        _sync_plan_state(state, plan, repository_path)
-        return get_plan_stage(plan, state.current_plan_stage_id)
-    except (FileNotFoundError, AutonomousPlanError):
-        # The bootstrap stage legitimately has no PLAN.json before Claude writes it.
-        return None
+    """兼容入口：读取当前 PLAN stage。"""
+    return load_current_plan_stage_runtime(
+        state=state,
+        repository_path=repository_path,
+    )
 
 
 def _record_external_stage_verification(
@@ -954,72 +938,12 @@ def _prepare_next_plan_stage(
     repository_path: Path,
     task_directory: Path,
 ) -> AutonomousPlanStage | None:
-    """Select and persist the next ready PLAN.json stage.
-
-    An interrupted/finalizer path may already have one in_progress stage; in
-    that case it is returned without consuming another attempt.
-    """
-
-    if not state.plan_required:
-        return None
-
-    try:
-        plan = load_autonomous_plan(
-            repository_path,
-            expected_task_id=state.task_id,
-        )
-
-        if state.current_plan_stage_id is not None:
-            current = get_plan_stage(plan, state.current_plan_stage_id)
-            if current.status == "in_progress":
-                _sync_plan_state(state, plan, repository_path)
-                state.current_plan_stage_title = current.title
-                save_autonomous_state(state, task_directory)
-                return current
-
-        selected = next_ready_plan_stage(plan)
-        if selected is None:
-            _sync_plan_state(state, plan, repository_path)
-            state.current_plan_stage_id = None
-            state.current_plan_stage_title = None
-            if all_plan_stages_completed(plan):
-                state.status = "paused"
-                state.handoff_ready = False
-                state.last_stage_result = "plan_exhausted"
-                state.last_plan_error = (
-                    "All PLAN.json stages are completed but the task was not "
-                    "closed with task_complete; a completion audit is required"
-                )
-            else:
-                state.status = "blocked"
-                state.handoff_ready = False
-                state.failure_kind = "plan_blocked"
-                state.last_stage_result = "plan_blocked"
-                state.last_plan_error = (
-                    "PLAN.json has no ready pending stage; check dependencies and blocked stages"
-                )
-            state.last_error = state.last_plan_error
-            save_autonomous_state(state, task_directory)
-            return None
-
-        plan = begin_plan_stage(plan, selected.stage_id)
-        save_autonomous_plan(repository_path, plan)
-        save_plan_runtime_snapshot(task_directory, plan)
-        selected = get_plan_stage(plan, selected.stage_id)
-        _sync_plan_state(state, plan, repository_path)
-        state.current_plan_stage_id = selected.stage_id
-        state.current_plan_stage_title = selected.title
-        save_autonomous_state(state, task_directory)
-        return selected
-    except (FileNotFoundError, AutonomousPlanError) as exc:
-        state.status = "blocked"
-        state.handoff_ready = False
-        state.failure_kind = "plan_invalid"
-        state.last_stage_result = "plan_invalid"
-        state.last_plan_error = str(exc)
-        state.last_error = f"Persistent plan error: {exc}"
-        save_autonomous_state(state, task_directory)
-        return None
+    """兼容入口：选择并持久化下一个 PLAN stage。"""
+    return prepare_next_plan_stage_runtime(
+        state=state,
+        repository_path=repository_path,
+        task_directory=task_directory,
+    )
 
 
 def _apply_plan_progress(
@@ -1030,149 +954,14 @@ def _apply_plan_progress(
     stage_result: StageResult,
     stage_document: StageResultDocument | None,
 ) -> StageResult:
-    """Apply a validated STAGE_RESULT.json to the orchestrator-owned plan.
-
-    Returns a possibly downgraded stage result. A premature task_complete is
-    converted to stage_complete so continuous mode keeps executing the plan.
-    """
-
-    if not state.plan_required or not stage_result.is_valid_completion:
-        return stage_result
-
-    if stage_document is None:
-        return stage_result
-
-    stage_id = state.current_plan_stage_id or "stage-001"
-
-    try:
-        try:
-            verification_result = load_verification_result(task_directory)
-        except FileNotFoundError as exc:
-            raise VerificationResultSchemaError("verification-result.json is missing") from exc
-
-        if verification_result.stage_id != stage_id:
-            raise VerificationResultSchemaError(
-                "verification-result.json stage_id mismatch: "
-                f"expected {stage_id}, got {verification_result.stage_id}"
-            )
-
-        plan_snapshot = load_plan_runtime_snapshot(task_directory)
-        if plan_snapshot is not None:
-            # PLAN.json runtime and future-stage definitions are orchestrator-owned
-            # during a development call. Ignore and restore any model edits.
-            plan = plan_snapshot
-            save_autonomous_plan(repository_path, plan)
-        else:
-            plan = load_autonomous_plan(
-                repository_path,
-                expected_task_id=state.task_id,
-            )
-            # The first call bootstraps the technical decomposition. Runtime
-            # status supplied by the model is discarded before progress is applied.
-            plan = normalize_bootstrap_plan(plan)
-            save_autonomous_plan(repository_path, plan)
-
-        current = get_plan_stage(plan, stage_id)
-
-        # The bootstrap stage exists only after Claude creates PLAN.json.
-        if current.status == "pending":
-            plan = begin_plan_stage(plan, stage_id)
-
-        plan = finish_plan_stage(
-            plan,
-            stage_id=stage_id,
-            stage_number=stage_document.stage_number,
-            summary=stage_document.summary,
-            verification_passed=verification_result.passed,
-        )
-        save_autonomous_plan(repository_path, plan)
-        clear_plan_runtime_snapshot(task_directory)
-        current = get_plan_stage(plan, stage_id)
-        _sync_plan_state(state, plan, repository_path)
-        if not verification_result.passed:
-            if state.stage_count > 0:
-                state.stage_count -= 1
-
-            state.handoff_ready = False
-            state.current_plan_stage_id = None
-            state.current_plan_stage_title = None
-
-            if current.status == "blocked":
-                state.status = "blocked"
-                state.failure_kind = "plan_stage_failed"
-                state.last_stage_result = "plan_stage_failed"
-                state.last_plan_error = (
-                    f"{stage_id} failed external verification after "
-                    f"{current.attempts} attempts "
-                    f"(status={verification_result.status})"
-                )
-            else:
-                state.status = "paused"
-                state.failure_kind = None
-                state.last_stage_result = f"verification_{verification_result.status}"
-                state.last_plan_error = (
-                    f"{stage_id} external verification did not pass "
-                    f"(status={verification_result.status}); "
-                    "the stage remains pending"
-                )
-
-            state.last_error = state.last_plan_error
-            save_autonomous_state(state, task_directory)
-            return stage_result
-
-        state.current_plan_stage_id = None
-        state.current_plan_stage_title = None
-
-        if stage_result.is_task_complete and not all_plan_stages_completed(plan):
-            state.status = "paused"
-            state.handoff_ready = True
-            state.last_stage_result = "stage_complete"
-            state.failure_kind = None
-            state.last_plan_error = (
-                "Claude reported task_complete before all PLAN.json stages "
-                "were completed; downgraded to stage_complete"
-            )
-            state.last_error = state.last_plan_error
-            save_autonomous_state(state, task_directory)
-            return STAGE_COMPLETE_RESULT
-
-        if stage_result.is_stage_complete and all_plan_stages_completed(plan):
-            state.status = "paused"
-            state.handoff_ready = False
-            state.last_stage_result = "plan_exhausted"
-            state.last_plan_error = (
-                "All PLAN.json stages are complete, but Claude returned "
-                "stage_complete instead of task_complete"
-            )
-            state.last_error = state.last_plan_error
-
-        save_autonomous_state(state, task_directory)
-        return stage_result
-    except (
-        VerificationResultJsonError,
-        VerificationResultSchemaError,
-    ) as exc:
-        if state.stage_count > 0:
-            state.stage_count -= 1
-        state.status = "paused"
-        state.handoff_ready = False
-        state.failure_kind = "verification_invalid"
-        state.last_stage_result = "verification_invalid"
-        state.last_error = f"External verification result error: {exc}"
-        save_autonomous_state(state, task_directory)
-        return stage_result
-    except (FileNotFoundError, AutonomousPlanError) as exc:
-        # The stage is not accepted until its durable plan contract is valid.
-        if state.stage_count > 0:
-            state.stage_count -= 1
-        state.status = "paused"
-        state.handoff_ready = False
-        state.failure_kind = None
-        state.last_stage_result = "plan_invalid"
-        state.last_plan_error = str(exc)
-        state.last_error = f"Persistent plan error: {exc}"
-        save_autonomous_state(state, task_directory)
-        return NO_MARKER_RESULT
+    """兼容入口：将验证结果应用到 PLAN。"""
+    return apply_plan_progress_runtime(
+        state=state,
+        repository_path=repository_path,
+        task_directory=task_directory,
+        stage_result=stage_result,
+        stage_document=stage_document,
+    )
 
 
 def _prepare_stage(
