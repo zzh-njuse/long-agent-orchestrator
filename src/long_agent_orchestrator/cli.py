@@ -13,6 +13,9 @@ from pathlib import Path
 from long_agent_orchestrator.autonomous_completion_audit import (
     CompletionAuditService,
 )
+from long_agent_orchestrator.autonomous_development_stage import (
+    DevelopmentStageService,
+)
 from long_agent_orchestrator.autonomous_graph import AutonomousLoopDirective
 from long_agent_orchestrator.autonomous_graph_handlers import (
     create_autonomous_runtime_action_handlers,
@@ -1467,6 +1470,138 @@ def _run_completion_audit_once(
 # ══════════════════════════════════════════════════════════════════
 
 
+def _create_development_stage_service(
+    *,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+) -> DevelopmentStageService:
+    """构造绑定到当前任务的 DevelopmentStageService。"""
+    runtime = AutonomousInvocationContext(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+    )
+
+    def development_completed(
+        updated_state: AutonomousState,
+    ) -> None:
+        _record_external_stage_verification(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            plan_stage=_load_current_plan_stage(
+                state=updated_state,
+                repository_path=repository_path,
+            ),
+        )
+
+    stage_execution = StageExecutionService(
+        runtime=runtime,
+        utc_now_iso=_utc_now_iso,
+        seconds_since=_seconds_since,
+        repository_latest_mtime=(_repository_latest_mtime),
+        development_completed=development_completed,
+    )
+
+    recovery = _create_recovery_service(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+    )
+
+    def prepare_next_plan_stage_callback(
+        target_state: AutonomousState,
+        target_repository: Path,
+        target_task_directory: Path,
+    ) -> AutonomousPlanStage | None:
+        return _prepare_next_plan_stage(
+            state=target_state,
+            repository_path=target_repository,
+            task_directory=target_task_directory,
+        )
+
+    def prepare_stage_callback(
+        target_repository: Path,
+        target_task_directory: Path,
+        target_state: AutonomousState,
+    ) -> None:
+        _prepare_stage(
+            repository_path=target_repository,
+            task_directory=target_task_directory,
+            state=target_state,
+        )
+
+    def validate_stage_handoff_callback(
+        target_repository: Path,
+        target_task_directory: Path,
+        stage_result: StageResult,
+    ) -> tuple[
+        StageResult,
+        HandoffValidationResult | None,
+    ]:
+        return _validate_stage_handoff(
+            repository_path=target_repository,
+            task_directory=target_task_directory,
+            stage_result=stage_result,
+        )
+
+    def apply_plan_progress_callback(
+        target_state: AutonomousState,
+        target_repository: Path,
+        target_task_directory: Path,
+        stage_result: StageResult,
+        stage_document: StageResultDocument | None,
+    ) -> StageResult:
+        return _apply_plan_progress(
+            state=target_state,
+            repository_path=target_repository,
+            task_directory=target_task_directory,
+            stage_result=stage_result,
+            stage_document=stage_document,
+        )
+
+    def process_post_stage_human_requests_callback(
+        target_state: AutonomousState,
+        target_task_directory: Path,
+        target_repository: Path,
+        target_human_wait_minutes: int,
+        stage_document: StageResultDocument | None,
+    ) -> str:
+        return _process_post_stage_human_requests(
+            state=target_state,
+            task_directory=target_task_directory,
+            repository_path=target_repository,
+            human_wait_minutes=(target_human_wait_minutes),
+            stage_document=stage_document,
+        )
+
+    def create_pending_callback(
+        target_state: AutonomousState,
+        target_task_directory: Path,
+        target_human_wait_minutes: int,
+        stage_document: StageResultDocument | None,
+    ) -> bool:
+        return _check_and_create_pending(
+            state=target_state,
+            task_directory=target_task_directory,
+            human_wait_minutes=(target_human_wait_minutes),
+            stage_document=stage_document,
+        )
+
+    return DevelopmentStageService(
+        runtime=runtime,
+        stage_execution=stage_execution,
+        recovery=recovery,
+        prepare_next_plan_stage=(prepare_next_plan_stage_callback),
+        prepare_stage=prepare_stage_callback,
+        validate_stage_handoff=(validate_stage_handoff_callback),
+        format_validation_errors=(_format_validation_errors),
+        apply_plan_progress=(apply_plan_progress_callback),
+        process_post_stage_human_requests=(process_post_stage_human_requests_callback),
+        create_pending=create_pending_callback,
+    )
+
+
 def _run_development_stage_once(
     *,
     state: AutonomousState,
@@ -1481,118 +1616,19 @@ def _run_development_stage_once(
     int,
     AutonomousLoopDirective,
 ]:
-    """Run one normal autonomous development stage."""
-
-    stage_number = state.stage_count + 1
-    plan_stage = _prepare_next_plan_stage(
-        state=state,
-        repository_path=repository_path,
+    """兼容入口：委托 DevelopmentStageService 执行阶段。"""
+    service = _create_development_stage_service(
         task_directory=task_directory,
-    )
-
-    if state.plan_required and plan_stage is None:
-        return state, stages_started, "break"
-
-    prompt = new_stage_prompt(
-        repository_path,
-        stage_number=stage_number,
-        plan_stage=plan_stage,
-    )
-
-    _prepare_stage(
         repository_path=repository_path,
-        task_directory=task_directory,
-        state=state,
+        claude_executable=claude_executable,
     )
 
-    state.recovery_attempted_stage = None
-
-    state, stage_result, stage_document, _outcome = _run_single_stage(
+    return service.run_once(
         state=state,
-        runtime=AutonomousInvocationContext(
-            task_directory=task_directory,
-            repository_path=repository_path,
-            claude_executable=claude_executable,
-        ),
+        stages_started=stages_started,
         max_turns=max_turns,
-        prompt=prompt,
-        resume_session_id=None,
-        is_new_session=True,
+        human_wait_minutes=human_wait_minutes,
     )
-    stages_started += 1
-
-    effective_result, validation = _validate_stage_handoff(
-        repository_path=repository_path,
-        task_directory=task_directory,
-        stage_result=stage_result,
-    )
-
-    if validation is not None and not validation.passed:
-        state.handoff_ready = False
-        state.last_stage_result = "handoff_invalid"
-        state.last_error = _format_validation_errors(validation)
-        state.status = "paused"
-        state.stage_count -= 1
-        save_autonomous_state(
-            state,
-            task_directory,
-        )
-
-    if validation is not None and validation.passed:
-        effective_result = _apply_plan_progress(
-            state=state,
-            repository_path=repository_path,
-            task_directory=task_directory,
-            stage_result=effective_result,
-            stage_document=stage_document,
-        )
-
-        if state.last_stage_result != "plan_invalid":
-            clear_stage_snapshot(task_directory)
-
-        post_stage_human_action = _process_post_stage_human_requests(
-            state=state,
-            task_directory=task_directory,
-            repository_path=repository_path,
-            human_wait_minutes=human_wait_minutes,
-            stage_document=stage_document,
-        )
-
-        if post_stage_human_action == "waiting_input":
-            return state, stages_started, "continue"
-
-        if post_stage_human_action == "blocked":
-            return state, stages_started, "break"
-
-    if effective_result.is_task_complete and state.handoff_ready:
-        return state, stages_started, "break"
-
-    if _can_attempt_recovery(
-        state=state,
-        stage_result=effective_result,
-        allow_incomplete_result=True,
-    ):
-        state, recovery_document = _recover_stage_once(
-            state=state,
-            task_directory=task_directory,
-            repository_path=repository_path,
-            claude_executable=claude_executable,
-            max_turns=max_turns,
-        )
-
-        if (
-            state.handoff_ready
-            and state.last_stage_result in ("stage_complete", "task_complete")
-            and _check_and_create_pending(
-                state=state,
-                task_directory=task_directory,
-                human_wait_minutes=human_wait_minutes,
-                stage_document=recovery_document,
-            )
-        ):
-            return state, stages_started, "continue"
-
-    return state, stages_started, "continue"
 
 
 def _run_recovery_once(
