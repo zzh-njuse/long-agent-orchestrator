@@ -4132,3 +4132,131 @@ JSON
     assert saved.handoff_ready is True
     assert saved.last_stage_result == "stage_complete"
     assert saved.recovery_required is False
+
+
+def test_C27_format_only_handoff_is_repaired_without_finalizer(
+    tmp_path: Path,
+) -> None:
+    """A uniquely decorated heading is repaired without a model call."""
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    call_count_file = tmp_path / "c27_call_count.txt"
+
+    development_stage_result = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+
+    script = tmp_path / "fake_claude_c27.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+if [ ! -f "{call_count_file}" ]; then
+    echo "0" > "{call_count_file}"
+fi
+
+COUNT=$(($(cat "{call_count_file}") + 1))
+echo "$COUNT" > "{call_count_file}"
+
+mkdir -p docs/agent
+
+cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+Stage completed.
+
+## Completed this stage (015)
+Work done.
+
+## Current architecture
+Implementation in progress.
+
+## Verification
+Tests pass.
+
+## Known issues
+None.
+
+## Next actions
+Continue.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-30T00:00:00+00:00_
+HANDOFF
+
+{development_stage_result}
+
+cat <<JSON
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "c27-session-$COUNT",
+  "num_turns": 1,
+  "total_cost_usd": 0.01,
+  "usage": {{
+    "input_tokens": 100,
+    "output_tokens": 20
+  }},
+  "result": "Done\\n{STAGE_COMPLETE_MARKER}",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "c27",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test deterministic HANDOFF repair",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+            "--continuous",
+            "--max-stages",
+            "1",
+        ]
+    )
+
+    task_dir = _task_dir(state_root, "c27")
+    saved = load_autonomous_state(task_dir)
+
+    assert saved is not None
+    assert call_count_file.read_text(
+        encoding="utf-8",
+    ).strip() == "1"
+    assert saved.segment_count == 1
+    assert saved.stage_count == 1
+    assert saved.handoff_ready is True
+    assert saved.last_stage_result == "stage_complete"
+    assert saved.recovery_required is False
+    assert saved.recovery_attempt_count == 0
+    assert saved.last_finalizer_session_id is None
+
+    repaired_handoff = (
+        repository_path
+        / "docs"
+        / "agent"
+        / "HANDOFF.md"
+    ).read_text(encoding="utf-8")
+
+    assert "## Completed this stage\n" in repaired_handoff
+    assert (
+        "## Completed this stage (015)"
+        not in repaired_handoff
+    )

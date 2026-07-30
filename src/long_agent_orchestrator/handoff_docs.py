@@ -831,6 +831,229 @@ def _snapshot_file_path(task_directory: Path) -> Path:
     return task_directory / _SNAPSHOT_FILENAME
 
 
+class HandoffProtocolRepairResult(NamedTuple):
+    """Result of a conservative local HANDOFF repair attempt."""
+
+    status: str
+    validation: HandoffValidationResult
+    repaired_headings: tuple[tuple[str, str], ...]
+
+
+def _is_protocol_heading_decoration(
+    fragment: str,
+) -> bool:
+    """Return whether text is only a safe heading decoration.
+
+    Numeric prefixes/suffixes and punctuation are accepted. A prefix
+    may additionally use the literal word ``stage``. Other words are
+    rejected so semantic changes such as ``Not Completed`` cannot be
+    normalized automatically.
+    """
+    remaining = fragment.strip()
+
+    if not remaining:
+        return True
+
+    if remaining.casefold().startswith("stage"):
+        remaining = remaining[len("stage"):].strip()
+
+    return all(
+        not character.isalpha()
+        for character in remaining
+    )
+
+
+def _is_safe_decorated_protocol_heading(
+    required: str,
+    actual: str,
+) -> bool:
+    """Check whether actual is required plus decoration only."""
+    if actual == required:
+        return False
+
+    required_key = required.casefold()
+    actual_key = actual.casefold()
+
+    start = actual_key.find(required_key)
+    if start < 0:
+        return False
+
+    if actual_key.find(
+        required_key,
+        start + len(required_key),
+    ) >= 0:
+        return False
+
+    prefix = actual[:start]
+    suffix = actual[start + len(required):]
+
+    return (
+        _is_protocol_heading_decoration(prefix)
+        and _is_protocol_heading_decoration(suffix)
+    )
+
+
+def _write_text_atomically(
+    path: Path,
+    content: str,
+) -> None:
+    """Atomically replace one UTF-8 text file."""
+    fd, temporary_path = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+
+        os.replace(temporary_path, path)
+    except BaseException:
+        try:
+            os.unlink(temporary_path)
+        except OSError:
+            pass
+        raise
+
+
+def try_repair_handoff_protocol(
+    repository_path: Path,
+    snapshot: DevDocsSnapshot,
+    validation: HandoffValidationResult,
+    *,
+    stage_completed: bool,
+) -> HandoffProtocolRepairResult:
+    """Repair uniquely identifiable decorated HANDOFF headings.
+
+    Repair is attempted only when every validation failure is a missing
+    protocol heading. The function never creates content or changes a
+    section body. Every missing heading must have exactly one safe,
+    non-conflicting decorated counterpart.
+
+    The repaired document is validated again. If any validation error
+    remains, the original bytes are restored atomically.
+    """
+    not_applicable = HandoffProtocolRepairResult(
+        status="not_applicable",
+        validation=validation,
+        repaired_headings=(),
+    )
+
+    if validation.passed or not validation.errors:
+        return not_applicable
+
+    if any(
+        error.rule != "handoff_md_section"
+        for error in validation.errors
+    ):
+        return not_applicable
+
+    path = handoff_md_path(repository_path)
+    if not path.is_file():
+        return not_applicable
+
+    original = path.read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
+
+    heading_entries: list[tuple[int, str]] = []
+
+    for index, line in enumerate(lines):
+        if not line.startswith("## "):
+            continue
+
+        title = line[3:].rstrip("\r\n").strip()
+        heading_entries.append((index, title))
+
+    exact_titles = {
+        title
+        for _, title in heading_entries
+    }
+    missing = [
+        required
+        for required in REQUIRED_HANDOFF_SECTIONS
+        if required not in exact_titles
+    ]
+
+    if not missing:
+        return not_applicable
+
+    if len(validation.errors) != len(missing):
+        return not_applicable
+
+    replacements: dict[int, tuple[str, str]] = {}
+    used_indexes: set[int] = set()
+
+    for required in missing:
+        candidates = [
+            (index, actual)
+            for index, actual in heading_entries
+            if index not in used_indexes
+            and actual not in REQUIRED_HANDOFF_SECTIONS
+            and _is_safe_decorated_protocol_heading(
+                required,
+                actual,
+            )
+        ]
+
+        if len(candidates) != 1:
+            return not_applicable
+
+        index, actual = candidates[0]
+        replacements[index] = (actual, required)
+        used_indexes.add(index)
+
+    repaired_lines = list(lines)
+
+    for index, (_actual, required) in replacements.items():
+        original_line = repaired_lines[index]
+        line_ending = original_line[
+            len(original_line.rstrip("\r\n")):
+        ]
+        repaired_lines[index] = (
+            f"## {required}{line_ending}"
+        )
+
+    repaired = "".join(repaired_lines)
+
+    if repaired == original:
+        return not_applicable
+
+    _write_text_atomically(path, repaired)
+
+    repaired_validation = validate_handoff(
+        repository_path,
+        snapshot,
+        stage_completed=stage_completed,
+    )
+
+    if repaired_validation.passed:
+        return HandoffProtocolRepairResult(
+            status="repaired",
+            validation=repaired_validation,
+            repaired_headings=tuple(
+                replacements[index]
+                for index in sorted(replacements)
+            ),
+        )
+
+    _write_text_atomically(path, original)
+
+    if path.read_text(encoding="utf-8") != original:
+        raise RuntimeError(
+            "HANDOFF protocol repair rollback did not "
+            "restore the original file"
+        )
+
+    return HandoffProtocolRepairResult(
+        status="failed_and_rolled_back",
+        validation=validation,
+        repaired_headings=(),
+    )
+
+
 def save_stage_snapshot(
     snapshot: DevDocsSnapshot,
     task_directory: Path,

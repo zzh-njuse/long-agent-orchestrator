@@ -69,6 +69,7 @@ from long_agent_orchestrator.handoff_docs import (
     load_stage_snapshot,
     save_stage_snapshot,
     take_dev_docs_snapshot,
+    try_repair_handoff_protocol,
     validate_handoff,
 )
 from long_agent_orchestrator.human_input import (
@@ -800,9 +801,20 @@ def _validate_stage_handoff(
 
     if validation.passed:
         return stage_result, validation
-    else:
-        # 结构化结果有效但交接文档验证失败 → 降级为 no_marker
-        return NO_MARKER_RESULT, validation
+
+    repair = try_repair_handoff_protocol(
+        repository_path,
+        snapshot,
+        validation,
+        stage_completed=stage_completed,
+    )
+
+    if repair.status == "repaired":
+        return stage_result, repair.validation
+
+    # 结构化结果有效但交接文档仍无效 → 降级为 no_marker。
+    # Repair either did not apply or restored the original file.
+    return NO_MARKER_RESULT, validation
 
 
 def _make_validation_error(
