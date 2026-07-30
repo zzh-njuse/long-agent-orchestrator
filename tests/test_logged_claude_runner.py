@@ -32,5 +32,8 @@ def test_logged_runner_executes_and_writes_log(tmp_path: Path) -> None:
 
     assert record["task_id"] == "task-001"
     assert record["node_name"] == "inspect"
-    assert record["metadata"] == {"attempt": 1}
+    assert record["metadata"] == {
+        "attempt": 1,
+        "effort": "max",
+    }
     assert record["result"]["session_id"] == "fake-session"

@@ -13,6 +13,10 @@ from long_agent_orchestrator.budget import (
     BudgetUsage,
 )
 from long_agent_orchestrator.claude_runner import ClaudeRunResult
+from long_agent_orchestrator.effort import (
+    DEFAULT_CLAUDE_EFFORT,
+    ClaudeEffort,
+)
 from long_agent_orchestrator.logged_claude_runner import LoggedClaudeRunner
 from long_agent_orchestrator.transient_api_retry import (
     DEFAULT_TRANSIENT_API_RETRY_POLICY,
@@ -150,7 +154,7 @@ class BudgetedClaudeRunner:
         max_turns: int = 5,
         timeout_seconds: float | None = None,
         resume_session_id: str | None = None,
-        effort: str = "max",
+        effort: ClaudeEffort = DEFAULT_CLAUDE_EFFORT,
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
         task_id: str | None = None,

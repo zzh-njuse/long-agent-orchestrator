@@ -9,6 +9,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from long_agent_orchestrator.effort import (
+    DEFAULT_CLAUDE_EFFORT,
+    ClaudeEffort,
+    validate_claude_effort,
+)
+
 FailureKind = Literal[
     "timeout",
     "max_turns",
@@ -197,7 +203,7 @@ class ClaudeRunner:
         max_turns: int = 5,
         timeout_seconds: float | None = None,
         resume_session_id: str | None = None,
-        effort: str = "max",
+        effort: ClaudeEffort = DEFAULT_CLAUDE_EFFORT,
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
         process_started_callback: Callable[[int], None] | None = None,
@@ -216,9 +222,7 @@ class ClaudeRunner:
         if process_monitor_interval_seconds <= 0:
             raise ValueError("process_monitor_interval_seconds must be positive")
 
-        allowed_efforts = {"low", "medium", "high", "max"}
-        if effort not in allowed_efforts:
-            raise ValueError(f"effort must be one of {sorted(allowed_efforts)}")
+        effort = validate_claude_effort(effort)
 
         command = [
             self.executable,

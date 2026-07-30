@@ -6,6 +6,10 @@ from long_agent_orchestrator.claude_runner import (
     ClaudeRunner,
     ClaudeRunResult,
 )
+from long_agent_orchestrator.effort import (
+    DEFAULT_CLAUDE_EFFORT,
+    ClaudeEffort,
+)
 from long_agent_orchestrator.run_logger import RunLogger
 
 
@@ -38,7 +42,7 @@ class LoggedClaudeRunner:
         task_id: str | None = None,
         node_name: str | None = None,
         metadata: dict[str, object] | None = None,
-        effort: str = "max",
+        effort: ClaudeEffort = DEFAULT_CLAUDE_EFFORT,
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
         process_started_callback: Callable[[int], None] | None = None,
@@ -59,12 +63,17 @@ class LoggedClaudeRunner:
             process_monitor_interval_seconds=process_monitor_interval_seconds,
         )
 
+        effective_metadata = {
+            **(metadata or {}),
+            "effort": effort,
+        }
+
         log_path = self.logger.log(
             prompt=prompt,
             result=result,
             task_id=task_id,
             node_name=node_name,
-            metadata=metadata,
+            metadata=effective_metadata,
         )
 
         return result, log_path

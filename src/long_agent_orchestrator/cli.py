@@ -55,6 +55,11 @@ from long_agent_orchestrator.context_guard import (
     ContextGuardConfig,
     ContextMetricsMonitor,
 )
+from long_agent_orchestrator.effort import (
+    CLAUDE_EFFORT_LEVELS,
+    DEFAULT_CLAUDE_EFFORT,
+    ClaudeEffort,
+)
 from long_agent_orchestrator.handoff_docs import (
     DevDocsSnapshot,
     HandoffValidationError,
@@ -637,6 +642,7 @@ def _print_autonomous_outcome(
         if state.current_plan_stage_title:
             print(f"Plan stage title: {state.current_plan_stage_title}")
     print(f"Max turns: {state.max_turns}")
+    print(f"Effort: {state.effort}")
     print(f"Calls: {state.budget_usage.calls}")
     print(f"Total tokens: {state.budget_usage.total_tokens}")
     print(f"Cost: ${state.budget_usage.cost_usd:.4f}")
@@ -1544,6 +1550,7 @@ def _run_single_stage(
             effective_prompt,
             max_turns=max_turns,
             resume_session_id=resume_session_id,
+            effort=state.effort,
             permission_mode=AUTONOMOUS_PERMISSION_MODE,
             allowed_tools=AUTONOMOUS_ALLOWED_TOOLS,
             task_id=state.task_id,
@@ -2377,6 +2384,9 @@ def _run_autonomous_start(
 
     claude_executable = _resolve_claude_executable(arguments.claude_executable)
     max_turns = arguments.max_turns
+    effort = _resolve_autonomous_effort(
+        arguments.effort,
+    )
 
     # --continuous 和 --max-stages
     continuous = getattr(arguments, "continuous", False)
@@ -2424,6 +2434,7 @@ def _run_autonomous_start(
             task_description=task_description,
             base_commit=base_commit,
             max_turns=max_turns,
+            effort=effort,
             continuous_run=continuous,
             stage_count=0,
             plan_required=persistent_plan,
@@ -2703,6 +2714,11 @@ def _run_autonomous_resume(
 
         claude_executable = _resolve_claude_executable(arguments.claude_executable)
         max_turns = arguments.max_turns
+        effort = _resolve_autonomous_effort(
+            arguments.effort,
+            existing.effort,
+        )
+        existing.effort = effort
 
         # --continuous 和 --max-stages
         continuous = getattr(arguments, "continuous", False)
@@ -3523,6 +3539,17 @@ def _add_continuous_arguments(
     )
 
 
+def _resolve_autonomous_effort(
+    requested: ClaudeEffort | None,
+    persisted: ClaudeEffort = DEFAULT_CLAUDE_EFFORT,
+) -> ClaudeEffort:
+    """Resolve start/resume effort without hidden defaults."""
+    if requested is not None:
+        return requested
+
+    return persisted
+
+
 def _add_context_guard_arguments(
     parser: argparse.ArgumentParser,
     *,
@@ -3688,6 +3715,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum Claude turns per segment (default: 40, must be >= 1)",
     )
     autonomous_start_parser.add_argument(
+        "--effort",
+        choices=CLAUDE_EFFORT_LEVELS,
+        default=DEFAULT_CLAUDE_EFFORT,
+        help=(
+            "Claude Code effort level "
+            "(default: %(default)s)"
+        ),
+    )
+    autonomous_start_parser.add_argument(
         "--persistent-plan",
         action="store_true",
         default=False,
@@ -3715,6 +3751,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=40,
         help="Maximum Claude turns per segment (default: 40, must be >= 1)",
+    )
+    autonomous_resume_parser.add_argument(
+        "--effort",
+        choices=CLAUDE_EFFORT_LEVELS,
+        default=None,
+        help=(
+            "Override the persisted Claude Code effort "
+            "(default: reuse task setting)"
+        ),
     )
     _add_continuous_arguments(autonomous_resume_parser)
     _add_context_guard_arguments(autonomous_resume_parser, resume=True)
