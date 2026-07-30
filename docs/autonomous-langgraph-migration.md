@@ -207,13 +207,29 @@ stages_started
 
 CLI 当前保留：
 
-- 命令参数解析；
+- 命令参数解析和输入校验；
 - 任务锁管理；
-- Claude Code subprocess 调用；
-- Autonomous 领域执行函数；
+- 输出、状态摘要和退出码；
+- `autonomous-start` 的初始化与首阶段调用前语义；
+- `autonomous-resume` 的 waiting-input、旧 Session 和新 Session 选择；
+- Runtime Service 的依赖组装和兼容包装器；
 - 构造运行时 handlers；
 - 调用 LangGraph control step；
 - 对 `continue` 和 `break` 做循环响应。
+
+以下逻辑已经从 CLI 的主要执行路径中迁出：
+
+- Claude Code 单阶段调用和调用状态管理；
+- development-stage 编排；
+- handoff、PLAN、人工请求和 recovery 的共享后处理；
+- recovery finalizer；
+- completion audit；
+- Autonomous PLAN 的选择、状态同步和阶段推进；
+- continuous-loop 中基于动作名的业务分支。
+
+CLI 中仍保留少量同名私有函数，作为旧测试、monkeypatch 和调用入口的
+兼容包装器。包装器只负责组装依赖并委托 Runtime Service，不再实现主要
+领域状态机。
 
 以下逻辑已经从 `_continuous_loop()` 删除：
 
@@ -225,7 +241,6 @@ CLI 当前保留：
 - 基于动作名的循环控制。
 
 ---
-
 ## 4. 持久化设计
 
 当前同时保留两种持久化机制。
@@ -715,17 +730,40 @@ tage into LangGraph"
 
 ### 12.4 领域模块拆分
 
-目前 development、audit 和 recovery 的领域函数仍位于 `cli.py`。
-
-后续可移动到：
+Claude-Native Control Plane 重构已经完成以下职责拆分：
 
 ~~~text
-autonomous_stage_runtime.py
-autonomous_audit_runtime.py
-autonomous_recovery_runtime.py
+autonomous_runtime.py
+autonomous_stage_execution.py
+autonomous_stage_outcome.py
+autonomous_development_stage.py
+autonomous_recovery.py
+autonomous_completion_audit.py
+autonomous_plan_runtime.py
 ~~~
 
-该调整只做职责拆分，不改变 Graph 路由行为。
+当前职责边界：
+
+- `StageExecutionService` 负责 Claude 调用和调用级状态；
+- `StageOutcomeProcessor` 负责共享的阶段结果收敛；
+- `DevelopmentStageService` 负责正常新开发阶段；
+- `RecoveryService` 负责 fresh finalizer 和异常恢复；
+- `CompletionAuditService` 负责计划耗尽后的最终审计；
+- Autonomous PLAN Runtime 负责计划选择、同步和阶段推进；
+- LangGraph Handler 负责图动作适配和状态转换；
+- CLI 负责命令、锁、输出、调用前语义和兼容组装。
+
+本轮不继续提取 `VerificationService` 或 `TaskLifecycleService`。
+
+原因是：
+
+- verification 已有独立底层模块；
+- start 与 resume 仍具有不同的命令和 Session 恢复语义；
+- 强行统一会增加抽象层和兼容风险；
+- 当前主要领域状态机已经离开 CLI；
+- 后续结构调整应由真实任务数据驱动，而不是以文件行数为目标。
+
+后续只有在出现新的 API、Use Case 或复用需求时，才重新评估这些抽象。
 
 ### 12.5 真实任务回归
 
