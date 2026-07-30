@@ -38,6 +38,10 @@ from long_agent_orchestrator.autonomous_plan import (
     save_autonomous_plan,
     save_plan_runtime_snapshot,
 )
+from long_agent_orchestrator.autonomous_recovery import (
+    RecoveryService,
+    can_attempt_recovery,
+)
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
@@ -110,7 +114,6 @@ from long_agent_orchestrator.stage_runner import (
     StageResult,
     completion_audit_prompt,
     new_stage_prompt,
-    recovery_prompt,
     stage_guardrails,
 )
 from long_agent_orchestrator.task_launcher import (
@@ -1267,49 +1270,88 @@ def _run_single_stage(
 # ══════════════════════════════════════════════════════════════════
 
 
+def _create_recovery_service(
+    *,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+) -> RecoveryService:
+    """构造绑定到当前自主任务的 RecoveryService。"""
+    runtime = AutonomousInvocationContext(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+    )
+
+    stage_execution = StageExecutionService(
+        runtime=runtime,
+        utc_now_iso=_utc_now_iso,
+        seconds_since=_seconds_since,
+        repository_latest_mtime=_repository_latest_mtime,
+        development_completed=None,
+    )
+
+    def load_current_plan_stage(
+        state: AutonomousState,
+        target_repository: Path,
+    ) -> AutonomousPlanStage | None:
+        return _load_current_plan_stage(
+            state=state,
+            repository_path=target_repository,
+        )
+
+    def validate_stage_handoff_callback(
+        target_repository: Path,
+        target_task_directory: Path,
+        stage_result: StageResult,
+    ) -> tuple[
+        StageResult,
+        HandoffValidationResult | None,
+    ]:
+        return _validate_stage_handoff(
+            repository_path=target_repository,
+            task_directory=target_task_directory,
+            stage_result=stage_result,
+        )
+
+    def apply_plan_progress_callback(
+        state: AutonomousState,
+        target_repository: Path,
+        target_task_directory: Path,
+        stage_result: StageResult,
+        stage_document: StageResultDocument | None,
+    ) -> StageResult:
+        return _apply_plan_progress(
+            state=state,
+            repository_path=target_repository,
+            task_directory=target_task_directory,
+            stage_result=stage_result,
+            stage_document=stage_document,
+        )
+
+    return RecoveryService(
+        runtime=runtime,
+        stage_execution=stage_execution,
+        load_current_plan_stage=(load_current_plan_stage),
+        validate_stage_handoff=(validate_stage_handoff_callback),
+        format_validation_errors=(_format_validation_errors),
+        apply_plan_progress=(apply_plan_progress_callback),
+        finalizer_max_turns=_FINALIZER_MAX_TURNS,
+    )
+
+
 def _can_attempt_recovery(
     *,
     state: AutonomousState,
     stage_result: StageResult,
     allow_incomplete_result: bool = False,
 ) -> bool:
-    """判断是否可以启动一次独立 finalizer。
-
-    - max_turns、context_limit 或 API 重试耗尽：允许 finalizer；
-    - 连续模式下，可为缺失/无效结构化结果或无效 handoff 启动 finalizer；
-    - 同一开发阶段最多一次；
-    - finalizer 使用全新 session，不要求原 session_id。
-    """
-    if stage_result.is_valid_completion and state.last_stage_result not in {
-        "handoff_invalid",
-    }:
-        return False
-
-    recoverable = state.last_stage_result in {
-        "max_turns",
-        "context_limit",
-        "idle_timeout",
-        "timeout",
-        "api_retry_exhausted",
-    }
-
-    if allow_incomplete_result and state.last_stage_result in {
-        "stage_result_invalid",
-        "no_marker",
-        "handoff_invalid",
-        "plan_invalid",
-    }:
-        recoverable = True
-
-    if not recoverable:
-        return False
-
-    # 同一阶段最多允许有限次数独立 finalizer。
-    # 避免 recovery 失败后无限循环，同时保留一次重试机会。
-    if state.recovery_attempted_stage == state.stage_count and state.recovery_attempt_count >= 2:
-        return False
-
-    return True
+    """兼容入口：委托恢复资格策略判断。"""
+    return can_attempt_recovery(
+        state=state,
+        stage_result=stage_result,
+        allow_incomplete_result=(allow_incomplete_result),
+    )
 
 
 def _recover_stage_once(
@@ -1319,147 +1361,20 @@ def _recover_stage_once(
     repository_path: Path,
     claude_executable: str,
     max_turns: int,
-) -> tuple[AutonomousState, StageResultDocument | None]:
-    """启动一个全新 Claude session 对当前阶段做独立收尾。
-
-    与旧实现不同，这里绝不传 ``--resume``，避免沿用已经失控、
-    达到 turn 上限或上下文膨胀的开发 session。finalizer 只审查现有
-    diff、运行验证、更新 handoff 并写入 STAGE_RESULT.json。
-    """
-    recovering_handoff_only = state.last_stage_result == "handoff_invalid"
-
-    state.recovery_attempted_stage = state.stage_count
-    state.recovery_attempt_count += 1
-    state.recovery_required = True
-    save_autonomous_state(state, task_directory)
-
-    expected_stage_number = state.stage_count + 1
-    if state.plan_required:
-        try:
-            restore_plan_runtime_snapshot(repository_path, task_directory)
-        except AutonomousPlanError as exc:
-            state.last_plan_error = str(exc)
-            state.last_error = f"Persistent plan snapshot error: {exc}"
-            save_autonomous_state(state, task_directory)
-
-    current_plan_stage = _load_current_plan_stage(
-        state=state,
+) -> tuple[
+    AutonomousState,
+    StageResultDocument | None,
+]:
+    """兼容入口：委托 RecoveryService 执行恢复。"""
+    service = _create_recovery_service(
+        task_directory=task_directory,
         repository_path=repository_path,
+        claude_executable=claude_executable,
     )
-    interruption_context = (
-        f"Reason: {state.last_stage_result}\n"
-        f"Duration: {state.last_call_duration_seconds or 0:.1f}s\n"
-        f"Previous stage: {state.current_plan_stage_id or 'unknown'}"
-    )
-
-    prompt = recovery_prompt(
-        repository_path,
-        expected_stage_number=expected_stage_number,
-        plan_stage=current_plan_stage,
-        interruption_context=interruption_context,
-        recovery_failure=state.last_error,
-        verification_result_path=(task_directory / "verification-result.json"),
-    )
-    if state.plan_required and current_plan_stage is None:
-        prompt += (
-            "\n\nThe persistent plan is missing or invalid. Reconstruct a truthful "
-            "PLAN.json from TASK.md, the current diff, and completed work before "
-            "writing STAGE_RESULT.json.\n\n"
-            + bootstrap_plan_contract(
-                repository_path,
-                task_id=state.task_id,
-            )
-        )
-
-    finalizer_turns = min(max_turns, _FINALIZER_MAX_TURNS)
-
-    (
-        state,
-        stage_result,
-        stage_document,
-        outcome,
-    ) = _run_single_stage(
+    return service.recover_stage_once(
         state=state,
-        runtime=AutonomousInvocationContext(
-            task_directory=task_directory,
-            repository_path=repository_path,
-            claude_executable=claude_executable,
-        ),
-        max_turns=finalizer_turns,
-        prompt=prompt,
-        resume_session_id=None,
-        is_new_session=True,
-        call_kind="finalizer",
-        require_stage_result_update=not recovering_handoff_only,
+        max_turns=max_turns,
     )
-
-    if stage_result.is_stage_complete or stage_result.is_task_complete:
-        effective_result, validation = _validate_stage_handoff(
-            repository_path=repository_path,
-            task_directory=task_directory,
-            stage_result=stage_result,
-        )
-
-        if validation is not None and not validation.passed:
-            # update_state_after_stage 已为有效结果增加 stage_count，
-            # handoff 验证失败时必须回退到同一未完成阶段。
-            state.stage_count = max(0, state.stage_count - 1)
-            state.handoff_ready = False
-            state.last_stage_result = "handoff_invalid"
-            state.last_error = _format_validation_errors(validation)
-            state.status = "paused"
-            state.claude_session_id = None
-            state.current_stage_session_id = None
-            save_autonomous_state(state, task_directory)
-            return state, None
-
-        if effective_result.is_stage_complete or effective_result.is_task_complete:
-            effective_result = _apply_plan_progress(
-                state=state,
-                repository_path=repository_path,
-                task_directory=task_directory,
-                stage_result=effective_result,
-                stage_document=stage_document,
-            )
-            if effective_result.is_valid_completion and state.last_stage_result != "plan_invalid":
-                clear_stage_snapshot(task_directory)
-
-                # Recovery 已成功完成，清除异常恢复状态。
-                state.recovery_required = False
-                state.recovery_attempt_count = 0
-                state.recovery_last_failure = None
-                save_autonomous_state(state, task_directory)
-
-                return state, stage_document
-
-    if state.last_stage_result == "plan_invalid":
-        state.status = "paused"
-        state.claude_session_id = None
-        state.current_stage_session_id = None
-        save_autonomous_state(state, task_directory)
-        return state, None
-
-    if state.failure_kind is not None:
-        state.status = "blocked"
-        state.claude_session_id = None
-        state.current_stage_session_id = None
-        save_autonomous_state(state, task_directory)
-        return state, None
-
-    # finalizer 本身未能生成可信交接。不要恢复 finalizer session；
-    # 后续人工 resume 将从一个全新 session 重新审查当前仓库。
-    state.status = "paused"
-    state.handoff_ready = False
-    state.last_stage_result = "recovery_incomplete"
-
-    state.recovery_last_failure = (
-        outcome.result.terminal_reason or outcome.result.subtype or "unknown"
-    )
-
-    state.claude_session_id = None
-    state.current_stage_session_id = None
-    save_autonomous_state(state, task_directory)
-    return state, None
 
 
 def _run_completion_audit_once(
