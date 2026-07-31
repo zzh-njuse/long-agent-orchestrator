@@ -3989,6 +3989,272 @@ JSON
     assert stage["attempts"] == 1
 
 
+def test_manual_resume_after_verification_timeout_starts_fresh_stage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """基础设施超时后的手动 resume 必须重建同一 PLAN stage。"""
+
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    task_id = "manual-timeout-retry"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": task_id,
+        "objective": "Retry a timed-out external verification manually.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Manual timeout retry",
+                "objective": "Pass verification after manual resume.",
+                "dependencies": [],
+                "acceptance_criteria": [
+                    "retry-ready.txt exists.",
+                ],
+                "verification_commands": [
+                    'python3 -c "import time; '
+                    "from pathlib import Path; "
+                    "time.sleep(2) if not "
+                    "Path('retry-ready.txt').exists() "
+                    "else print('ready')\""
+                ],
+                "max_attempts": 3,
+            }
+        ],
+    }
+
+    first_result = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+
+    first_script = tmp_path / "fake_initial_timeout.sh"
+    first_script.write_text(
+        f"""#!/usr/bin/env bash
+mkdir -p docs/agent
+
+cat > docs/agent/PLAN.json <<'PLAN'
+{json.dumps(plan)}
+PLAN
+
+cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+The first development attempt completed.
+
+## Completed this stage
+Prepared the verification fixture.
+
+## Current architecture
+Minimal manual verification retry fixture.
+
+## Verification
+External verification is authoritative.
+
+## Known issues
+The first external verification is expected to time out.
+
+## Next actions
+Resume manually and retry the same stage.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-31T00:00:00+00:00_
+HANDOFF
+
+{first_result}
+
+cat <<'JSON'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "stale-timeout-session",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Initial attempt completed.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    first_script.chmod(0o755)
+
+    def run_with_short_timeout(**kwargs: object) -> object:
+        return real_run_verification_commands(
+            timeout_seconds=0.05,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(
+        "long_agent_orchestrator.cli.run_verification_commands",
+        run_with_short_timeout,
+    )
+
+    first_exit = main(
+        [
+            "autonomous-start",
+            "--task-id",
+            task_id,
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test manual retry after verification timeout",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(first_script),
+            "--persistent-plan",
+            "--continuous",
+            "--max-stages",
+            "2",
+        ]
+    )
+
+    task_directory = _task_dir(state_root, task_id)
+    first_state = load_autonomous_state(task_directory)
+    first_verification = load_verification_result(task_directory)
+
+    assert first_exit != 0
+    assert first_state is not None
+    assert first_state.status == "paused"
+    assert first_state.stage_count == 0
+    assert first_state.current_plan_stage_id is None
+    assert first_state.last_stage_result == "verification_timeout"
+    assert first_state.claude_session_id == "stale-timeout-session"
+    assert first_verification.status == "timeout"
+
+    capture_file = tmp_path / "resume-arguments.txt"
+    docs_snapshot_seen = tmp_path / "docs-snapshot-seen.txt"
+    plan_snapshot_seen = tmp_path / "plan-snapshot-seen.txt"
+
+    second_result = stage_result_write_bash(
+        outcome="task_complete",
+        stage_number="PARSED",
+    )
+
+    resume_script = tmp_path / "fake_manual_timeout_resume.sh"
+    resume_script.write_text(
+        f"""#!/usr/bin/env bash
+printf '%s\\n' "$@" > "{capture_file}"
+
+if [ -f "{task_directory / "stage-docs-snapshot.json"}" ]; then
+    echo yes > "{docs_snapshot_seen}"
+else
+    echo no > "{docs_snapshot_seen}"
+fi
+
+if [ -f "{task_directory / "autonomous-plan-snapshot.json"}" ]; then
+    echo yes > "{plan_snapshot_seen}"
+else
+    echo no > "{plan_snapshot_seen}"
+fi
+
+echo ready > retry-ready.txt
+
+cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+The manually resumed attempt completed successfully.
+
+## Completed this stage
+Re-ran the same PLAN stage in a fresh Claude session.
+
+## Current architecture
+Minimal manual verification retry fixture.
+
+## Verification
+The refreshed external verification passed.
+
+## Known issues
+None.
+
+## Next actions
+None.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-31T00:01:00+00:00_
+HANDOFF
+
+{second_result}
+
+cat <<'JSON'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "fresh-timeout-retry-session",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Manual retry completed.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    resume_script.chmod(0o755)
+
+    second_exit = main(
+        [
+            "autonomous-resume",
+            "--task-id",
+            task_id,
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(resume_script),
+        ]
+    )
+
+    saved = load_autonomous_state(task_directory)
+    refreshed_verification = load_verification_result(task_directory)
+    persisted_plan = json.loads(
+        (repository_path / "docs" / "agent" / "PLAN.json").read_text(encoding="utf-8")
+    )
+    captured_arguments = capture_file.read_text(encoding="utf-8").splitlines()
+
+    assert second_exit == 0
+    assert "--resume" not in captured_arguments
+    assert "stale-timeout-session" not in captured_arguments
+    assert docs_snapshot_seen.read_text(encoding="utf-8").strip() == "yes"
+    assert plan_snapshot_seen.read_text(encoding="utf-8").strip() == "yes"
+
+    assert refreshed_verification.status == "passed"
+    assert refreshed_verification.passed is True
+    assert refreshed_verification.completed_at != first_verification.completed_at
+
+    assert saved is not None
+    assert saved.status == "completed"
+    assert saved.stage_count == 1
+    assert saved.last_stage_result == "task_complete"
+    assert saved.current_plan_stage_id is None
+    assert saved.claude_session_id == "fresh-timeout-retry-session"
+    assert load_stage_snapshot(task_directory) is None
+
+    stage = persisted_plan["stages"][0]
+    assert stage["status"] == "completed"
+    assert stage["attempts"] == 2
+
+
 def test_C26_handoff_only_finalizer_reuses_valid_stage_result(
     tmp_path: Path,
 ) -> None:

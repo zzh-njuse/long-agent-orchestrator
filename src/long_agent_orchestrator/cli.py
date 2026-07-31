@@ -2118,10 +2118,26 @@ def _run_autonomous_resume(
         if existing.status == "blocked" and existing.claude_session_id is None:
             resume_session_id = None
 
-        # 构建 resume prompt
-        # 如果 handoff_ready 且有阶段完成标记，启动新 session
-        if existing.handoff_ready and existing.last_stage_result == "stage_complete":
-            # 新阶段：全新 session
+        # 构建 resume prompt。
+        #
+        # 正常阶段完成后进入下一 PLAN stage；外部验证未通过后的
+        # 人工 resume 则重新开始同一 pending stage。两种情况都必须：
+        # - 重新选择并持久化 PLAN stage；
+        # - 创建新的 PLAN 和开发文档快照；
+        # - 使用全新 Claude session；
+        # - 在调用完成后重新运行本轮外部验证。
+        verification_retry_results = {
+            "verification_failed",
+            "verification_timeout",
+            "verification_setup_error",
+            "verification_rejected",
+        }
+        starts_fresh_plan_stage = (
+            existing.handoff_ready and existing.last_stage_result == "stage_complete"
+        ) or (existing.plan_required and existing.last_stage_result in verification_retry_results)
+
+        if starts_fresh_plan_stage:
+            # 下一阶段或同一阶段重试：全新 session
             stage_number = existing.stage_count + 1
             plan_stage = _prepare_next_plan_stage(
                 state=existing,
@@ -2144,15 +2160,16 @@ def _run_autonomous_resume(
             resume_session_id = None  # 不传 --resume
             is_new_session = True
 
-            # 新阶段开始：取快照并持久化
+            # 新阶段或同一阶段重试开始：取快照并持久化
             _prepare_stage(
                 repository_path=repository_path,
                 task_directory=task_directory,
                 state=existing,
             )
 
-            # 新阶段重置 recovery 标记
+            # 全新开发尝试重置旧 recovery/session 关联标记。
             existing.recovery_attempted_stage = None
+            existing.current_stage_session_id = None
         else:
             # 旧式 resume 或异常恢复
             prompt = _autonomous_resume_prompt(
