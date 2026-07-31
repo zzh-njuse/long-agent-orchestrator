@@ -29,11 +29,21 @@ def test_structured_contract_contains_authoritative_requirements() -> None:
     assert "task_complete MUST always use human_request: null" in contract
 
 
-def test_stage_execution_service_always_appends_structured_contract() -> None:
+def test_stage_execution_service_appends_structured_contract_by_default() -> None:
     source = inspect.getsource(StageExecutionService.run)
 
     assert "_structured_stage_result_contract(" in source
-    assert "expected_stage_number=expected_stage_number" in source
+    signature = inspect.signature(
+        StageExecutionService.run
+    )
+
+    assert (
+        signature.parameters[
+            "append_stage_result_contract"
+        ].default
+        is True
+    )
+    assert "if append_stage_result_contract:" in source
     assert "effective_prompt" in source
     assert "outcome = runner.run(" in source
     assert "effective_prompt," in source

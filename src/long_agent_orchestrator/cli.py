@@ -122,6 +122,9 @@ from long_agent_orchestrator.stage_runner import (
     new_stage_prompt,
     stage_guardrails,
 )
+from long_agent_orchestrator.structured_finalizer import (
+    StructuredFinalizerService,
+)
 from long_agent_orchestrator.task_launcher import (
     TaskRunResult,
     retry_task,
@@ -1134,6 +1137,11 @@ def _create_recovery_service(
         format_validation_errors=(_format_validation_errors),
         apply_plan_progress=(apply_plan_progress_callback),
         finalizer_max_turns=_FINALIZER_MAX_TURNS,
+        structured_finalizer=StructuredFinalizerService(
+            runtime=runtime,
+            stage_execution=stage_execution,
+        ),
+        utc_now_iso=_utc_now_iso,
     )
 
 
@@ -2200,6 +2208,7 @@ def _run_autonomous_resume(
             "verification_timeout",
             "verification_setup_error",
             "verification_rejected",
+            "finalizer_development_required",
         }
         starts_fresh_plan_stage = (
             existing.handoff_ready and existing.last_stage_result == "stage_complete"
