@@ -3,6 +3,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from long_agent_orchestrator.autonomous_environment_capabilities import (
+    render_environment_capabilities_prompt,
+)
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
@@ -211,6 +214,35 @@ class StageExecutionService:
         task_directory = runtime.task_directory
         repository_path = runtime.repository_path
         claude_executable = runtime.claude_executable
+
+        current_capabilities = (
+            runtime.probe_environment_capabilities()
+        )
+        previous_capabilities = (
+            state.environment_capabilities.model_copy(
+                deep=True
+            )
+            if state.environment_capabilities is not None
+            else None
+        )
+
+        state.previous_environment_capabilities = (
+            previous_capabilities
+        )
+        state.environment_capabilities = (
+            current_capabilities
+        )
+        state.environment_capabilities_updated_at = (
+            self.utc_now_iso()
+        )
+
+        # 即使后续 Runner 创建或 Claude 启动失败，也保留本次
+        # 调用前探测到的环境事实。
+        save_autonomous_state(
+            state,
+            task_directory,
+        )
+
         runner = runtime.create_runner(state)
 
         expected_stage_number = state.stage_count + 1
@@ -292,9 +324,17 @@ class StageExecutionService:
             save_autonomous_state(state, task_directory)
             return None
 
-        # 所有调用路径统一追加结构化结果协议。
+        # 所有调用路径统一注入当前环境能力和结构化结果协议。
+        capability_prompt = (
+            render_environment_capabilities_prompt(
+                current_capabilities,
+                previous_capabilities,
+            )
+        )
         effective_prompt = (
             prompt.rstrip()
+            + "\n\n"
+            + capability_prompt
             + "\n\n"
             + _structured_stage_result_contract(
                 repository_path,

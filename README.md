@@ -156,6 +156,27 @@ While a Claude call is running, `autonomous-status` persists and displays the
 call kind, call-attempt sequence, child PID, process liveness, start time, and
 runtime. Completed-call counters remain separate from started-call counters.
 
+### Environment capability refresh
+
+Before each logical Claude invocation, the orchestrator probes the currently
+configured MCP servers with `claude mcp list`. It also reads only the
+`permissions.allow` rules from `~/.claude/settings.json` to determine whether
+each observed server is available for non-interactive use.
+
+The resulting snapshot contains only sanitized server names, connection
+statuses, and permission statuses. MCP URLs, headers, tokens, API keys, and the
+original settings content are not persisted.
+
+The orchestrator stores both the current and previous capability snapshots in
+`autonomous-state.json` and injects a concise capability block into every
+development, recovery, finalizer, and completion-audit prompt. When a capability
+changes, such as `needs_auth` becoming `connected`, Claude is explicitly told
+to reconsider stale conclusions that external research is unavailable.
+
+Capability probing is advisory and fail-open. A failed, timed-out, or unknown
+probe does not pause the task, fail the current stage, or prove that an external
+source is unavailable.
+
 ## External context guard
 
 For the NVIDIA shim route, pass `--context-guard` to observe the existing

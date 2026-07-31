@@ -1,6 +1,13 @@
+import json
+import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from long_agent_orchestrator.autonomous_environment_capabilities import (
+    EnvironmentCapabilitySnapshot,
+    build_environment_capability_snapshot,
+)
 from long_agent_orchestrator.autonomous_state import AutonomousState
 from long_agent_orchestrator.budget import EFFECT_FIRST_LIMITS
 from long_agent_orchestrator.budgeted_claude_runner import (
@@ -10,6 +17,45 @@ from long_agent_orchestrator.context_guard import (
     ContextGuardConfig,
     ContextMetricsMonitor,
 )
+
+MCP_PROBE_TIMEOUT_SECONDS = 12.0
+
+EnvironmentCapabilityProbe = Callable[
+    [],
+    EnvironmentCapabilitySnapshot,
+]
+
+
+def _load_permission_allow_rules(
+    settings_path: Path,
+) -> list[str] | None:
+    """Read only sanitized Claude permission allow rules."""
+
+    if not settings_path.is_file():
+        return None
+
+    try:
+        data = json.loads(
+            settings_path.read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    permissions = data.get("permissions")
+
+    if not isinstance(permissions, dict):
+        return None
+
+    allow = permissions.get("allow")
+
+    if not isinstance(allow, list):
+        return None
+
+    return [
+        rule
+        for rule in allow
+        if isinstance(rule, str)
+    ]
 
 
 @dataclass(frozen=True)
@@ -23,6 +69,9 @@ class AutonomousInvocationContext:
     task_directory: Path
     repository_path: Path
     claude_executable: str
+    environment_capability_probe: (
+        EnvironmentCapabilityProbe | None
+    ) = None
 
     @property
     def logs_directory(self) -> Path:
@@ -64,3 +113,65 @@ class AutonomousInvocationContext:
             poll_seconds=state.context_poll_seconds,
         )
         return ContextMetricsMonitor(config)
+
+    def probe_environment_capabilities(
+        self,
+        *,
+        settings_path: Path | None = None,
+        timeout_seconds: float = MCP_PROBE_TIMEOUT_SECONDS,
+    ) -> EnvironmentCapabilitySnapshot:
+        """Probe current MCP availability without invoking a model.
+
+        Probe failures are represented in the returned snapshot and never
+        interrupt the autonomous task.
+        """
+
+        if self.environment_capability_probe is not None:
+            try:
+                return self.environment_capability_probe()
+            except Exception:
+                return EnvironmentCapabilitySnapshot(
+                    probe_status="failed",
+                )
+
+        resolved_settings_path = (
+            settings_path
+            if settings_path is not None
+            else Path.home() / ".claude" / "settings.json"
+        )
+        allow_rules = _load_permission_allow_rules(
+            resolved_settings_path
+        )
+
+        try:
+            completed = subprocess.run(
+                [
+                    self.claude_executable,
+                    "mcp",
+                    "list",
+                ],
+                cwd=self.repository_path,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return EnvironmentCapabilitySnapshot(
+                probe_status="timeout",
+            )
+        except OSError:
+            return EnvironmentCapabilitySnapshot(
+                probe_status="failed",
+            )
+
+        if completed.returncode != 0:
+            return EnvironmentCapabilitySnapshot(
+                probe_status="failed",
+            )
+
+        return build_environment_capability_snapshot(
+            completed.stdout,
+            allow_rules,
+        )
