@@ -298,3 +298,118 @@ ac49d68 refactor: extract autonomous plan runtime
 5. 根据真实数据决定是否调整 Context Guard；
 6. 单独评估 Ultra、动态工作流、Skills 和 Subagents；
 7. 再决定是否增强 Completion Audit 或主动收敛能力。
+
+## 12. 后续增量：环境能力探测
+
+完成 Claude-Native Control Plane 重构和 Delta v3 真实任务回归后，发现一个
+运行时事实同步问题：早期 Session 可能因为 MCP 尚未连接而将“外部研究不可用”
+写入 PLAN、HANDOFF 或阶段结论；即使后续 MCP 已经连接，新的 Claude Session
+仍可能继续沿用旧结论。
+
+为解决该问题，后续增加了调用前环境能力探测。本节属于重构完成后的功能增量，
+不修改第 1 节和第 10 节记录的 2026-07-30 历史验收基线。
+
+### 12.1 运行流程
+
+每一次逻辑 Claude 调用执行以下流程：
+
+~~~text
+读取上一轮脱敏能力快照
+→ 执行 claude mcp list
+→ 读取 ~/.claude/settings.json 中的 permissions.allow
+→ 生成当前脱敏能力快照
+→ 持久化 previous/current 快照
+→ 将当前能力和能力变化注入 Prompt
+→ 调用 Claude Code
+~~~
+
+该流程统一位于 `StageExecutionService`，因此覆盖：
+
+- 正常 development 调用；
+- recovery 和 fresh-session finalizer；
+- completion audit；
+- `autonomous-start` 和 `autonomous-resume` 发起的上述调用。
+
+一次 `BudgetedClaudeRunner` 逻辑调用中的瞬时 API 重试不会重复探测。探测发生
+在逻辑调用进入 Runner 之前。
+
+### 12.2 新增模块和职责
+
+| 模块 | 职责 |
+|---|---|
+| `autonomous_environment_capabilities.py` | 解析 MCP 状态、匹配非交互权限、生成脱敏快照和 Prompt |
+| `autonomous_runtime.py` | 执行有超时保护的 `claude mcp list`，读取允许规则，并支持测试探针注入 |
+| `autonomous_stage_execution.py` | 调用前刷新能力、轮换 previous/current 快照、持久化并注入 Prompt |
+| `autonomous_state.py` | 持久化当前能力、上一轮能力和最近更新时间 |
+
+`EnvironmentCapabilitySnapshot` 只保存：
+
+- MCP server 名称；
+- `connected`、`needs_auth`、`pending`、`failed`、`disabled` 或 `unknown`；
+- `allowed`、`not_allowed` 或 `unknown`；
+- 探针自身的 `success`、`failed`、`timeout` 或 `unknown`。
+
+不会保存：
+
+- MCP URL；
+- HTTP header；
+- token、API key 或 secret；
+- `settings.json` 原文；
+- MCP 工具返回的数据。
+
+### 12.3 状态与 Prompt 语义
+
+`AutonomousState` 新增：
+
+~~~text
+previous_environment_capabilities
+environment_capabilities
+environment_capabilities_updated_at
+~~~
+
+旧状态文件缺少这些字段时，通过默认值继续兼容加载，不需要状态迁移脚本。
+
+Prompt 中的能力块被定义为当前环境事实。当上一轮状态为 `needs_auth`，本轮变为
+`connected` 且权限为 `allowed` 时，Claude 会收到明确的变化说明，并被要求重新
+评估 PLAN、HANDOFF、DECISIONS、研究记录或旧 Session 中“外部研究被阻塞”的
+结论。
+
+探针失败采用 fail-open 语义：
+
+- 不暂停任务；
+- 不触发 recovery；
+- 不改变阶段结果；
+- 不被解释为目标网站或外部信息源不可用。
+
+### 12.4 测试隔离
+
+大量既有 CLI 测试使用 shell 脚本模拟 Claude Code，并通过执行次数驱动不同阶段。
+额外执行 `fake-claude mcp list` 会错误增加这些计数。
+
+测试层通过可注入探针和共享 pytest fixture 隔离该副作用，同时保留三层真实覆盖：
+
+1. Runtime 单元测试验证实际 `subprocess.run(["claude", "mcp", "list"])` 路径；
+2. StageExecutionService 测试验证刷新、轮换、持久化和 Prompt 注入；
+3. CLI 集成测试验证 `autonomous-start` 首次探测，以及
+   `autonomous-resume` 中 `needs_auth → connected` 的变化传播。
+
+### 12.5 增量验收
+
+最终验证：
+
+~~~text
+602 passed
+Ruff: All checks passed
+Mypy: Success in 49 source files
+git diff --check: passed
+~~~
+
+真实环境冒烟测试结果：
+
+~~~text
+MCP probe status: success
+tavily: connected
+Non-interactive permission: allowed
+~~~
+
+序列化快照和注入 Prompt 中均不包含 MCP URL 或认证信息。

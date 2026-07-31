@@ -11,6 +11,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from long_agent_orchestrator.autonomous_environment_capabilities import (
+    EnvironmentCapabilitySnapshot,
+)
 from long_agent_orchestrator.budget import BudgetUsage
 from long_agent_orchestrator.effort import (
     DEFAULT_CLAUDE_EFFORT,
@@ -98,6 +101,17 @@ class AutonomousState(BaseModel):
     last_development_session_id: str | None = None
     last_finalizer_session_id: str | None = None
     last_completion_audit_session_id: str | None = None
+
+    # ── 当前环境能力 ──
+    # 每次 Claude 调用前探测 MCP 等外部能力，并将经过脱敏的最新
+    # 快照持久化。旧状态缺少这些字段时默认视为尚未探测。
+    previous_environment_capabilities: (
+        EnvironmentCapabilitySnapshot | None
+    ) = None
+    environment_capabilities: (
+        EnvironmentCapabilitySnapshot | None
+    ) = None
+    environment_capabilities_updated_at: str | None = None
 
     # ── Recovery 状态 ──
     # 用于异常终止后的 finalizer 恢复流程。
