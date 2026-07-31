@@ -28,6 +28,8 @@ from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanStage,
     autonomous_plan_path,
     bootstrap_plan_contract,
+    completed_plan_stage_count,
+    load_autonomous_plan,
     plan_stage_context,
 )
 from long_agent_orchestrator.autonomous_plan_runtime import (
@@ -1805,6 +1807,53 @@ def _run_autonomous_start(
         release_autonomous_lock(lock_fd)
 
 
+
+def _validate_plan_state_progress_consistency(
+    *,
+    state: AutonomousState,
+    repository_path: Path,
+) -> None:
+    """Reject persistent-plan resume when state and PLAN progress disagree.
+
+    ``autonomous-state.json`` and ``PLAN.json`` intentionally mirror concise
+    progress. Resume must never silently choose one as authoritative when they
+    disagree, because synchronizing from a reset PLAN can restart an old task
+    from stage-001.
+    """
+
+    if not state.plan_required:
+        return
+
+    plan_path = autonomous_plan_path(repository_path)
+
+    # PLAN.json is legitimately absent during the initial bootstrap attempt.
+    # Preserve that existing recovery behavior.
+    if not plan_path.is_file():
+        return
+
+    plan = load_autonomous_plan(
+        repository_path,
+        expected_task_id=state.task_id,
+    )
+    plan_stage_count = len(plan.stages)
+    plan_completed = completed_plan_stage_count(plan)
+
+    if (
+        state.plan_stage_count == plan_stage_count
+        and state.completed_plan_stages == plan_completed
+    ):
+        return
+
+    raise ValueError(
+        "PLAN/state progress mismatch: "
+        f"state completed={state.completed_plan_stages}/"
+        f"{state.plan_stage_count}; "
+        f"PLAN completed={plan_completed}/{plan_stage_count}. "
+        "Refusing autonomous-resume before state synchronization "
+        "or Claude invocation."
+    )
+
+
 def _run_autonomous_resume(
     arguments: argparse.Namespace,
 ) -> int:
@@ -1869,6 +1918,20 @@ def _run_autonomous_resume(
             save_autonomous_state(
                 existing,
                 task_directory,
+            )
+
+        # An interrupted PLAN revision is a durable transaction. During that
+        # narrow recovery window, state may still mirror the pre-revision PLAN
+        # while PLAN.json already contains the proposed structure. Let the
+        # revision resolver finish first; every ordinary resume is checked now.
+        resolving_plan_revision = (
+            existing.status == "waiting_input"
+            and existing.pending_input_type == "plan_revision"
+        )
+        if not resolving_plan_revision:
+            _validate_plan_state_progress_consistency(
+                state=existing,
+                repository_path=repository_path,
             )
 
         claude_executable = _resolve_claude_executable(arguments.claude_executable)
@@ -1985,6 +2048,12 @@ def _run_autonomous_resume(
                     save_autonomous_state(existing, task_directory)
 
                     if continuous:
+                        # The approved/rejected revision must leave PLAN and
+                        # state synchronized before any new Claude stage starts.
+                        _validate_plan_state_progress_consistency(
+                            state=existing,
+                            repository_path=repository_path,
+                        )
                         state = _continuous_loop(
                             state=existing,
                             task_directory=task_directory,

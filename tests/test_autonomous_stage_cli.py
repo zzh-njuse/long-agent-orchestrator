@@ -4255,6 +4255,283 @@ JSON
     assert stage["attempts"] == 2
 
 
+@pytest.mark.parametrize(
+    ("mismatch_kind", "expected_plan_progress"),
+    [
+        pytest.param(
+            "completed_count",
+            "PLAN completed=0/2",
+            id="completed-count",
+        ),
+        pytest.param(
+            "stage_count",
+            "PLAN completed=1/3",
+            id="stage-count",
+        ),
+    ],
+)
+def test_manual_resume_rejects_plan_state_progress_mismatch(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mismatch_kind: str,
+    expected_plan_progress: str,
+) -> None:
+    """state 与 PLAN 的进度或规模不一致时，resume 必须拒绝。"""
+
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    task_id = "plan-state-progress-mismatch"
+
+    plan = {
+        "schema_version": 1,
+        "task_id": task_id,
+        "objective": "Reject inconsistent persistent-plan progress.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "First stage",
+                "objective": "Complete the first stage.",
+                "dependencies": [],
+                "acceptance_criteria": [
+                    "The first stage passes verification.",
+                ],
+                "verification_commands": [
+                    'python3 -c "print(\'stage one passed\')"',
+                ],
+                "max_attempts": 3,
+            },
+            {
+                "stage_id": "stage-002",
+                "title": "Second stage",
+                "objective": "Complete the second stage.",
+                "dependencies": ["stage-001"],
+                "acceptance_criteria": [
+                    "The second stage passes verification.",
+                ],
+                "verification_commands": [
+                    'python3 -c "print(\'stage two passed\')"',
+                ],
+                "max_attempts": 3,
+            },
+        ],
+    }
+
+    initial_result = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+
+    initial_script = tmp_path / "fake_plan_consistency_initial.sh"
+    initial_script.write_text(
+        f"""#!/usr/bin/env bash
+mkdir -p docs/agent
+
+cat > docs/agent/PLAN.json <<'PLAN'
+{json.dumps(plan)}
+PLAN
+
+cat > docs/agent/HANDOFF.md <<'HANDOFF'
+# Handoff
+
+## Overall progress
+The first planned stage is complete.
+
+## Completed this stage
+Completed the first planned stage.
+
+## Current architecture
+Minimal persistent-plan consistency fixture.
+
+## Verification
+External verification is authoritative.
+
+## Known issues
+None.
+
+## Next actions
+Start the second planned stage.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-07-31T00:00:00+00:00_
+HANDOFF
+
+{initial_result}
+
+cat <<'JSON'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "plan-consistency-initial-session",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "First stage completed.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    initial_script.chmod(0o755)
+
+    first_exit = main(
+        [
+            "autonomous-start",
+            "--task-id",
+            task_id,
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test state and PLAN progress consistency",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(initial_script),
+            "--persistent-plan",
+            "--continuous",
+            "--max-stages",
+            "1",
+        ]
+    )
+
+    task_directory = _task_dir(state_root, task_id)
+    state_path = task_directory / "autonomous-state.json"
+    plan_path = repository_path / "docs" / "agent" / "PLAN.json"
+    verification_path = task_directory / "verification-result.json"
+
+    first_state = load_autonomous_state(task_directory)
+    persisted_plan = json.loads(
+        plan_path.read_text(encoding="utf-8")
+    )
+
+    assert first_exit != 2
+    assert first_state is not None
+    assert first_state.status == "paused"
+    assert first_state.stage_count == 1
+    assert first_state.plan_stage_count == 2
+    assert first_state.completed_plan_stages == 1
+    assert persisted_plan["stages"][0]["status"] == "completed"
+    assert persisted_plan["stages"][1]["status"] == "pending"
+    assert verification_path.is_file()
+
+    if mismatch_kind == "completed_count":
+        # Reproduce the real corruption: state still records 1/2, while
+        # PLAN runtime fields have been reset to their initial 0/2 state.
+        for stage in persisted_plan["stages"]:
+            stage["status"] = "pending"
+            stage["attempts"] = 0
+            stage["completed_stage_number"] = None
+            stage["last_summary"] = None
+    elif mismatch_kind == "stage_count":
+        # Preserve completed progress but change the PLAN structure from
+        # two stages to three. Resume must reject this mismatch as well.
+        persisted_plan["stages"].append(
+            {
+                "stage_id": "stage-003",
+                "title": "Unexpected third stage",
+                "objective": "Represent an unmirrored PLAN revision.",
+                "dependencies": ["stage-002"],
+                "acceptance_criteria": [
+                    "The unexpected stage is never started.",
+                ],
+                "verification_commands": [
+                    'python3 -c "print(\'must not run\')"',
+                ],
+                "status": "pending",
+                "attempts": 0,
+                "max_attempts": 3,
+                "completed_stage_number": None,
+                "last_summary": None,
+            }
+        )
+    else:
+        raise AssertionError(
+            f"unexpected mismatch_kind: {mismatch_kind}"
+        )
+
+    plan_path.write_text(
+        json.dumps(
+            persisted_plan,
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    verification_path.unlink()
+
+    resume_called = tmp_path / "resume-called.txt"
+    resume_script = tmp_path / "fake_plan_consistency_resume.sh"
+    resume_script.write_text(
+        f"""#!/usr/bin/env bash
+echo called > "{resume_called}"
+
+cat <<'JSON'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "must-not-run",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "This invocation must never happen.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    resume_script.chmod(0o755)
+
+    state_before = state_path.read_bytes()
+    plan_before = plan_path.read_bytes()
+
+    # Discard output produced by autonomous-start. Only inspect resume.
+    capsys.readouterr()
+
+    second_exit = main(
+        [
+            "autonomous-resume",
+            "--task-id",
+            task_id,
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(resume_script),
+        ]
+    )
+
+    captured = capsys.readouterr()
+
+    assert second_exit == 2
+    assert "PLAN/state progress mismatch" in captured.err
+    assert "state completed=1/2" in captured.err
+    assert expected_plan_progress in captured.err
+
+    assert not resume_called.exists()
+    assert not verification_path.exists()
+    assert not (
+        task_directory / "stage-docs-snapshot.json"
+    ).exists()
+    assert not (
+        task_directory / "autonomous-plan-snapshot.json"
+    ).exists()
+
+    assert state_path.read_bytes() == state_before
+    assert plan_path.read_bytes() == plan_before
+
+
 def test_C26_handoff_only_finalizer_reuses_valid_stage_result(
     tmp_path: Path,
 ) -> None:
