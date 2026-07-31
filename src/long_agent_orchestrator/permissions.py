@@ -42,3 +42,13 @@ AUTONOMOUS_ALLOWED_TOOLS: Final[tuple[str, ...]] = (
     "Bash(node:*)",
     "mcp__tavily",
 )
+
+# Structured recovery finalizers inspect the real repository but cannot
+# modify files or execute commands. They return JSON structured_output only.
+FINALIZER_PERMISSION_MODE: Final = "default"
+
+FINALIZER_ALLOWED_TOOLS: Final[tuple[str, ...]] = (
+    "Read",
+    "Glob",
+    "Grep",
+)

@@ -1,5 +1,5 @@
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,6 +43,15 @@ UtcNowIso = Callable[[], str]
 SecondsSince = Callable[[str | None], float | None]
 RepositoryLatestMtime = Callable[[Path], float]
 DevelopmentCompleted = Callable[[AutonomousState], None]
+OutcomeResolver = Callable[
+    [BudgetedRunResult],
+    tuple[
+        StageResult,
+        StageResultDocument | None,
+        str | None,
+        str | None,
+    ],
+]
 
 
 def _structured_stage_result_contract(
@@ -194,6 +203,16 @@ class StageExecutionService:
         is_new_session: bool = False,
         call_kind: str = "development",
         require_stage_result_update: bool = True,
+        json_schema: dict[str, object] | None = None,
+        permission_mode: str | None = (
+            AUTONOMOUS_PERMISSION_MODE
+        ),
+        allowed_tools: Sequence[str] = (
+            AUTONOMOUS_ALLOWED_TOOLS
+        ),
+        append_stage_result_contract: bool = True,
+        node_name: str = "autonomous",
+        outcome_resolver: OutcomeResolver | None = None,
     ) -> tuple[
         AutonomousState,
         StageResult,
@@ -335,36 +354,59 @@ class StageExecutionService:
             prompt.rstrip()
             + "\n\n"
             + capability_prompt
-            + "\n\n"
-            + _structured_stage_result_contract(
-                repository_path,
-                expected_stage_number=expected_stage_number,
-            )
         )
-        if state.plan_required and state.current_plan_stage_id is not None:
+
+        if append_stage_result_contract:
+            effective_prompt += (
+                "\n\n"
+                + _structured_stage_result_contract(
+                    repository_path,
+                    expected_stage_number=(
+                        expected_stage_number
+                    ),
+                )
+            )
+
+        if (
+            append_stage_result_contract
+            and state.plan_required
+            and state.current_plan_stage_id is not None
+        ):
             effective_prompt += (
                 "\n\nPersistent plan stage for this invocation: "
-                f"{state.current_plan_stage_id}. The STAGE_RESULT summary and "
-                "verification must describe this stage only. Do not edit runtime "
-                "status fields in PLAN.json; the orchestrator owns them.\n"
+                f"{state.current_plan_stage_id}. The STAGE_RESULT "
+                "summary and verification must describe this stage "
+                "only. Do not edit runtime status fields in "
+                "PLAN.json; the orchestrator owns them.\n"
             )
 
         try:
             outcome = runner.run(
                 effective_prompt,
+                json_schema=json_schema,
                 max_turns=max_turns,
                 resume_session_id=resume_session_id,
                 effort=state.effort,
-                permission_mode=AUTONOMOUS_PERMISSION_MODE,
-                allowed_tools=AUTONOMOUS_ALLOWED_TOOLS,
+                permission_mode=permission_mode,
+                allowed_tools=allowed_tools,
                 task_id=state.task_id,
-                node_name="autonomous",
+                node_name=node_name,
                 timeout_seconds=WRITE_CLAUDE_TIMEOUT_SECONDS,
                 metadata={
                     "call_kind": call_kind,
-                    "active_call_sequence": state.active_call_sequence,
-                    "expected_stage_number": expected_stage_number,
+                    "active_call_sequence": (
+                        state.active_call_sequence
+                    ),
+                    "expected_stage_number": (
+                        expected_stage_number
+                    ),
                     "resume_session_id": resume_session_id,
+                    "stage_result_contract_enabled": (
+                        append_stage_result_contract
+                    ),
+                    "structured_output_enabled": (
+                        json_schema is not None
+                    ),
                 },
                 process_started_callback=_process_started,
                 process_monitor_callback=(
@@ -398,20 +440,126 @@ class StageExecutionService:
         result_text = outcome.result.result or ""
         failure_kind = outcome.result.failure_kind
 
-        (
-            stage_result,
-            stage_document,
-            last_error,
-            effective_failure_kind,
-        ) = _resolve_stage_result_after_run(
-            repository_path=repository_path,
-            expected_stage_number=expected_stage_number,
-            snapshot=stage_result_snapshot,
-            outcome_success=outcome.success,
-            failure_kind=failure_kind,
-            error_text=outcome.result.error_text or "",
-            require_stage_result_update=require_stage_result_update,
-        )
+        def _record_call_completion_metadata() -> None:
+            if outcome.result.session_id is not None:
+                if call_kind == "finalizer":
+                    state.last_finalizer_session_id = (
+                        outcome.result.session_id
+                    )
+                elif call_kind == "completion_audit":
+                    state.last_completion_audit_session_id = (
+                        outcome.result.session_id
+                    )
+                else:
+                    state.last_development_session_id = (
+                        outcome.result.session_id
+                    )
+
+            state.active_call = False
+            state.active_call_pid = None
+            state.active_call_kind = None
+            state.active_context_guard_level = None
+            state.active_resume_session_id = None
+            state.active_claude_executable = None
+            state.orchestrator_pid = None
+            state.last_call_completed_at = self.utc_now_iso()
+            state.last_call_kind = call_kind
+            state.last_call_duration_seconds = (
+                outcome.result.duration_seconds
+            )
+            state.last_call_terminal_reason = (
+                outcome.result.terminal_reason
+            )
+            state.last_call_num_turns = (
+                outcome.result.num_turns
+            )
+            state.last_call_exit_code = (
+                outcome.result.exit_code
+            )
+            state.last_call_attempt_count = (
+                outcome.attempt_count
+            )
+            state.last_call_retry_count = (
+                outcome.retry_count
+            )
+            state.last_call_retry_exhausted = (
+                outcome.retry_exhausted
+            )
+            state.last_call_retry_delays_seconds = list(
+                outcome.retry_delays_seconds
+            )
+
+        try:
+            if outcome_resolver is None:
+                (
+                    stage_result,
+                    stage_document,
+                    last_error,
+                    effective_failure_kind,
+                ) = _resolve_stage_result_after_run(
+                    repository_path=repository_path,
+                    expected_stage_number=(
+                        expected_stage_number
+                    ),
+                    snapshot=stage_result_snapshot,
+                    outcome_success=outcome.success,
+                    failure_kind=failure_kind,
+                    error_text=(
+                        outcome.result.error_text or ""
+                    ),
+                    require_stage_result_update=(
+                        require_stage_result_update
+                    ),
+                )
+            else:
+                (
+                    stage_result,
+                    stage_document,
+                    last_error,
+                    effective_failure_kind,
+                ) = outcome_resolver(outcome)
+        except BaseException as exc:
+            interrupted = isinstance(
+                exc,
+                KeyboardInterrupt,
+            )
+            resolver_failure_kind = (
+                None
+                if interrupted
+                else "process_error"
+            )
+            resolver_error = (
+                "Outcome resolver interrupted by user"
+                if interrupted
+                else f"outcome resolver failed: {exc}"
+            )[:500]
+
+            try:
+                update_state_after_stage(
+                    state,
+                    stage_result=NO_MARKER_RESULT,
+                    session_id=outcome.result.session_id,
+                    is_new_session=is_new_session,
+                    budget_usage=outcome.budget_usage,
+                    log_path=str(outcome.log_path),
+                    result_text=result_text,
+                    failure_kind=resolver_failure_kind,
+                    last_error=resolver_error,
+                )
+
+                if interrupted:
+                    state.status = "paused"
+                    state.failure_kind = None
+                    state.last_stage_result = "interrupted"
+                    state.last_error = resolver_error
+            finally:
+                _record_call_completion_metadata()
+                save_autonomous_state(
+                    state,
+                    task_directory,
+                )
+
+            raise
 
         if effective_failure_kind == "context_limit" and context_guard_error is not None:
             last_error = context_guard_error
@@ -428,31 +576,7 @@ class StageExecutionService:
             last_error=last_error,
         )
 
-        if outcome.result.session_id is not None:
-            if call_kind == "finalizer":
-                state.last_finalizer_session_id = outcome.result.session_id
-            elif call_kind == "completion_audit":
-                state.last_completion_audit_session_id = outcome.result.session_id
-            else:
-                state.last_development_session_id = outcome.result.session_id
-
-        state.active_call = False
-        state.active_call_pid = None
-        state.active_call_kind = None
-        state.active_context_guard_level = None
-        state.active_resume_session_id = None
-        state.active_claude_executable = None
-        state.orchestrator_pid = None
-        state.last_call_completed_at = self.utc_now_iso()
-        state.last_call_kind = call_kind
-        state.last_call_duration_seconds = outcome.result.duration_seconds
-        state.last_call_terminal_reason = outcome.result.terminal_reason
-        state.last_call_num_turns = outcome.result.num_turns
-        state.last_call_exit_code = outcome.result.exit_code
-        state.last_call_attempt_count = outcome.attempt_count
-        state.last_call_retry_count = outcome.retry_count
-        state.last_call_retry_exhausted = outcome.retry_exhausted
-        state.last_call_retry_delays_seconds = list(outcome.retry_delays_seconds)
+        _record_call_completion_metadata()
 
         # 仅开发调用在瞬时 API 故障重试耗尽且已有 turns 时进入 recovery。
         # finalizer 自己失败时不得再次触发 recovery，避免无限恢复循环。

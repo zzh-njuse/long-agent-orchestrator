@@ -176,3 +176,22 @@ def test_verification_infrastructure_failures_do_not_auto_retry(
         )
         == "stop_unhandled"
     )
+
+
+
+def test_finalizer_development_required_retries_development() -> None:
+    state = _state(
+        handoff_ready=False,
+        last_stage_result=(
+            "finalizer_development_required"
+        ),
+    )
+
+    assert (
+        decide_autonomous_next_action(
+            state,
+            stages_started=1,
+            max_stages=3,
+        )
+        == "run_development_stage"
+    )

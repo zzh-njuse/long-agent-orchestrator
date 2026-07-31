@@ -46,7 +46,11 @@ def decide_autonomous_next_action(
 
     if (
         not state.handoff_ready
-        and state.last_stage_result == "verification_failed"
+        and state.last_stage_result
+        in {
+            "verification_failed",
+            "finalizer_development_required",
+        }
     ):
         return "run_development_stage"
 
