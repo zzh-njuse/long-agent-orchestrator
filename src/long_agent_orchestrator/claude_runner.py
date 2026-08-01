@@ -2,6 +2,7 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -14,6 +15,11 @@ from long_agent_orchestrator.effort import (
     ClaudeEffort,
     validate_claude_effort,
 )
+
+# Linux commonly limits one execve argument to roughly 128 KiB,
+# independently of the much larger aggregate ARG_MAX. Keep large
+# prompts out of argv with a conservative safety margin.
+_PROMPT_STDIN_THRESHOLD_BYTES = 64 * 1024
 
 FailureKind = Literal[
     "timeout",
@@ -224,17 +230,29 @@ class ClaudeRunner:
 
         effort = validate_claude_effort(effort)
 
+        prompt_via_stdin = (
+            len(prompt.encode("utf-8"))
+            >= _PROMPT_STDIN_THRESHOLD_BYTES
+        )
+
         command = [
             self.executable,
             "-p",
-            prompt,
-            "--output-format",
-            "json",
-            "--max-turns",
-            str(max_turns),
-            "--effort",
-            effort,
         ]
+
+        if not prompt_via_stdin:
+            command.append(prompt)
+
+        command.extend(
+            [
+                "--output-format",
+                "json",
+                "--max-turns",
+                str(max_turns),
+                "--effort",
+                effort,
+            ]
+        )
 
         if resume_session_id is not None:
             command.extend(["--resume", resume_session_id])
@@ -282,6 +300,11 @@ class ClaudeRunner:
             process = subprocess.Popen(
                 command,
                 cwd=self.working_directory,
+                stdin=(
+                    subprocess.PIPE
+                    if prompt_via_stdin
+                    else None
+                ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -310,39 +333,154 @@ class ClaudeRunner:
         monitor_reason: str | None = None
         timed_out = False
 
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                self._terminate_process_group(process)
-                stdout, stderr = process.communicate()
-                break
+        if prompt_via_stdin:
+            communication_result: list[tuple[str, str]] = []
+            communication_errors: list[BaseException] = []
 
-            wait_seconds = remaining
-            if process_monitor_callback is not None:
-                wait_seconds = min(remaining, process_monitor_interval_seconds)
+            def communicate_large_prompt() -> None:
+                try:
+                    communication_result.append(
+                        process.communicate(input=prompt)
+                    )
+                except BaseException as exc:
+                    communication_errors.append(exc)
 
-            try:
-                stdout, stderr = process.communicate(timeout=wait_seconds)
-                break
-            except subprocess.TimeoutExpired:
+            communication_thread = threading.Thread(
+                target=communicate_large_prompt,
+                name="claude-stdin-communicate",
+                daemon=True,
+            )
+            communication_thread.start()
+
+            while communication_thread.is_alive():
+                remaining = deadline - time.monotonic()
+
+                if remaining <= 0:
+                    timed_out = True
+                    self._terminate_process_group(process)
+                    communication_thread.join(timeout=5)
+                    break
+
+                wait_seconds = remaining
+                if process_monitor_callback is not None:
+                    wait_seconds = min(
+                        remaining,
+                        process_monitor_interval_seconds,
+                    )
+
+                communication_thread.join(
+                    timeout=wait_seconds
+                )
+
+                if not communication_thread.is_alive():
+                    break
+
                 if process_monitor_callback is None:
+                    timed_out = True
+                    self._terminate_process_group(process)
+                    communication_thread.join(timeout=5)
+                    break
+
+                try:
+                    monitor_reason = (
+                        process_monitor_callback(process.pid)
+                    )
+                except BaseException:
+                    self._terminate_process_group(process)
+                    communication_thread.join(timeout=5)
+                    raise
+
+                if monitor_reason is not None:
+                    self._terminate_process_group(process)
+                    communication_thread.join(timeout=5)
+                    break
+
+            if communication_thread.is_alive():
+                duration_seconds = (
+                    time.monotonic() - started_at
+                )
+                return ClaudeRunResult(
+                    exit_code=process.returncode or -1,
+                    duration_seconds=duration_seconds,
+                    terminal_reason="process_error",
+                    subtype="error_communication_thread",
+                    errors=[
+                        "Claude Code communication thread "
+                        "did not terminate"
+                    ],
+                )
+
+            if communication_result:
+                stdout, stderr = communication_result[0]
+            else:
+                stdout, stderr = "", ""
+
+            if (
+                communication_errors
+                and not timed_out
+                and monitor_reason is None
+            ):
+                duration_seconds = (
+                    time.monotonic() - started_at
+                )
+                communication_error = (
+                    communication_errors[0]
+                )
+                return ClaudeRunResult(
+                    exit_code=process.returncode or 1,
+                    duration_seconds=duration_seconds,
+                    terminal_reason="process_error",
+                    subtype="error_communication",
+                    errors=[
+                        "Claude Code communication failed: "
+                        f"{communication_error}"
+                    ],
+                    stderr=str(communication_error),
+                )
+
+        else:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     timed_out = True
                     self._terminate_process_group(process)
                     stdout, stderr = process.communicate()
                     break
 
-                try:
-                    monitor_reason = process_monitor_callback(process.pid)
-                except BaseException:
-                    self._terminate_process_group(process)
-                    process.communicate()
-                    raise
+                wait_seconds = remaining
+                if process_monitor_callback is not None:
+                    wait_seconds = min(
+                        remaining,
+                        process_monitor_interval_seconds,
+                    )
 
-                if monitor_reason is not None:
-                    self._terminate_process_group(process)
-                    stdout, stderr = process.communicate()
+                try:
+                    stdout, stderr = process.communicate(
+                        timeout=wait_seconds
+                    )
                     break
+                except subprocess.TimeoutExpired:
+                    if process_monitor_callback is None:
+                        timed_out = True
+                        self._terminate_process_group(process)
+                        stdout, stderr = process.communicate()
+                        break
+
+                    try:
+                        monitor_reason = (
+                            process_monitor_callback(
+                                process.pid
+                            )
+                        )
+                    except BaseException:
+                        self._terminate_process_group(process)
+                        process.communicate()
+                        raise
+
+                    if monitor_reason is not None:
+                        self._terminate_process_group(process)
+                        stdout, stderr = process.communicate()
+                        break
 
         duration_seconds = time.monotonic() - started_at
 
