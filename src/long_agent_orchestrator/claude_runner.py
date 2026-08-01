@@ -358,15 +358,74 @@ class ClaudeRunner:
             )
 
         if monitor_reason is not None:
+            monitor_error = (
+                "Claude Code was stopped by the outer process monitor: "
+                f"{monitor_reason}"
+            )
+
+            # Claude Code can flush a complete JSON result while handling
+            # SIGTERM. The outer monitor still owns the terminal reason, but
+            # session/turn/usage metadata from that final response remains
+            # valuable for recovery and accounting.
+            try:
+                response = json.loads(stdout)
+            except (json.JSONDecodeError, TypeError):
+                response = None
+
+            if isinstance(response, dict):
+                raw_errors = response.get("errors")
+                embedded_errors = (
+                    [str(item) for item in raw_errors]
+                    if isinstance(raw_errors, list)
+                    else []
+                )
+
+                structured_output = response.get("structured_output")
+                if not isinstance(structured_output, dict):
+                    structured_output = None
+
+                usage = response.get("usage")
+                if not isinstance(usage, dict):
+                    usage = {}
+
+                return ClaudeRunResult(
+                    exit_code=process.returncode or -1,
+                    duration_seconds=duration_seconds,
+                    is_error=True,
+                    terminal_reason=monitor_reason,
+                    subtype=f"error_{monitor_reason}",
+                    session_id=response.get("session_id"),
+                    num_turns=response.get("num_turns"),
+                    total_cost_usd=float(
+                        response.get("total_cost_usd") or 0
+                    ),
+                    input_tokens=int(
+                        usage.get("input_tokens") or 0
+                    ),
+                    output_tokens=int(
+                        usage.get("output_tokens") or 0
+                    ),
+                    cache_read_input_tokens=int(
+                        usage.get("cache_read_input_tokens") or 0
+                    ),
+                    cache_creation_input_tokens=int(
+                        usage.get("cache_creation_input_tokens") or 0
+                    ),
+                    structured_output=structured_output,
+                    result=response.get("result"),
+                    errors=[monitor_error, *embedded_errors],
+                    stderr=stderr,
+                    raw_response=response,
+                )
+
+            # If SIGTERM produced no valid Claude JSON, retain the previous
+            # behavior and report only the monitor-side failure.
             return ClaudeRunResult(
                 exit_code=process.returncode or -1,
                 duration_seconds=duration_seconds,
                 terminal_reason=monitor_reason,
                 subtype=f"error_{monitor_reason}",
-                errors=[
-                    "Claude Code was stopped by the outer process monitor: "
-                    f"{monitor_reason}"
-                ],
+                errors=[monitor_error],
                 result=stdout or None,
                 stderr=stderr,
             )

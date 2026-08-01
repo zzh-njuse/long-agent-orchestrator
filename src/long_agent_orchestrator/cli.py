@@ -1862,6 +1862,32 @@ def _validate_plan_state_progress_consistency(
     )
 
 
+def _should_resume_interrupted_plan_session(
+    state: AutonomousState,
+) -> bool:
+    """Return whether the same interrupted PLAN session should be resumed.
+
+    A 30-minute idle timeout remains a real failure and the Claude process
+    stays terminated. This only decides whether a later autonomous-resume
+    should start a new process with ``--resume`` so the unfinished stage can
+    reuse its conversation context.
+
+    Each PLAN stage gets at most one such timeout-session recovery.
+    """
+
+    current_stage_number = state.stage_count + 1
+
+    return (
+        state.status == "blocked"
+        and state.failure_kind in {"idle_timeout", "timeout"}
+        and state.claude_session_id is not None
+        and (
+            state.interrupted_resume_attempted_stage
+            != current_stage_number
+        )
+    )
+
+
 def _run_autonomous_resume(
     arguments: argparse.Namespace,
 ) -> int:
@@ -2235,8 +2261,18 @@ def _run_autonomous_resume(
                 stage_number=stage_number,
                 plan_stage=plan_stage,
             )
-            resume_session_id = None  # 不传 --resume
-            is_new_session = True
+            if _should_resume_interrupted_plan_session(existing):
+                # Start a new OS process but restore the interrupted Claude
+                # conversation. This does not revive the process/tool that
+                # timed out.
+                resume_session_id = existing.claude_session_id
+                is_new_session = False
+                existing.interrupted_resume_attempted_stage = (
+                    stage_number
+                )
+            else:
+                resume_session_id = None
+                is_new_session = True
 
             # 新阶段或同一阶段重试开始：取快照并持久化
             _prepare_stage(
