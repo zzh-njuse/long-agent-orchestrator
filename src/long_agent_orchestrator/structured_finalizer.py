@@ -302,13 +302,25 @@ def build_structured_finalizer_prompt(
         "- You may use the same target more than once.\n"
         "- Preserve useful Markdown in section content.\n"
         "- Use additional sections only for genuinely useful analysis.\n"
-        "- Set needs_development based on the technical evidence.\n"
-        "- When needs_development is false, development_reason must be "
+        "- Set current_stage_acceptance_incomplete=true ONLY when the "
+        "technical evidence shows that the CURRENT persistent-plan stage "
+        "objective or one or more of its acceptance criteria are not "
+        "satisfied.\n"
+        "- The acceptance gap MUST belong to the current stage. Issues "
+        "assigned to future PLAN stages, or facts showing only that the "
+        "overall task is not yet complete, MUST NOT set "
+        "current_stage_acceptance_incomplete=true.\n"
+        "- Report future-stage or overall-task issues under known_issues "
+        "and/or next_actions instead; they do not block acceptance of the "
+        "current stage.\n"
+        "- When current_stage_acceptance_incomplete is false, acceptance_gap_reason must be "
         "the JSON value null, never the string \"null\".\n"
-        "- When needs_development is true, development_reason must be a "
-        "specific non-empty explanation.\n"
+        "- When current_stage_acceptance_incomplete is true, "
+        "acceptance_gap_reason must be a specific non-empty explanation "
+        "identifying the unsatisfied CURRENT-stage objective or "
+        "acceptance criterion and its supporting evidence.\n"
         "- Use human_request only for a genuine unresolved human decision.\n"
-        "- human_request and needs_development are mutually exclusive.\n"
+        "- human_request and current_stage_acceptance_incomplete are mutually exclusive.\n"
         "- Use human_request only when authoritative external verification passed.\n"
         "\n"
         "## Authority restrictions\n"
@@ -475,11 +487,11 @@ class StructuredFinalizerService:
 
             document = persisted.stage_result
 
-            if finalizer_document.needs_development:
+            if finalizer_document.current_stage_acceptance_incomplete:
                 return (
                     NO_MARKER_RESULT,
                     document,
-                    finalizer_document.development_reason,
+                    finalizer_document.acceptance_gap_reason,
                     None,
                 )
 

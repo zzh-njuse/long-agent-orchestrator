@@ -355,7 +355,7 @@ def test_plan_invalid_is_not_recoverable() -> None:
 
 
 
-def test_finalizer_development_required_does_not_accept_plan_stage(
+def test_finalizer_stage_acceptance_incomplete_does_not_accept_plan_stage(
     tmp_path: Path,
 ) -> None:
     repository = tmp_path / "repository"
@@ -386,8 +386,8 @@ def test_finalizer_development_required_does_not_accept_plan_stage(
                     ),
                 }
             ],
-            "needs_development": True,
-            "development_reason": (
+            "current_stage_acceptance_incomplete": True,
+            "acceptance_gap_reason": (
                 "The implementation is not ready to accept."
             ),
             "human_request": None,
@@ -479,6 +479,6 @@ def test_finalizer_development_required_does_not_accept_plan_stage(
     assert recovered.handoff_ready is False
     assert recovered.status == "paused"
     assert recovered.last_stage_result == (
-        "finalizer_development_required"
+        "finalizer_stage_acceptance_incomplete"
     )
     assert recovered.recovery_required is False

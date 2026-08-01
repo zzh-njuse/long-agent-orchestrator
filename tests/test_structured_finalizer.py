@@ -98,8 +98,8 @@ def _valid_output() -> dict[str, object]:
                 ),
             }
         ],
-        "needs_development": True,
-        "development_reason": (
+        "current_stage_acceptance_incomplete": True,
+        "acceptance_gap_reason": (
             "The external verification report failed."
         ),
         "human_request": None,
@@ -271,7 +271,7 @@ def test_service_uses_unified_accounting_and_persists_documents(
     assert result.stage_result.is_no_marker
     assert result.stage_document is not None
     assert result.finalizer_document is not None
-    assert result.finalizer_document.needs_development is True
+    assert result.finalizer_document.current_stage_acceptance_incomplete is True
 
     assert state.segment_count == 1
     assert state.stage_count == 0
@@ -489,7 +489,7 @@ def test_prompt_does_not_require_fixed_narrative_categories(
     assert "You may omit categories" in prompt
     assert "You may use the same target more than once" in prompt
     assert (
-        "human_request and needs_development are "
+        "human_request and current_stage_acceptance_incomplete are "
         "mutually exclusive"
         in prompt
     )
@@ -499,8 +499,21 @@ def test_prompt_does_not_require_fixed_narrative_categories(
         in prompt
     )
     assert (
-        'development_reason must be the JSON value null, '
+        'acceptance_gap_reason must be the JSON value null, '
         'never the string "null"'
+        in prompt
+    )
+    assert (
+        "current_stage_acceptance_incomplete=true ONLY when"
+        in prompt
+    )
+    assert (
+        "acceptance gap MUST belong to the current stage"
+        in prompt
+    )
+    assert "future PLAN stages" in prompt
+    assert (
+        "they do not block acceptance of the current stage"
         in prompt
     )
     assert "must provide architecture" not in prompt.lower()
@@ -577,8 +590,8 @@ def test_human_request_is_rejected_when_external_verification_failed(
     ).read_bytes()
 
     output = _valid_output()
-    output["needs_development"] = False
-    output["development_reason"] = None
+    output["current_stage_acceptance_incomplete"] = False
+    output["acceptance_gap_reason"] = None
     output["human_request"] = {
         "question": "Which fallback should be used?",
         "recommendation": "Use the safer fallback.",

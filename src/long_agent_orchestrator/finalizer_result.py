@@ -38,8 +38,8 @@ _TOP_LEVEL_KEYS = frozenset(
         "schema_version",
         "summary",
         "sections",
-        "needs_development",
-        "development_reason",
+        "current_stage_acceptance_incomplete",
+        "acceptance_gap_reason",
         "human_request",
     }
 )
@@ -86,8 +86,8 @@ class FinalizerResultDocument:
     schema_version: int
     summary: str
     sections: tuple[FinalizerSection, ...]
-    needs_development: bool
-    development_reason: str | None
+    current_stage_acceptance_incomplete: bool
+    acceptance_gap_reason: str | None
     human_request: HumanRequest | None
 
 
@@ -290,56 +290,56 @@ def validate_finalizer_result_document(
             f"{SCHEMA_VERSION}"
         )
 
-    needs_development = data.get("needs_development")
-    if not isinstance(needs_development, bool):
+    current_stage_acceptance_incomplete = data.get("current_stage_acceptance_incomplete")
+    if not isinstance(current_stage_acceptance_incomplete, bool):
         raise FinalizerResultSchemaError(
-            "finalizer_result.needs_development must be a bool"
+            "finalizer_result.current_stage_acceptance_incomplete must be a bool"
         )
 
-    development_reason_value = data.get(
-        "development_reason"
+    acceptance_gap_reason_value = data.get(
+        "acceptance_gap_reason"
     )
 
     # Some structured-output providers serialize an intended JSON null
     # as the literal string "null". Normalize only that exact sentinel;
     # all other strings retain their ordinary validation semantics.
     if (
-        isinstance(development_reason_value, str)
-        and development_reason_value.strip().casefold() == "null"
+        isinstance(acceptance_gap_reason_value, str)
+        and acceptance_gap_reason_value.strip().casefold() == "null"
     ):
-        development_reason_value = None
+        acceptance_gap_reason_value = None
 
     if (
-        development_reason_value is not None
-        and not isinstance(development_reason_value, str)
+        acceptance_gap_reason_value is not None
+        and not isinstance(acceptance_gap_reason_value, str)
     ):
         raise FinalizerResultSchemaError(
-            "finalizer_result.development_reason must be "
+            "finalizer_result.acceptance_gap_reason must be "
             "a string or null"
         )
 
-    development_reason = development_reason_value
+    acceptance_gap_reason = acceptance_gap_reason_value
 
-    if isinstance(development_reason, str):
-        if not development_reason.strip():
+    if isinstance(acceptance_gap_reason, str):
+        if not acceptance_gap_reason.strip():
             raise FinalizerResultSchemaError(
-                "finalizer_result.development_reason "
+                "finalizer_result.acceptance_gap_reason "
                 "must not be blank"
             )
 
-    if needs_development and development_reason is None:
+    if current_stage_acceptance_incomplete and acceptance_gap_reason is None:
         raise FinalizerResultSchemaError(
-            "development_reason is required when "
-            "needs_development is true"
+            "acceptance_gap_reason is required when "
+            "current_stage_acceptance_incomplete is true"
         )
 
     if (
-        not needs_development
-        and development_reason is not None
+        not current_stage_acceptance_incomplete
+        and acceptance_gap_reason is not None
     ):
         raise FinalizerResultSchemaError(
-            "development_reason must be null when "
-            "needs_development is false"
+            "acceptance_gap_reason must be null when "
+            "current_stage_acceptance_incomplete is false"
         )
 
     human_request = _validate_human_request(
@@ -347,12 +347,12 @@ def validate_finalizer_result_document(
     )
 
     if (
-        needs_development
+        current_stage_acceptance_incomplete
         and human_request is not None
     ):
         raise FinalizerResultSchemaError(
             "human_request must be null when "
-            "needs_development is true"
+            "current_stage_acceptance_incomplete is true"
         )
 
     return FinalizerResultDocument(
@@ -365,8 +365,8 @@ def validate_finalizer_result_document(
         sections=_validate_sections(
             data.get("sections")
         ),
-        needs_development=needs_development,
-        development_reason=development_reason,
+        current_stage_acceptance_incomplete=current_stage_acceptance_incomplete,
+        acceptance_gap_reason=acceptance_gap_reason,
         human_request=human_request,
     )
 
@@ -438,10 +438,10 @@ def finalizer_result_json_schema() -> dict[str, object]:
                     },
                 },
             },
-            "needs_development": {
+            "current_stage_acceptance_incomplete": {
                 "type": "boolean",
             },
-            "development_reason": {
+            "acceptance_gap_reason": {
                 "anyOf": [
                     dict(non_empty_string),
                     {"type": "null"},

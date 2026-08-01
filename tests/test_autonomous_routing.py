@@ -179,7 +179,25 @@ def test_verification_infrastructure_failures_do_not_auto_retry(
 
 
 
-def test_finalizer_development_required_retries_development() -> None:
+def test_finalizer_stage_acceptance_incomplete_retries_development() -> None:
+    state = _state(
+        handoff_ready=False,
+        last_stage_result=(
+            "finalizer_stage_acceptance_incomplete"
+        ),
+    )
+
+    assert (
+        decide_autonomous_next_action(
+            state,
+            stages_started=1,
+            max_stages=3,
+        )
+        == "run_development_stage"
+    )
+
+
+def test_legacy_finalizer_development_required_retries_development() -> None:
     state = _state(
         handoff_ready=False,
         last_stage_result=(

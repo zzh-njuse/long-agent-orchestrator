@@ -2234,7 +2234,8 @@ def _run_autonomous_resume(
             "verification_timeout",
             "verification_setup_error",
             "verification_rejected",
-            "finalizer_development_required",
+            "finalizer_stage_acceptance_incomplete",
+            "finalizer_development_required",  # legacy persisted state
         }
         starts_fresh_plan_stage = (
             existing.handoff_ready and existing.last_stage_result == "stage_complete"

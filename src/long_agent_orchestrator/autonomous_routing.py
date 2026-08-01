@@ -49,7 +49,8 @@ def decide_autonomous_next_action(
         and state.last_stage_result
         in {
             "verification_failed",
-            "finalizer_development_required",
+            "finalizer_stage_acceptance_incomplete",
+            "finalizer_development_required",  # legacy persisted state
         }
     ):
         return "run_development_stage"

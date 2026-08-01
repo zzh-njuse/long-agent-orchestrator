@@ -92,7 +92,7 @@ def _verification(
 def _finalizer_result(
     *,
     sections: list[dict[str, object]] | None = None,
-    needs_development: bool = True,
+    current_stage_acceptance_incomplete: bool = True,
     human_request: dict[str, str] | None = None,
 ) -> FinalizerResultDocument:
     return validate_finalizer_result_document(
@@ -147,10 +147,10 @@ def _finalizer_result(
                     },
                 ]
             ),
-            "needs_development": needs_development,
-            "development_reason": (
+            "current_stage_acceptance_incomplete": current_stage_acceptance_incomplete,
+            "acceptance_gap_reason": (
                 "External browser verification did not pass."
-                if needs_development
+                if current_stage_acceptance_incomplete
                 else None
             ),
             "human_request": human_request,
@@ -224,7 +224,7 @@ def test_missing_optional_buckets_use_neutral_fallbacks() -> None:
         in rendered
     )
     assert "External verification did not pass" in rendered
-    assert "Continue development:" in rendered
+    assert "Continue current-stage development:" in rendered
 
 
 def test_repeated_section_targets_are_combined_in_order() -> None:
@@ -305,7 +305,7 @@ def test_failed_verification_cannot_produce_task_complete() -> None:
         plan_stage=_plan_stage(),
         verification=_verification(),
         finalizer_result=_finalizer_result(
-            needs_development=False
+            current_stage_acceptance_incomplete=False
         ),
         all_plan_stages_completed=True,
     )
@@ -323,7 +323,7 @@ def test_task_complete_requires_all_controller_conditions() -> None:
             passed=True,
         ),
         finalizer_result=_finalizer_result(
-            needs_development=False
+            current_stage_acceptance_incomplete=False
         ),
         all_plan_stages_completed=True,
     )
@@ -341,7 +341,7 @@ def test_pending_human_request_prevents_task_complete() -> None:
             passed=True,
         ),
         finalizer_result=_finalizer_result(
-            needs_development=False,
+            current_stage_acceptance_incomplete=False,
             human_request={
                 "question": "Keep the fallback?",
                 "recommendation": "Keep it for one release.",
@@ -395,7 +395,7 @@ def test_successful_recovery_renders_post_decision_progress() -> None:
             passed=True,
         ),
         finalizer_result=_finalizer_result(
-            needs_development=False
+            current_stage_acceptance_incomplete=False
         ),
         updated_at="2026-07-31T08:06:00+00:00",
     )
@@ -419,7 +419,7 @@ def test_development_required_keeps_pre_acceptance_progress() -> None:
             passed=True,
         ),
         finalizer_result=_finalizer_result(
-            needs_development=True
+            current_stage_acceptance_incomplete=True
         ),
         updated_at="2026-07-31T08:06:00+00:00",
     )

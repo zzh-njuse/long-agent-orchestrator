@@ -133,8 +133,8 @@ def _finalizer_result() -> FinalizerResultDocument:
                     ),
                 },
             ],
-            "needs_development": True,
-            "development_reason": (
+            "current_stage_acceptance_incomplete": True,
+            "acceptance_gap_reason": (
                 "External browser verification did not pass."
             ),
             "human_request": None,

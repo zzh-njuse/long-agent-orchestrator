@@ -223,19 +223,19 @@ class RecoveryService:
         if (
             state.plan_required
             and finalizer_document is not None
-            and finalizer_document.needs_development
+            and finalizer_document.current_stage_acceptance_incomplete
         ):
             state.status = "paused"
             state.handoff_ready = False
             state.failure_kind = None
             state.last_stage_result = (
-                "finalizer_development_required"
+                "finalizer_stage_acceptance_incomplete"
             )
             state.last_error = (
-                finalizer_document.development_reason
+                finalizer_document.acceptance_gap_reason
                 or (
-                    "Structured finalizer requested "
-                    "further development"
+                    "Structured finalizer found an incomplete "
+                    "current-stage acceptance criterion"
                 )
             )
             state.last_plan_error = None

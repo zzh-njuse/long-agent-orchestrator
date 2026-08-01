@@ -41,8 +41,8 @@ def _valid_result() -> dict[str, object]:
                 ),
             },
         ],
-        "needs_development": True,
-        "development_reason": (
+        "current_stage_acceptance_incomplete": True,
+        "acceptance_gap_reason": (
             "External Playwright verification did not complete."
         ),
         "human_request": None,
@@ -55,7 +55,7 @@ def test_valid_document_preserves_flexible_sections() -> None:
     document = validate_finalizer_result_document(raw)
 
     assert document.schema_version == 1
-    assert document.needs_development is True
+    assert document.current_stage_acceptance_incomplete is True
     assert len(document.sections) == 3
     assert document.sections[0].target == "completed_work"
     assert document.sections[1].title == "Interaction failure"
@@ -141,29 +141,29 @@ def test_missing_required_field_is_rejected() -> None:
         validate_finalizer_result_document(raw)
 
 
-def test_development_reason_is_required_when_needed() -> None:
+def test_acceptance_gap_reason_is_required_when_needed() -> None:
     raw = _valid_result()
-    raw["development_reason"] = None
+    raw["acceptance_gap_reason"] = None
 
     with pytest.raises(
         FinalizerResultSchemaError,
         match=(
-            "development_reason is required when "
-            "needs_development is true"
+            "acceptance_gap_reason is required when "
+            "current_stage_acceptance_incomplete is true"
         ),
     ):
         validate_finalizer_result_document(raw)
 
 
-def test_development_reason_must_be_null_when_not_needed() -> None:
+def test_acceptance_gap_reason_must_be_null_when_not_needed() -> None:
     raw = _valid_result()
-    raw["needs_development"] = False
+    raw["current_stage_acceptance_incomplete"] = False
 
     with pytest.raises(
         FinalizerResultSchemaError,
         match=(
-            "development_reason must be null when "
-            "needs_development is false"
+            "acceptance_gap_reason must be null when "
+            "current_stage_acceptance_incomplete is false"
         ),
     ):
         validate_finalizer_result_document(raw)
@@ -255,8 +255,8 @@ def test_unknown_nested_fields_are_rejected() -> None:
 
 def test_human_request_uses_strict_three_field_contract() -> None:
     raw = _valid_result()
-    raw["needs_development"] = False
-    raw["development_reason"] = None
+    raw["current_stage_acceptance_incomplete"] = False
+    raw["acceptance_gap_reason"] = None
     raw["human_request"] = {
         "question": "Keep the fallback?",
         "recommendation": "Keep it for one release.",
@@ -362,7 +362,7 @@ def test_development_and_human_request_are_mutually_exclusive() -> None:
         FinalizerResultSchemaError,
         match=(
             "human_request must be null when "
-            "needs_development is true"
+            "current_stage_acceptance_incomplete is true"
         ),
     ):
         validate_finalizer_result_document(raw)
@@ -381,25 +381,25 @@ def test_literal_null_string_is_normalized_when_not_needed(
     value: str,
 ) -> None:
     raw = _valid_result()
-    raw["needs_development"] = False
-    raw["development_reason"] = value
+    raw["current_stage_acceptance_incomplete"] = False
+    raw["acceptance_gap_reason"] = value
 
     document = validate_finalizer_result_document(raw)
 
-    assert document.needs_development is False
-    assert document.development_reason is None
+    assert document.current_stage_acceptance_incomplete is False
+    assert document.acceptance_gap_reason is None
 
 
 def test_literal_null_string_does_not_hide_required_reason() -> None:
     raw = _valid_result()
-    raw["needs_development"] = True
-    raw["development_reason"] = "null"
+    raw["current_stage_acceptance_incomplete"] = True
+    raw["acceptance_gap_reason"] = "null"
 
     with pytest.raises(
         FinalizerResultSchemaError,
         match=(
-            "development_reason is required when "
-            "needs_development is true"
+            "acceptance_gap_reason is required when "
+            "current_stage_acceptance_incomplete is true"
         ),
     ):
         validate_finalizer_result_document(raw)
@@ -407,14 +407,14 @@ def test_literal_null_string_does_not_hide_required_reason() -> None:
 
 def test_non_null_reason_is_not_coerced() -> None:
     raw = _valid_result()
-    raw["needs_development"] = True
-    raw["development_reason"] = (
+    raw["current_stage_acceptance_incomplete"] = True
+    raw["acceptance_gap_reason"] = (
         "Null handling still requires development."
     )
 
     document = validate_finalizer_result_document(raw)
 
-    assert document.needs_development is True
-    assert document.development_reason == (
+    assert document.current_stage_acceptance_incomplete is True
+    assert document.acceptance_gap_reason == (
         "Null handling still requires development."
     )

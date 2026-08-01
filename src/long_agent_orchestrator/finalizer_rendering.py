@@ -177,7 +177,7 @@ def render_overall_progress(
 
     stage_accepted = (
         verification.passed
-        and not finalizer_result.needs_development
+        and not finalizer_result.current_stage_acceptance_incomplete
     )
 
     if state.plan_required:
@@ -275,13 +275,13 @@ def _render_known_issues(
             ]
         )
 
-    if finalizer_result.needs_development:
+    if finalizer_result.current_stage_acceptance_incomplete:
         parts.extend(
             [
-                "### Development required",
+                "### Current-stage acceptance gap",
                 (
-                    finalizer_result.development_reason
-                    or "Further development is required."
+                    finalizer_result.acceptance_gap_reason
+                    or "Current-stage acceptance criteria remain incomplete."
                 ),
             ]
         )
@@ -311,12 +311,12 @@ def _render_next_actions(
             fallback="",
         )
 
-    if finalizer_result.needs_development:
+    if finalizer_result.current_stage_acceptance_incomplete:
         reason = (
-            finalizer_result.development_reason
+            finalizer_result.acceptance_gap_reason
             or "further development is required"
         )
-        return f"Continue development: {reason}"
+        return f"Continue current-stage development: {reason}"
 
     if finalizer_result.human_request is not None:
         return "Await the human decision recorded below."
@@ -474,7 +474,7 @@ def build_recovery_stage_result(
     task_complete = (
         verification.passed
         and all_plan_stages_completed
-        and not finalizer_result.needs_development
+        and not finalizer_result.current_stage_acceptance_incomplete
         and finalizer_result.human_request is None
     )
 
