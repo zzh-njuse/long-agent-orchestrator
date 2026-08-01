@@ -498,6 +498,11 @@ def test_prompt_does_not_require_fixed_narrative_categories(
         "external verification passed"
         in prompt
     )
+    assert (
+        'development_reason must be the JSON value null, '
+        'never the string "null"'
+        in prompt
+    )
     assert "must provide architecture" not in prompt.lower()
 
 

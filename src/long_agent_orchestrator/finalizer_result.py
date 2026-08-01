@@ -300,6 +300,15 @@ def validate_finalizer_result_document(
         "development_reason"
     )
 
+    # Some structured-output providers serialize an intended JSON null
+    # as the literal string "null". Normalize only that exact sentinel;
+    # all other strings retain their ordinary validation semantics.
+    if (
+        isinstance(development_reason_value, str)
+        and development_reason_value.strip().casefold() == "null"
+    ):
+        development_reason_value = None
+
     if (
         development_reason_value is not None
         and not isinstance(development_reason_value, str)

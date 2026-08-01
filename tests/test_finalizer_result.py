@@ -366,3 +366,55 @@ def test_development_and_human_request_are_mutually_exclusive() -> None:
         ),
     ):
         validate_finalizer_result_document(raw)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "null",
+        "NULL",
+        "  null  ",
+        "\tNuLl\n",
+    ],
+)
+def test_literal_null_string_is_normalized_when_not_needed(
+    value: str,
+) -> None:
+    raw = _valid_result()
+    raw["needs_development"] = False
+    raw["development_reason"] = value
+
+    document = validate_finalizer_result_document(raw)
+
+    assert document.needs_development is False
+    assert document.development_reason is None
+
+
+def test_literal_null_string_does_not_hide_required_reason() -> None:
+    raw = _valid_result()
+    raw["needs_development"] = True
+    raw["development_reason"] = "null"
+
+    with pytest.raises(
+        FinalizerResultSchemaError,
+        match=(
+            "development_reason is required when "
+            "needs_development is true"
+        ),
+    ):
+        validate_finalizer_result_document(raw)
+
+
+def test_non_null_reason_is_not_coerced() -> None:
+    raw = _valid_result()
+    raw["needs_development"] = True
+    raw["development_reason"] = (
+        "Null handling still requires development."
+    )
+
+    document = validate_finalizer_result_document(raw)
+
+    assert document.needs_development is True
+    assert document.development_reason == (
+        "Null handling still requires development."
+    )
