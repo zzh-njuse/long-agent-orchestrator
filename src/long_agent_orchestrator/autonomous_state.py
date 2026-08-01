@@ -65,6 +65,11 @@ class AutonomousState(BaseModel):
     continuous_run: bool = False
     recovery_attempted_stage: int | None = None
 
+    # 同一未完成阶段因 idle/overall timeout 被中断后，最多自动沿用一次
+    # 原 Claude session。若恢复后的同一阶段再次超时，后续人工 resume
+    # 会使用 fresh session，避免反复恢复一个可能已经异常的上下文。
+    interrupted_resume_attempted_stage: int | None = None
+
     # ── 人工决策 ──
     # 旧状态缺少此字段时按现有 stage_decision 语义读取。
     pending_input_type: PendingInputType = "stage_decision"
