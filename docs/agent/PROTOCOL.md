@@ -1,31 +1,43 @@
 # Structured Stage Protocol
 
+> Current operational baseline: this document describes the persistent-plan
+> control plane through commit d337d6d. Development, external verification,
+> structured finalization, human diagnosis, and explicit re-verification have
+> separate authority boundaries. Historical architecture documents may describe
+> earlier recovery behavior.
+
+
 This document defines the contract between Claude Code and the outer
 orchestrator for autonomous long-running tasks.
 
 ## 1. Sources of truth
 
-`docs/agent/STAGE_RESULT.json` is authoritative for machine state.
+STAGE_RESULT.json is the structured declaration produced by a normal
+Development Claude stage.
 
-It alone determines:
+It declares:
 
-- whether the current stage completed;
-- whether the entire task completed;
-- whether verification passed;
-- whether a human decision is required.
+- requested stage or task outcome;
+- model-reported verification summary;
+- optional human request.
 
-`docs/agent/HANDOFF.md` and `docs/agent/DECISIONS.md` remain required,
-human-readable records. They are validated, but they do not override the
-structured result.
+For persistent-plan verification commands, the orchestrator-owned external
+verifier is authoritative for actual command execution facts, including status,
+exit code, stdout, stderr, and pass/fail state.
 
-Claude response markers such as:
+A model-authored verification claim cannot override conflicting verifier
+evidence.
 
-```text
-<LONG_AGENT_STAGE_COMPLETE>
-<LONG_AGENT_TASK_COMPLETE>
-```
+Final machine state is determined by the orchestrator from:
 
-are compatibility output only. They must not be used to infer state.
+- valid structured stage output;
+- authoritative verifier evidence;
+- HANDOFF validation;
+- persistent PLAN state;
+- structured finalizer judgment when applicable.
+
+HANDOFF.md and DECISIONS.md remain required human-readable records, but they do
+not override authoritative machine evidence.
 
 ## 1.1 Persistent plan contract
 
@@ -270,37 +282,48 @@ Only a real Claude invocation changes invocation-related counters.
 
 ## 8. Interrupted-stage finalization
 
-When Claude ends because of `max_turns`, the orchestrator first checks whether
-that invocation already wrote a new valid structured result.
+For current persistent-plan tasks, recovery uses a read-only structured
+finalizer.
 
-If yes:
+When Development Claude ends because of max_turns, the orchestrator first checks
+whether the invocation already produced a valid new structured result.
 
-```text
-accept STAGE_RESULT.json
-→ validate handoff
-→ continue normally
-```
+If a valid result exists, it proceeds through the normal external-verification
+and HANDOFF-validation pipeline.
 
-If no:
+If no trustworthy result exists, persistent-plan recovery may proceed as:
 
-```text
-start one fresh Claude finalizer session
-→ inspect the current diff and persisted task documents
-→ run relevant verification
-→ update HANDOFF.md and DECISIONS.md
-→ require a newly updated STAGE_RESULT.json
-```
+    preserve the current stage snapshot
+    -> run orchestrator-owned external verification
+    -> start one fresh structured-finalizer Claude session
+    -> provide repository and verifier evidence
+    -> validate the finalizer structured response
+    -> controller persists HANDOFF.md and STAGE_RESULT.json
+    -> validate HANDOFF
+    -> apply PLAN progress only when acceptance succeeds
 
-The finalizer receives a smaller turn limit, is not passed `--resume`, and may
-not broaden scope or start the next development stage. It may make only small,
-directly necessary corrections for verification or truthful handoff. Failed
-verification may be recorded as `stage_complete` with
-`verification.passed: false`; it may never be reported as `task_complete`.
+The persistent-plan structured finalizer:
 
-In continuous mode, one finalizer attempt is also available when a normal
-Claude call returns without a valid updated `STAGE_RESULT.json`, or when the
-human-readable handoff fails validation. If the finalizer is incomplete or
-fails, the task pauses and the finalizer session is not retained for resume.
+- is read-only with respect to product implementation;
+- does not run or redefine authoritative verification commands;
+- does not directly edit controller-owned HANDOFF or STAGE_RESULT files;
+- does not start another development stage;
+- is not resumed with --resume.
+
+If the finalizer determines that current-stage acceptance is incomplete, the
+stage remains unaccepted for later repair.
+
+A failed finalizer does not recursively start another finalizer.
+
+idle_timeout and overall process timeout are different from max_turns.
+
+If an interrupted Development Claude timeout session is preserved and eligible,
+a later autonomous-resume may resume that same session at most once for the same
+PLAN stage.
+
+This bounded same-session recovery does not apply to max_turns or context_limit.
+
+Legacy non-persistent tasks may retain older recovery behavior.
 
 ## 8.1 Running-call observability
 
@@ -356,6 +379,94 @@ metrics format has no per-client task identifier, the guarded task should use a
 dedicated metrics stream; unrelated concurrent requests in the same file may
 not be distinguishable.
 
+## 8.3 Persistent-plan authority boundaries
+
+Persistent-plan execution separates four responsibilities.
+
+Development Claude:
+- inspects and modifies the repository for the current stage;
+- may run exploratory local checks;
+- does not own authoritative PLAN advancement.
+
+External verifier:
+- runs the PLAN verification commands selected by the orchestrator;
+- produces authoritative command status, exit-code, stdout, and stderr evidence.
+
+Structured finalizer:
+- independently reviews repository state and verifier evidence;
+- decides whether the CURRENT persistent-plan stage satisfies acceptance;
+- must not convert failing verifier evidence into a passing fact;
+- does not modify product implementation.
+
+Orchestrator:
+- owns persistent state;
+- validates structured outputs;
+- persists controller-owned finalizer artifacts;
+- validates HANDOFF protocol;
+- advances PLAN progress.
+
+Human diagnosis is optional evidence only. It cannot override repository facts,
+PLAN acceptance criteria, or authoritative verifier results.
+
+## 8.4 Failed-stage retry and human diagnosis
+
+Eligible failed current-stage development retries receive a bounded Previous
+Stage Failure Context rather than starting without failure evidence.
+
+The context may contain:
+- previous stage result;
+- controller/finalizer failure reason;
+- verifier stage/status/pass state;
+- command status and exit code;
+- bounded stdout/stderr evidence.
+
+The operator may pass:
+
+    --human-diagnosis <text>
+
+This is rendered as Optional Human Diagnosis (NON-AUTHORITATIVE).
+
+Development Claude must verify that diagnosis independently. It must not treat
+human diagnosis as authoritative over the repository, PLAN, or external
+verifier.
+
+Human diagnosis is valid only for an eligible failed current-stage retry or
+together with explicit current-stage re-verification.
+
+## 8.5 Explicit current-stage re-verification
+
+When the repository has already been repaired outside Development Claude, the
+operator may run:
+
+    --reverify-current-stage
+
+This requires a persistent PLAN and an eligible failed or incomplete current
+PLAN stage.
+
+The control flow is:
+
+    take and persist a fresh TASK/HANDOFF/DECISIONS snapshot
+    -> run current-stage external verification
+    -> invoke structured finalizer
+    -> validate resulting handoff
+    -> apply accepted PLAN progress
+
+Development Claude is skipped.
+
+Explicit re-verification does not increment normal recovery-attempt accounting.
+It reuses the normal verifier/finalizer acceptance pipeline instead of manually
+changing task state.
+
+Explicit re-verification may be used after eligible verification failures,
+finalizer acceptance failures, and handoff_invalid.
+
+handoff_invalid is intentionally part of explicit re-verification eligibility
+only. Ordinary autonomous-resume routing remains unchanged.
+
+The pre-finalizer document snapshot is mandatory whenever handoff validation is
+required. A missing snapshot is a control-plane error, not evidence of product
+verification failure.
+
 ## 9. State transition summary
 
 ```text
@@ -384,7 +495,9 @@ persistent plan + premature task_complete
 → continue with the next dependency-ready plan stage
 
 persistent plan + verification failure
-→ retry the same plan stage in a fresh session
+→ retry the same plan stage in a fresh Development session
+→ inject Previous Stage Failure Context
+→ optionally include non-authoritative human diagnosis
 → block after max_attempts
 
 all persistent plan stages completed + stage_complete
@@ -403,7 +516,7 @@ Tests should cover:
 - JSON `human_request` enters `waiting_input` even when HANDOFF says `None`.
 - HANDOFF decision text is ignored when JSON uses `human_request: null`.
 - A valid result written before `max_turns` is accepted without recovery.
-- Finalizer must use a fresh session, omit `--resume`, and update JSON relative to a fresh snapshot.
+- Persistent-plan structured finalizer uses a fresh session and omits `--resume`; controller code persists accepted finalizer artifacts relative to the required stage snapshot.
 - `task_complete` with `verification.passed: false` is rejected.
 - Runtime status records active call attempts and child-process liveness before the call completes.
 - PLAN.json rejects unordered IDs, future dependencies, unknown fields, and task-ID mismatch.

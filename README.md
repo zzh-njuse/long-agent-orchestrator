@@ -3,13 +3,22 @@
 A durable wrapper for running long-lived Claude Code tasks with explicit state,
 stage handoff, recovery, and human-decision support.
 
-The design is intentionally thin:
+The design keeps authority boundaries explicit:
 
-- Claude Code owns planning, coding, testing, and reflection.
+- Development Claude owns planning, implementation, repository inspection, and
+  exploratory local checks inside the current development stage.
+- The orchestrator-owned external verifier is authoritative for configured
+  persistent-plan verification commands and their pass/fail evidence.
+- The persistent-plan structured finalizer independently judges current-stage
+  acceptance from repository evidence and verifier results.
+- The structured finalizer is read-only with respect to product implementation;
+  controller code persists its HANDOFF.md and STAGE_RESULT.json output.
 - The Python wrapper owns process reliability, persistence, logs, permissions,
-  stage boundaries, recovery, and Git safety.
+  stage boundaries, authoritative verification, recovery, PLAN advancement,
+  and Git safety.
 - Normal stage transitions start a fresh Claude session.
-- Interrupted or incomplete stages use one independent fresh-session finalizer; the orchestrator never resumes a maxed-out development session for automatic recovery.
+- An interrupted development session may be resumed only under the bounded
+  timeout-session recovery rules; maxed-out sessions are not blindly resumed.
 
 ## Requirements
 
@@ -102,9 +111,9 @@ persisted plan automatically.
 
 ## Stage protocol
 
-Each Claude invocation represents at most one development stage.
+Each normal Development Claude invocation represents at most one development stage.
 
-Before ending an invocation, Claude must update:
+Before ending a normal Development Claude invocation, Claude must update:
 
 - `docs/agent/HANDOFF.md`
 - `docs/agent/DECISIONS.md`
@@ -127,34 +136,135 @@ See [docs/agent/PROTOCOL.md](docs/agent/PROTOCOL.md) for the complete contract.
 
 ## Runtime behavior
 
-A successful stage follows this order:
+A normal persistent-plan development stage follows this order:
 
-```text
-take HANDOFF and STAGE_RESULT snapshots
-→ invoke Claude
-→ validate the updated STAGE_RESULT.json
-→ update persistent task state
-→ validate HANDOFF.md and DECISIONS.md
-→ create pending human input when human_request is present
-→ start a fresh session for the next normal stage
-```
+    take stage document and STAGE_RESULT snapshots
+    -> invoke Development Claude
+    -> parse the newly written STAGE_RESULT.json
+    -> run orchestrator-owned external verification
+    -> validate stage outcome and HANDOFF
+    -> apply accepted PLAN progress
+    -> create pending human input when requested
+    -> start a fresh session only for the next normal stage
 
-For `max_turns` and incomplete structured handoff:
+Development-authored verification claims are not authoritative for configured
+persistent-plan verification commands. External verifier results are the
+authoritative command facts.
 
-- If the development invocation already produced a new valid
-  `STAGE_RESULT.json`, that result is accepted.
-- Otherwise, the orchestrator starts one independent finalizer in a fresh
-  Claude session. The finalizer inspects the existing diff, runs verification,
-  updates handoff documents, and writes `STAGE_RESULT.json`; it does not begin
-  another development stage.
-- In continuous mode, the same finalizer path also repairs a missing or invalid
-  structured result and an invalid human-readable handoff.
-- A second incomplete finalizer pauses the task and clears the resumable
-  session, so a later manual resume starts fresh.
+When Development Claude ends without a trustworthy result:
 
-While a Claude call is running, `autonomous-status` persists and displays the
-call kind, call-attempt sequence, child PID, process liveness, start time, and
-runtime. Completed-call counters remain separate from started-call counters.
+- a valid STAGE_RESULT written before interruption may still be evaluated;
+- persistent-plan recovery may invoke one fresh structured finalizer;
+- the external verifier runs verification commands;
+- the structured finalizer reviews repository and verifier evidence;
+- the structured finalizer does not modify product implementation;
+- controller code persists accepted finalizer HANDOFF and STAGE_RESULT output;
+- finalizer failure does not recursively start another finalizer.
+
+idle_timeout and overall process timeout have one additional bounded option.
+When the interrupted Development Claude session is preserved and eligible, a
+later autonomous-resume may resume that same session at most once for the same
+PLAN stage.
+
+This same-session timeout recovery does not apply to max_turns or context_limit.
+
+While a Claude call is running, autonomous-status records the active call kind,
+call attempt, child PID, liveness, start time, and runtime. Completed calls and
+started calls remain separate counters.
+
+## Failed-stage retry and human intervention
+
+Persistent-plan failures are not retried as evidence-free fresh attempts.
+
+For an eligible failed current-stage retry, the orchestrator injects a bounded
+Previous Stage Failure Context. Depending on available evidence, this includes:
+
+- the previous stage result;
+- controller or finalizer diagnosis;
+- persisted verifier stage/status/pass state;
+- verification command status and exit code;
+- bounded stdout/stderr evidence.
+
+An operator may additionally provide:
+
+    --human-diagnosis <text>
+
+Human diagnosis is explicitly non-authoritative. Development Claude must verify
+it against repository state, PLAN acceptance criteria, and external verifier
+evidence. Human diagnosis cannot override authoritative verifier facts.
+
+If the human has already repaired the failed current PLAN stage, use:
+
+    --reverify-current-stage
+
+instead of starting another Development Claude call.
+
+Explicit re-verification follows this control flow:
+
+    save fresh TASK/HANDOFF/DECISIONS snapshot
+    -> run current PLAN stage external verifier
+    -> run structured finalizer
+    -> validate handoff
+    -> apply accepted PLAN progress
+
+Development Claude is deliberately skipped.
+
+Explicit re-verification does not consume normal recovery-attempt accounting.
+It is available only for eligible failed or incomplete persistent-plan stages.
+Its eligibility includes handoff_invalid, but this does not change ordinary
+autonomous-resume routing.
+
+--human-diagnosis may accompany explicit re-verification and remains
+non-authoritative.
+
+The authority model is:
+
+    Human diagnosis
+        optional evidence or hint
+
+    Development Claude
+        repository modification
+
+    External verifier
+        authoritative test facts
+
+    Structured finalizer
+        current-stage acceptance judgment
+
+    Orchestrator
+        persistent state and PLAN advancement
+
+## Stage snapshots and handoff validation
+
+Before a normal development stage, the orchestrator saves a snapshot of the
+stage-controlled documents used by later handoff validation.
+
+The same snapshot is required when Development Claude is intentionally skipped
+by --reverify-current-stage. Re-verification therefore creates a fresh snapshot
+before running the verifier and structured finalizer.
+
+A missing snapshot is a control-plane validation failure. It is not evidence
+that product verification failed.
+
+## Claude effort and large prompts
+
+Autonomous tasks persist a Claude effort setting.
+
+Supported values are:
+
+    low
+    medium
+    high
+    xhigh
+    max
+
+New autonomous tasks default to max. autonomous-resume reuses the persisted
+setting unless --effort explicitly overrides it.
+
+Large Claude prompts are streamed through stdin after the internal prompt-size
+threshold is reached instead of being placed directly on the process command
+line. This avoids operating-system command-line length failures without
+changing prompt semantics.
 
 ### Environment capability refresh
 
@@ -196,10 +306,11 @@ uv run long-agent autonomous-start \
 The values are serialized HTTP request-body bytes, not token counts. The guard
 ignores historical metrics that existed before the Claude process started. New
 requests above the warning threshold change task health to `context_warning`.
-At the hard limit, the outer runner terminates the current Claude process group,
-records `context_limit`, and starts the same one-time fresh-session finalizer
-used for `max_turns`. A provider-side context-length error is classified into
-the same recovery path even when it arrives before the metrics poll catches the
+At the hard limit, the outer runner terminates the current Claude process group
+and records `context_limit`. Persistent-plan handling uses the fresh structured
+finalizer recovery path rather than resuming the interrupted Development Claude
+session. A provider-side context-length error is classified into the same
+`context_limit` path even when it arrives before the metrics poll catches the
 request.
 
 Settings persist in `autonomous-state.json`. `autonomous-resume` keeps them by

@@ -1,5 +1,16 @@
 # Autonomous LangGraph 迁移设计与运行手册
 
+> **Historical architecture note:** This document records the architecture and
+> migration state at the time it was written. Runtime semantics have continued
+> to evolve after that point. For the current operational contract, use
+> `README.md` and `docs/agent/PROTOCOL.md` as the sources of truth.
+>
+> Subsequent hardening through commit `d337d6d` includes authoritative external
+> verification, read-only structured persistent-plan finalization, bounded
+> failed-stage evidence injection, optional non-authoritative human diagnosis,
+> explicit `--reverify-current-stage`, timeout-session recovery hardening,
+> persisted Claude effort configuration, and large-prompt stdin transport.
+
 > 状态：主循环迁移完成  
 > 迁移分支：`refactor/autonomous-langgraph`  
 > 基线提交：`18d1169`  

@@ -1,5 +1,16 @@
 # Claude-Native Harness 重构总结
 
+> **Historical architecture note:** This document records the architecture and
+> migration state at the time it was written. Runtime semantics have continued
+> to evolve after that point. For the current operational contract, use
+> `README.md` and `docs/agent/PROTOCOL.md` as the sources of truth.
+>
+> Subsequent hardening through commit `d337d6d` includes authoritative external
+> verification, read-only structured persistent-plan finalization, bounded
+> failed-stage evidence injection, optional non-authoritative human diagnosis,
+> explicit `--reverify-current-stage`, timeout-session recovery hardening,
+> persisted Claude effort configuration, and large-prompt stdin transport.
+
 ## 1. 状态
 
 本轮 Claude-Native Control Plane 结构重构已完成。
