@@ -133,6 +133,9 @@ from long_agent_orchestrator.task_launcher import (
 from long_agent_orchestrator.task_runtime import TaskRuntimeContext
 from long_agent_orchestrator.task_store import load_task_state
 from long_agent_orchestrator.verification import (
+    VerificationResultJsonError,
+    VerificationResultSchemaError,
+    load_verification_result,
     run_verification_commands,
     save_verification_result,
 )
@@ -142,6 +145,25 @@ _FINALIZER_MAX_TURNS = 30
 _DEFAULT_CONTEXT_WARNING_BYTES = 400_000
 _DEFAULT_CONTEXT_HARD_LIMIT_BYTES = 520_000
 _DEFAULT_CONTEXT_POLL_SECONDS = 2.0
+_VERIFICATION_RETRY_RESULTS = frozenset(
+    {
+        "verification_failed",
+        "verification_timeout",
+        "verification_setup_error",
+        "verification_rejected",
+        "finalizer_stage_acceptance_incomplete",
+        "finalizer_development_required",
+    }
+)
+
+# Explicit re-verification may also retry after handoff validation
+# failed, for example when a previous reverify attempt lacked the
+# pre-finalizer stage snapshot. This MUST remain separate from the
+# ordinary autonomous-resume Development retry routing.
+_REVERIFY_ELIGIBLE_RESULTS = (
+    _VERIFICATION_RETRY_RESULTS
+    | frozenset({"handoff_invalid"})
+)
 
 
 def _utc_now_iso() -> str:
@@ -935,6 +957,273 @@ def _record_external_stage_verification(
         repository_path=repository_path,
     )
     save_verification_result(task_directory, result)
+
+
+def _normalize_human_diagnosis(
+    value: str | None,
+) -> str | None:
+    """Normalize optional non-authoritative human retry guidance."""
+
+    if value is None:
+        return None
+
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(
+            "--human-diagnosis must not be blank"
+        )
+
+    return normalized
+
+
+def _failure_evidence_tail(
+    value: str,
+    *,
+    limit: int = 1200,
+) -> str:
+    """Bound verifier evidence injected into retry prompts."""
+
+    normalized = value.strip()
+    if not normalized:
+        return "(none)"
+
+    if len(normalized) <= limit:
+        return normalized
+
+    return (
+        "...[truncated; showing final evidence]...\n"
+        + normalized[-limit:]
+    )
+
+
+def _human_diagnosis_section(
+    human_diagnosis: str | None,
+) -> str:
+    if human_diagnosis is None:
+        return ""
+
+    return (
+        "## Optional Human Diagnosis (NON-AUTHORITATIVE)\n"
+        "\n"
+        "The following is a human hypothesis or debugging hint. "
+        "It is NOT authoritative evidence and MUST NOT override "
+        "the repository, external verifier, PLAN acceptance "
+        "criteria, or your own technical inspection.\n"
+        "\n"
+        f"{human_diagnosis}\n"
+        "\n"
+        "Verify this diagnosis yourself before acting on it."
+    )
+
+
+def _build_retry_failure_context(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    expected_stage_id: str,
+    human_diagnosis: str | None,
+) -> str:
+    """Build evidence-backed context for a failed PLAN-stage retry."""
+
+    parts = [
+        "## Previous Stage Failure Context",
+        "",
+        (
+            "This is a retry of the CURRENT persistent-plan stage. "
+            "Preserve work that already passed. Focus development on "
+            "the evidence-backed acceptance gaps below and do not "
+            "expand into future PLAN stages."
+        ),
+        "",
+        f"Retry reason: {state.last_stage_result or 'unknown'}",
+    ]
+
+    if state.last_error:
+        parts.extend(
+            [
+                "",
+                "Controller/finalizer diagnosis:",
+                state.last_error,
+            ]
+        )
+
+    try:
+        verification = load_verification_result(
+            task_directory
+        )
+    except FileNotFoundError:
+        parts.extend(
+            [
+                "",
+                "## External Verification Evidence",
+                "",
+                "No persisted verification-result.json is available.",
+            ]
+        )
+    except (
+        VerificationResultJsonError,
+        VerificationResultSchemaError,
+    ) as exc:
+        parts.extend(
+            [
+                "",
+                "## External Verification Evidence",
+                "",
+                (
+                    "The persisted verification report is invalid: "
+                    f"{exc}"
+                ),
+            ]
+        )
+    else:
+        parts.extend(
+            [
+                "",
+                "## Authoritative External Verification",
+                "",
+                (
+                    "The persisted external verifier is authoritative "
+                    "for test status."
+                ),
+                f"Report stage: {verification.stage_id}",
+                f"Expected retry stage: {expected_stage_id}",
+                f"Overall status: {verification.status}",
+                f"Overall passed: {verification.passed}",
+            ]
+        )
+
+        if verification.error:
+            parts.extend(
+                [
+                    "",
+                    f"Verifier error: {verification.error}",
+                ]
+            )
+
+        for index, command in enumerate(
+            verification.commands,
+            start=1,
+        ):
+            parts.extend(
+                [
+                    "",
+                    (
+                        f"### Verification command {index}: "
+                        f"{command.command}"
+                    ),
+                    f"Status: {command.status}",
+                    f"Exit code: {command.exit_code}",
+                ]
+            )
+
+            if not command.success:
+                parts.extend(
+                    [
+                        "stdout evidence:",
+                        _failure_evidence_tail(
+                            command.stdout_tail
+                        ),
+                        "stderr evidence:",
+                        _failure_evidence_tail(
+                            command.stderr_tail
+                        ),
+                    ]
+                )
+
+    human_section = _human_diagnosis_section(
+        human_diagnosis
+    )
+    if human_section:
+        parts.extend(["", human_section])
+
+    return "\n".join(parts)
+
+
+def _run_reverify_current_stage_once(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+    max_turns: int,
+    human_diagnosis: str | None,
+) -> tuple[
+    AutonomousState,
+    StageResultDocument | None,
+]:
+    """Re-run verifier then finalize without a development Claude call."""
+
+    if not state.plan_required:
+        raise ValueError(
+            "--reverify-current-stage requires a persistent PLAN"
+        )
+
+    if state.last_stage_result not in _REVERIFY_ELIGIBLE_RESULTS:
+        raise ValueError(
+            "--reverify-current-stage is only valid after "
+            "a failed current-stage verification, finalizer "
+            "acceptance decision, or handoff validation"
+        )
+
+    plan_stage = _load_current_plan_stage(
+        state=state,
+        repository_path=repository_path,
+    )
+
+    if plan_stage is None:
+        raise ValueError(
+            "--reverify-current-stage requires a current PLAN stage"
+        )
+
+    if plan_stage.status != "in_progress":
+        raise ValueError(
+            "--reverify-current-stage requires the current PLAN "
+            "stage to be in_progress"
+        )
+
+    # Development stages normally create this snapshot before Claude runs.
+    # Re-verification intentionally skips Development Claude, but the
+    # structured finalizer still writes controller-owned handoff artifacts
+    # whose protocol validation requires a pre-finalizer docs snapshot.
+    _prepare_stage(
+        repository_path=repository_path,
+        task_directory=task_directory,
+        state=state,
+    )
+
+    _record_external_stage_verification(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        plan_stage=plan_stage,
+    )
+
+    interruption_context = (
+        "Reason: explicit --reverify-current-stage after "
+        "out-of-band repository edits.\n"
+        "The Development Claude step was intentionally skipped. "
+        "Use the newly generated external verification report "
+        "as the sole authority for test status."
+    )
+
+    human_section = _human_diagnosis_section(
+        human_diagnosis
+    )
+    if human_section:
+        interruption_context += (
+            "\n\n" + human_section
+        )
+
+    service = _create_recovery_service(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+    )
+
+    return service.finalize_current_plan_stage_once(
+        state=state,
+        max_turns=max_turns,
+        interruption_context=interruption_context,
+    )
 
 
 def _prepare_next_plan_stage(
@@ -1980,6 +2269,28 @@ def _run_autonomous_resume(
         continuous = getattr(arguments, "continuous", False)
         max_stages = getattr(arguments, "max_stages", 20)
         human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
+        human_diagnosis = _normalize_human_diagnosis(
+            getattr(arguments, "human_diagnosis", None)
+        )
+        reverify_current_stage = bool(
+            getattr(arguments, "reverify_current_stage", False)
+        )
+
+        retrying_failed_stage = (
+            existing.plan_required
+            and existing.last_stage_result
+            in _VERIFICATION_RETRY_RESULTS
+        )
+
+        if (
+            human_diagnosis is not None
+            and not retrying_failed_stage
+            and not reverify_current_stage
+        ):
+            raise ValueError(
+                "--human-diagnosis is only valid when retrying "
+                "a failed current PLAN stage"
+            )
 
         context_enabled = existing.context_guard_enabled
         if arguments.context_guard is not None:
@@ -2016,6 +2327,46 @@ def _run_autonomous_resume(
         existing.context_hard_limit_bytes = context_config.hard_limit_bytes
         existing.context_poll_seconds = context_config.poll_seconds
         save_autonomous_state(existing, task_directory)
+
+        # Explicit human/out-of-band repair path:
+        # verifier -> structured finalizer -> PLAN progress.
+        # No Development Claude call is performed.
+        if reverify_current_stage:
+            if existing.status == "waiting_input":
+                raise ValueError(
+                    "--reverify-current-stage cannot run while "
+                    "human input is pending"
+                )
+
+            state, reverify_document = (
+                _run_reverify_current_stage_once(
+                    state=existing,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    claude_executable=claude_executable,
+                    max_turns=max_turns,
+                    human_diagnosis=human_diagnosis,
+                )
+            )
+
+            if (
+                state.handoff_ready
+                and state.last_stage_result
+                in ("stage_complete", "task_complete")
+            ):
+                _check_and_create_pending(
+                    state=state,
+                    task_directory=task_directory,
+                    human_wait_minutes=human_wait_minutes,
+                    stage_document=reverify_document,
+                )
+
+            _print_autonomous_outcome(
+                state,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(state)
 
         # ── 先处理 waiting_input ──
         if existing.status == "waiting_input":
@@ -2229,14 +2580,9 @@ def _run_autonomous_resume(
         # - 创建新的 PLAN 和开发文档快照；
         # - 使用全新 Claude session；
         # - 在调用完成后重新运行本轮外部验证。
-        verification_retry_results = {
-            "verification_failed",
-            "verification_timeout",
-            "verification_setup_error",
-            "verification_rejected",
-            "finalizer_stage_acceptance_incomplete",
-            "finalizer_development_required",  # legacy persisted state
-        }
+        verification_retry_results = (
+            _VERIFICATION_RETRY_RESULTS
+        )
         starts_fresh_plan_stage = (
             existing.handoff_ready and existing.last_stage_result == "stage_complete"
         ) or (existing.plan_required and existing.last_stage_result in verification_retry_results)
@@ -2262,6 +2608,23 @@ def _run_autonomous_resume(
                 stage_number=stage_number,
                 plan_stage=plan_stage,
             )
+
+            if (
+                existing.plan_required
+                and existing.last_stage_result
+                in _VERIFICATION_RETRY_RESULTS
+                and plan_stage is not None
+            ):
+                prompt += (
+                    "\n\n"
+                    + _build_retry_failure_context(
+                        state=existing,
+                        task_directory=task_directory,
+                        expected_stage_id=plan_stage.stage_id,
+                        human_diagnosis=human_diagnosis,
+                    )
+                )
+
             if _should_resume_interrupted_plan_session(existing):
                 # Start a new OS process but restore the interrupted Claude
                 # conversation. This does not revive the process/tool that
@@ -2948,7 +3311,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--effort",
         choices=CLAUDE_EFFORT_LEVELS,
         default=None,
-        help=("Override the persisted Claude Code effort (default: reuse task setting)"),
+        help=(
+            "Override the persisted Claude Code effort "
+            "(default: reuse task setting)"
+        ),
+    )
+    autonomous_resume_parser.add_argument(
+        "--human-diagnosis",
+        default=None,
+        help=(
+            "Optional non-authoritative human diagnosis supplied "
+            "to a failed current-stage retry"
+        ),
+    )
+    autonomous_resume_parser.add_argument(
+        "--reverify-current-stage",
+        action="store_true",
+        default=False,
+        help=(
+            "Re-run the current PLAN stage verifier and structured "
+            "finalizer without running Development Claude"
+        ),
     )
     _add_continuous_arguments(autonomous_resume_parser)
     _add_context_guard_arguments(autonomous_resume_parser, resume=True)

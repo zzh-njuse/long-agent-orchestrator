@@ -482,3 +482,55 @@ def test_finalizer_stage_acceptance_incomplete_does_not_accept_plan_stage(
         "finalizer_stage_acceptance_incomplete"
     )
     assert recovered.recovery_required is False
+
+
+def test_current_stage_finalize_skips_recovery_accounting(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    task_directory = tmp_path / "task"
+    repository.mkdir()
+    _write_verification(task_directory)
+
+    class AccountingFinalizer(_StructuredFinalizer):
+        recovery_at_call: tuple[bool, int, int | None] | None = None
+
+        def run(
+            self,
+            **kwargs: object,
+        ) -> StructuredFinalizerRunResult:
+            target_state = kwargs["state"]
+            assert isinstance(
+                target_state,
+                AutonomousState,
+            )
+            self.recovery_at_call = (
+                target_state.recovery_required,
+                target_state.recovery_attempt_count,
+                target_state.recovery_attempted_stage,
+            )
+            return super().run(**kwargs)
+
+    structured = AccountingFinalizer()
+    state = _state(repository)
+
+    recovered, document = _service(
+        repository=repository,
+        task_directory=task_directory,
+        structured=structured,
+        current_stage=_stage(),
+    ).finalize_current_plan_stage_once(
+        state=state,
+        max_turns=20,
+        interruption_context=(
+            "Explicit current-stage re-verification."
+        ),
+    )
+
+    assert document is not None
+    assert structured.recovery_at_call == (
+        False,
+        0,
+        None,
+    )
+    assert recovered.last_stage_result == "stage_complete"

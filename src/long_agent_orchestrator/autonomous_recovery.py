@@ -393,6 +393,7 @@ class RecoveryService:
         plan_stage: AutonomousPlanStage,
         max_turns: int,
         interruption_context: str,
+        recovery_failure: str | None,
     ) -> tuple[
         AutonomousState,
         StageResultDocument | None,
@@ -443,7 +444,7 @@ class RecoveryService:
             ),
             max_turns=finalizer_turns,
             interruption_context=interruption_context,
-            recovery_failure=state.last_error,
+            recovery_failure=recovery_failure,
             updated_at=updated_at,
         )
 
@@ -458,6 +459,54 @@ class RecoveryService:
                 result.outcome.result.terminal_reason
             ),
             outcome_subtype=result.outcome.result.subtype,
+        )
+
+    def finalize_current_plan_stage_once(
+        self,
+        *,
+        state: AutonomousState,
+        max_turns: int,
+        interruption_context: str,
+    ) -> tuple[
+        AutonomousState,
+        StageResultDocument | None,
+    ]:
+        """Finalize an already-edited PLAN stage without development.
+
+        This path is intended for explicit human-triggered re-verification.
+        It reuses the authoritative structured-finalizer pipeline without
+        consuming or mutating recovery-attempt accounting.
+        """
+
+        if not state.plan_required:
+            return self._pause_invalid_plan(
+                state,
+                (
+                    "Current-stage re-verification requires "
+                    "a persistent PLAN"
+                ),
+            )
+
+        current_plan_stage = self.load_current_plan_stage(
+            state,
+            self.runtime.repository_path,
+        )
+
+        if current_plan_stage is None:
+            return self._pause_invalid_plan(
+                state,
+                (
+                    "Current persistent-plan stage is "
+                    "missing or invalid"
+                ),
+            )
+
+        return self._recover_persistent_plan(
+            state=state,
+            plan_stage=current_plan_stage,
+            max_turns=max_turns,
+            interruption_context=interruption_context,
+            recovery_failure=None,
         )
 
     def recover_stage_once(
@@ -537,6 +586,7 @@ class RecoveryService:
                 interruption_context=(
                     interruption_context
                 ),
+                recovery_failure=state.last_error,
             )
 
         # Legacy non-persistent recovery remains unchanged.
