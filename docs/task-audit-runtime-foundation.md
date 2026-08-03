@@ -1516,6 +1516,41 @@ custom agents.
 This step provides invocation plumbing only. It does not yet create the Phase B
 workspace or invoke the Auditor.
 
+### Phase 3D-0b-2 — Phase B workspace and fixed inspection profile
+
+Phase B receives a Controller-owned working directory outside the product
+repository:
+
+    audit/cycle-NNN/phase-b-workspace/
+
+The workspace:
+
+- must be an ordinary directory rather than a symlink;
+- must remain inside the current Audit Cycle directory;
+- must not overlap the product repository in either containment direction;
+- must be empty before a fresh Phase B invocation.
+
+The initial Phase B invocation profile is mechanically fixed to:
+
+    safe_mode = true
+    cwd = phase-b-workspace
+    additional_directories = product repository
+    permission_mode = default
+    available tools = Read, Glob, Grep
+    allowed tools = Read, Glob, Grep
+    environment capability injection = disabled
+
+This is intentionally an inspection-only bootstrap profile.
+
+Bash, Write, and Edit are excluded. Granting unrestricted Bash here would make
+the product repository writable in practice and would weaken the independent
+Auditor boundary before a controlled execution protocol exists.
+
+The Controller also asserts that the product repository still matches the
+Audit Cycle's Project Snapshot while constructing this profile.
+
+Phase 3D-0b-2 does not invoke Claude.
+
 ### Phase 3D — Phase B independent execution
 
 Run a fresh auditing session against the frozen Project Snapshot.
@@ -1545,31 +1580,38 @@ legacy Completion Audit as the authority for final task completion.
 
 Phase 3A through Phase 3C are complete.
 
-Phase 3D-0a establishes the Project Snapshot drift guard required before
-snapshot-bound Phase B audit output can be trusted.
+Phase 3D-0 now provides:
 
-Do not invoke the Phase B Auditor yet.
+    Project Snapshot drift detection
+        +
+    isolated Phase B cwd
+        +
+    safe-mode product access
+        +
+    inspection-only Read / Glob / Grep profile
+
+Do not grant unrestricted Bash, Write, or Edit to the Phase B Auditor.
 Do not begin the repair loop yet.
 Do not modify `task_complete` yet.
 
-The next bounded goal is Phase 3D-0b:
+The next bounded goal is Phase 3D-1:
 
-    isolated Phase B audit cwd
-        +
-    explicit product-repository access
-        +
-    project-appropriate tool permissions
+    define Phase B structured audit protocol
         ↓
-    Auditor can inspect and exercise the product
+    Auditor can report:
+        planned Check observations
+        implementation-discovered Check proposals
+        requested controlled executions
+        candidate Evidence facts
+        candidate Check dispositions
         ↓
-    Auditor cannot silently become a Development session
+    Controller validates before persistence
 
-Before implementing that boundary, confirm the installed Claude Code CLI's
-supported mechanism for granting an invocation access to an additional
-directory while its cwd remains outside the product repository.
+Runtime command execution remains Controller-owned rather than giving the
+Auditor an unrestricted shell against the product repository.
 
-After the access boundary is mechanically defined, Phase 3D-1 can define the
-Phase B structured input/output contract.
+Phase 3D-2 can then connect that protocol to an actual fresh isolated model
+invocation.
 
 ---
 
