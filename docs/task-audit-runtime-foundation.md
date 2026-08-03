@@ -1428,6 +1428,53 @@ original audit plan.
 Phase 3C is complete after this binding. No Requirement verdict is granted at
 this layer.
 
+### Phase 3D-0a — Project Snapshot drift guard
+
+A Project Snapshot is currently an immutable fingerprint manifest, not a
+materialized filesystem copy.
+
+Therefore Phase B must never assume that binding an Audit Cycle to `SNAP-*`
+physically freezes the live product repository.
+
+The Controller provides a point-in-time snapshot assertion:
+
+    audit-context.json
+        ↓
+    bound Project Snapshot manifest
+        ↓
+    recompute current auditable repository fingerprint
+        ↓
+    exact fingerprint equality required
+
+A mismatch is `snapshot_drift`.
+
+Snapshot drift is an audit-environment/protocol invalidation. It is not:
+
+- Requirement `confirmed_gap`;
+- failing product Evidence;
+- permission to persist stale Evidence;
+- permission to persist stale Check Results.
+
+The task-level autonomous lock prevents another orchestrator action for the same
+task from concurrently modifying the repository while Phase B runs. It does not
+make the filesystem immutable against external processes or humans.
+
+For that reason Phase B must repeat the snapshot assertion at acceptance
+boundaries, including at minimum:
+
+    immediately before Auditor invocation
+        ↓
+    immediately after Auditor invocation
+        ↓
+    before accepting snapshot-bound authoritative audit artifacts
+
+Ignored runtime artifacts do not alter the Project Snapshot because they are
+outside the auditable Git file set. Tracked edits and non-ignored untracked
+files do alter it.
+
+Phase 3D-0a establishes only this stability guard. It does not yet define how an
+isolated Phase B Claude cwd receives access to the product repository.
+
 ### Phase 3D — Phase B independent execution
 
 Run a fresh auditing session against the frozen Project Snapshot.
@@ -1457,38 +1504,31 @@ legacy Completion Audit as the authority for final task completion.
 
 Phase 3A through Phase 3C are complete.
 
-The runtime now has:
+Phase 3D-0a establishes the Project Snapshot drift guard required before
+snapshot-bound Phase B audit output can be trusted.
 
-    frozen Requirement Revision
-        ↓
-    immutable Phase A audit-plan.json
-        ↓
-    Controller-registered Phase B-added Checks
-        ↓
-    immutable Evidence
-        ↓
-    immutable Check Results for the complete Check universe
-
+Do not invoke the Phase B Auditor yet.
 Do not begin the repair loop yet.
 Do not modify `task_complete` yet.
-Do not introduce Requirement verdict persistence or the Verified Gate early.
 
-The next bounded goal is Phase 3D:
+The next bounded goal is Phase 3D-0b:
 
-    fresh independent Phase B Auditor
-        ↓
-    inspect the frozen Project Snapshot
-        ↓
-    execute Phase A Checks
+    isolated Phase B audit cwd
         +
-    register and execute implementation-discovered Phase B Checks
+    explicit product-repository access
+        +
+    project-appropriate tool permissions
         ↓
-    produce candidate observations
+    Auditor can inspect and exercise the product
         ↓
-    Controller persists Evidence and Check Results
+    Auditor cannot silently become a Development session
 
-Phase 3E will separately introduce whole-Requirement `audit-result.json`
-verdicts after Phase B execution is stable.
+Before implementing that boundary, confirm the installed Claude Code CLI's
+supported mechanism for granting an invocation access to an additional
+directory while its cwd remains outside the product repository.
+
+After the access boundary is mechanically defined, Phase 3D-1 can define the
+Phase B structured input/output contract.
 
 ---
 
