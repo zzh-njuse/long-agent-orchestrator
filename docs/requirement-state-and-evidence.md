@@ -1,0 +1,1038 @@
+# Requirement State and Evidence
+
+Version: 0.1
+Status: Design baseline
+
+## 1. Purpose
+
+This document defines how Long-Agent-Orchestrator stores runtime requirement
+state and verification evidence.
+
+It builds on:
+
+    docs/requirement-contract.md
+    docs/task-audit-architecture.md
+
+The authoritative requirement text remains in the human-approved Markdown
+requirement documents.
+
+Runtime state does not copy or replace requirement semantics.
+
+All new Orchestrator runtime state defined by this design uses JSON files.
+
+No SQLite database, JSONL event store, or other database layer is introduced by
+this design.
+
+---
+
+## 2. Core separation
+
+The architecture separates three things:
+
+1. Authoritative requirement text.
+2. Current requirement verification state.
+3. Evidence supporting verification decisions.
+
+Authoritative requirement text answers:
+
+    What does the user require?
+
+Requirement runtime state answers:
+
+    What is the current verification state of this Requirement ID?
+
+Evidence answers:
+
+    What observation or execution result supports that state?
+
+These must not be merged into one document.
+
+---
+
+## 3. Authoritative requirements remain Markdown
+
+Authoritative requirement documents remain human-readable Markdown.
+
+Example:
+
+    docs/requirements/product.md
+    docs/requirements/ui.md
+
+They are frozen by the Controller when the task starts.
+
+The Controller may mechanically extract:
+
+- Requirement ID;
+- Required;
+- Verification.
+
+The Controller does not create a second semantic copy of Requirement,
+Acceptance, Preconditions, Failure Behavior, or other requirement prose.
+
+The frozen Markdown remains the semantic authority.
+
+---
+
+## 4. Runtime persistence format
+
+All runtime metadata introduced by Requirement State and Task Audit uses JSON.
+
+Conceptually:
+
+    task-runtime/
+    ├── requirements/
+    │   └── revision-001/
+    │       ├── manifest.json
+    │       ├── product.md
+    │       └── ui.md
+    │
+    └── audit/
+        ├── requirement-state.json
+        ├── snapshots/
+        │   ├── SNAP-000001.json
+        │   └── SNAP-000002.json
+        │
+        ├── cycle-001/
+        │   ├── manifest.json
+        │   └── evidence/
+        │       ├── EVID-000001.json
+        │       ├── EVID-000002.json
+        │       └── EVID-000003.json
+        │
+        └── cycle-002/
+            ├── manifest.json
+            └── evidence/
+                ├── EVID-000004.json
+                └── EVID-000005.json
+
+The exact root directory may follow the existing Long-Agent-Orchestrator state
+layout.
+
+The logical structure is part of this design; the final physical path can be
+adapted to the existing implementation.
+
+---
+
+## 5. Requirement revision manifest
+
+Each frozen authoritative requirement revision has a JSON manifest.
+
+Example:
+
+    {
+      "schema_version": 1,
+      "requirement_revision_id": "REQREV-000001",
+      "created_at": "2026-08-03T10:00:00Z",
+      "source_files": [
+        "docs/requirements/product.md",
+        "docs/requirements/ui.md"
+      ],
+      "frozen_files": [
+        "product.md",
+        "ui.md"
+      ],
+      "fingerprint": "sha256:..."
+    }
+
+The manifest records which authoritative files belong to the revision.
+
+It does not duplicate their semantic contents.
+
+---
+
+## 6. Requirement state file
+
+The current state of all tracked Requirement IDs is stored in:
+
+    audit/requirement-state.json
+
+Example:
+
+    {
+      "schema_version": 1,
+      "task_id": "example-task",
+      "requirement_revision_id": "REQREV-000001",
+      "current_audit_cycle": 2,
+      "project_snapshot_id": "SNAP-000008",
+      "requirements": {
+        "INV-020.1": {
+          "required": true,
+          "verification": "auto",
+          "automated_status": "verified",
+          "human_status": "not_required",
+          "final_status": "verified",
+          "evidence_ids": [
+            "EVID-000031",
+            "EVID-000032"
+          ]
+        },
+        "INV-020.2": {
+          "required": true,
+          "verification": "auto",
+          "automated_status": "confirmed_gap",
+          "human_status": "not_required",
+          "final_status": "blocked",
+          "evidence_ids": [
+            "EVID-000033"
+          ]
+        },
+        "UI-014": {
+          "required": true,
+          "verification": "hybrid",
+          "automated_status": "verified",
+          "human_status": "pending",
+          "final_status": "pending",
+          "evidence_ids": [
+            "EVID-000034"
+          ]
+        }
+      }
+    }
+
+The fields `required` and `verification` are mechanically copied from the frozen
+Requirement block metadata.
+
+Requirement prose is not copied into this file.
+
+---
+
+## 7. Automated status
+
+Allowed automated statuses are:
+
+    pending
+    verified
+    confirmed_gap
+    insufficient_evidence
+    not_required
+
+### pending
+
+Automated verification has not reached a verdict for the current audit snapshot.
+
+### verified
+
+The Task Auditor obtained sufficient evidence to verify the requirement against
+the current frozen requirement revision and project snapshot.
+
+### confirmed_gap
+
+The Task Auditor obtained positive evidence that the current implementation does
+not satisfy the requirement.
+
+### insufficient_evidence
+
+The Auditor did not establish a confirmed implementation failure, but the
+available evidence is insufficient to verify the requirement.
+
+This is not equivalent to verified.
+
+Absence of a discovered bug is not proof of correctness.
+
+### not_required
+
+Automated verification is not required for this requirement.
+
+This normally corresponds to:
+
+    Verification: manual
+
+---
+
+## 8. Human status
+
+Allowed human statuses are:
+
+    pending
+    verified
+    rejected
+    not_required
+
+### pending
+
+Human verification is required but has not yet been completed for the current
+requirement revision and project snapshot.
+
+### verified
+
+The human explicitly accepted the requirement.
+
+### rejected
+
+The human explicitly rejected the current behavior.
+
+### not_required
+
+No human verification is required.
+
+This normally corresponds to:
+
+    Verification: auto
+
+---
+
+## 9. Final status
+
+Allowed final statuses are:
+
+    pending
+    verified
+    blocked
+
+Final status is calculated by deterministic Controller logic.
+
+The Development Agent does not set it.
+
+The Task Auditor does not directly set it.
+
+The human does not directly set it.
+
+They produce verdicts or observations from which the Controller derives final
+state.
+
+`blocked` means the individual requirement has not satisfied its required
+verification policy.
+
+Whether that prevents TASK_COMPLETE is determined by the `required` field.
+
+A non-required requirement may therefore have:
+
+    final_status = blocked
+
+without blocking completion of the entire task.
+
+---
+
+## 10. Deterministic final-state rules
+
+For:
+
+    Verification: auto
+
+the normal mapping is:
+
+    automated_status = verified
+    human_status = not_required
+    final_status = verified
+
+Any of:
+
+    automated_status = confirmed_gap
+    automated_status = insufficient_evidence
+
+produces:
+
+    final_status = blocked
+
+An unfinished automated audit produces:
+
+    final_status = pending
+
+For:
+
+    Verification: manual
+
+the normal mapping is:
+
+    automated_status = not_required
+    human_status = verified
+    final_status = verified
+
+Human rejection produces:
+
+    final_status = blocked
+
+An unfinished human review produces:
+
+    final_status = pending
+
+For:
+
+    Verification: hybrid
+
+both automated and human verification are required.
+
+Only:
+
+    automated_status = verified
+    human_status = verified
+
+produces:
+
+    final_status = verified
+
+A confirmed automated gap or human rejection produces:
+
+    final_status = blocked
+
+If one required side is still incomplete, final status remains pending.
+
+---
+
+## 11. TASK_COMPLETE gate
+
+TASK_COMPLETE is calculated by Controller code.
+
+For every requirement where:
+
+    required = true
+
+the Controller requires:
+
+    final_status = verified
+
+If any required requirement has:
+
+    final_status = pending
+
+or:
+
+    final_status = blocked
+
+TASK_COMPLETE is prohibited.
+
+No Agent may override this gate with natural-language justification.
+
+---
+
+## 12. Evidence storage
+
+Evidence is stored separately from requirement-state.json.
+
+Each evidence item is an individual JSON file.
+
+Example:
+
+    audit/cycle-001/evidence/EVID-000031.json
+
+This avoids turning requirement-state.json into a large history file and makes
+individual evidence records stable and inspectable.
+
+Evidence IDs are assigned by the Controller.
+
+Agents should not invent authoritative Evidence IDs.
+
+---
+
+## 13. Evidence schema
+
+A baseline Evidence record is:
+
+    {
+      "schema_version": 1,
+      "evidence_id": "EVID-000031",
+      "audit_cycle": 1,
+      "requirement_id": "INV-020.1",
+      "requirement_revision_id": "REQREV-000001",
+      "project_snapshot_id": "SNAP-000008",
+      "producer": "task_auditor",
+      "type": "runtime_interaction",
+      "result": "passed",
+      "created_at": "2026-08-03T10:30:00Z",
+      "summary": "Whole-container swap completed through the real user interaction path.",
+      "details": {
+        "command": "npm run test:e2e -- ...",
+        "exit_code": 0
+      },
+      "artifacts": []
+    }
+
+The schema may gain optional fields later, but these concepts form the design
+baseline.
+
+---
+
+## 14. Evidence producer
+
+Allowed producer categories are:
+
+    development_agent
+    external_verifier
+    task_auditor
+    human
+
+### development_agent
+
+Evidence or observations produced during implementation.
+
+Useful as supporting evidence.
+
+Cannot independently grant final automated verification.
+
+### external_verifier
+
+Evidence produced by actual execution of verification commands controlled by the
+Orchestrator.
+
+It is authoritative for facts such as:
+
+    command X exited with code 0
+    test suite Y reported 1200 passing tests
+
+It is not independently authoritative for:
+
+    those tests correctly encode the original user requirement
+
+### task_auditor
+
+Evidence produced during independent requirement-based Task Audit.
+
+Only the Task Auditor may produce the automated requirement verdict used by the
+Controller for final automated verification.
+
+### human
+
+Evidence produced by explicit human verification or rejection.
+
+This is required for manual and hybrid requirements according to their
+verification policy.
+
+---
+
+## 15. Evidence type
+
+The initial design uses a small generic set of evidence types:
+
+    static_inspection
+    test_execution
+    runtime_interaction
+    measurement
+    human_observation
+
+### static_inspection
+
+Evidence obtained by inspecting source code, configuration, schemas, or static
+project structure.
+
+### test_execution
+
+Evidence obtained by executing automated tests.
+
+This may include unit, integration, E2E, or other test suites.
+
+The detailed test kind belongs in Evidence details rather than requiring a large
+top-level enum.
+
+### runtime_interaction
+
+Evidence obtained by exercising the actual running system.
+
+Examples include:
+
+- browser interaction;
+- keyboard/mouse interaction;
+- CLI usage;
+- API interaction;
+- game interaction;
+- running application workflows.
+
+### measurement
+
+Evidence based on measured properties such as:
+
+- latency;
+- FPS;
+- memory;
+- throughput;
+- file size;
+- accuracy;
+- other quantitative acceptance criteria.
+
+### human_observation
+
+Evidence explicitly supplied by the human during manual verification.
+
+---
+
+## 16. Evidence result
+
+Allowed Evidence results are:
+
+    passed
+    failed
+    inconclusive
+
+### passed
+
+The observed evidence supports the tested expectation.
+
+### failed
+
+The observed evidence contradicts the tested expectation.
+
+### inconclusive
+
+The observation does not provide enough information to establish pass or fail.
+
+Evidence result and final requirement verdict are different concepts.
+
+One passing test does not automatically make a requirement verified.
+
+The Task Auditor evaluates the total evidence against the authoritative
+Requirement.
+
+---
+
+## 17. Positive and negative evidence
+
+Evidence may support either success or failure.
+
+Example positive evidence:
+
+    result = passed
+
+    A real browser drag successfully completed the required container swap.
+
+Example negative evidence:
+
+    result = failed
+
+    Static inspection shows the gameplay controller always returns false for the
+    required container-swap path.
+
+A confirmed implementation gap does not require an existing automated test if
+the Auditor has direct sufficient evidence of the violation.
+
+---
+
+## 18. Evidence details
+
+The `details` object is intentionally extensible.
+
+Examples may include:
+
+    {
+      "command": "npm test",
+      "exit_code": 0,
+      "test_count": 1302
+    }
+
+or:
+
+    {
+      "source_file": "src/game/game-controller.ts",
+      "line_start": 420,
+      "line_end": 425
+    }
+
+or:
+
+    {
+      "interaction": "drag enemy backpack onto player backpack equipment slot",
+      "observed_behavior": "swap rejected"
+    }
+
+The core schema should avoid introducing many narrowly specialized top-level
+fields.
+
+---
+
+## 19. Evidence artifacts
+
+Evidence JSON may reference external artifacts when needed.
+
+Examples include:
+
+- stdout logs;
+- stderr logs;
+- screenshots;
+- videos;
+- generated reports;
+- benchmark outputs;
+- browser traces.
+
+The Evidence record stores references to those artifacts.
+
+Large binary or textual artifacts do not need to be embedded directly into JSON.
+
+Example:
+
+    "artifacts": [
+      {
+        "type": "screenshot",
+        "path": "artifacts/EVID-000031/failure.png"
+      },
+      {
+        "type": "log",
+        "path": "artifacts/EVID-000031/test.log"
+      }
+    ]
+
+The evidence metadata and state remain JSON even when referenced artifacts use
+their natural file formats.
+
+---
+
+## 20. Automated verdict authority
+
+Development Agent evidence is supporting evidence.
+
+External Verifier evidence is supporting execution evidence.
+
+Neither may directly produce the final automated `verified` requirement state.
+
+The Task Auditor produces an automated verdict for the current requirement
+revision and project snapshot.
+
+The Controller validates and persists that verdict into requirement-state.json.
+
+The Controller then calculates final_status.
+
+This preserves the authority separation:
+
+    Developer makes implementation claims.
+    Verifier proves commands actually ran.
+    Auditor judges requirement compliance.
+    Controller enforces state transitions.
+
+---
+
+## 21. Human verification authority
+
+For manual and hybrid requirements, the human supplies explicit acceptance or
+rejection.
+
+The Controller records a human Evidence item and updates human_status.
+
+Example human Evidence:
+
+    {
+      "schema_version": 1,
+      "evidence_id": "EVID-000102",
+      "audit_cycle": 2,
+      "requirement_id": "UI-014",
+      "requirement_revision_id": "REQREV-000001",
+      "project_snapshot_id": "SNAP-000010",
+      "producer": "human",
+      "type": "human_observation",
+      "result": "passed",
+      "created_at": "2026-08-03T12:00:00Z",
+      "summary": "Human playtest accepted the interaction.",
+      "details": {},
+      "artifacts": []
+    }
+
+Human verification does not modify the authoritative requirement Markdown.
+
+---
+
+## 22. Project snapshot
+
+Every Task Audit cycle is bound to one project/worktree snapshot.
+
+The snapshot is represented by JSON metadata.
+
+Example conceptual record:
+
+    {
+      "schema_version": 1,
+      "project_snapshot_id": "SNAP-000008",
+      "created_at": "2026-08-03T10:20:00Z",
+      "git_head": "380821a...",
+      "tracked_changes_fingerprint": "sha256:...",
+      "untracked_files_fingerprint": "sha256:...",
+      "combined_fingerprint": "sha256:..."
+    }
+
+The exact hashing algorithm is intentionally not finalized in this document.
+
+The required property is:
+
+    If the relevant audited worktree changes, the Controller must be able to
+    detect that the current project snapshot differs from the previous audited
+    snapshot.
+
+Git HEAD alone is insufficient because autonomous development may leave
+uncommitted changes.
+
+---
+
+## 23. Evidence validity and stale evidence
+
+Evidence is valid for the combination of:
+
+    Requirement ID
+    + Requirement revision
+    + Project snapshot
+
+Evidence is not permanently valid.
+
+If the current project snapshot changes, evidence from the previous snapshot
+remains historical evidence but cannot automatically prove the new snapshot.
+
+If the requirement revision changes, evidence from the previous requirement
+revision remains historical evidence but cannot automatically prove the new
+requirement revision.
+
+Evidence files are never rewritten merely to add:
+
+    "stale": true
+
+Staleness is determined dynamically by comparing the Evidence record's
+requirement_revision_id and project_snapshot_id with the current state.
+
+This preserves historical truth.
+
+---
+
+## 24. Why evidence is not deleted
+
+Old Evidence remains useful for diagnosis.
+
+Example:
+
+    SNAP-000008
+    INV-020.1 verified
+
+    repair occurs
+
+    SNAP-000009
+    INV-020.1 fails
+
+The history immediately shows that the regression appeared between the two
+snapshots.
+
+Therefore stale Evidence is retained as immutable historical evidence rather
+than deleted.
+
+---
+
+## 25. Audit cycle
+
+Task Audit is organized into explicit cycles.
+
+Each cycle has its own JSON manifest.
+
+Example:
+
+    {
+      "schema_version": 1,
+      "audit_cycle": 1,
+      "status": "completed",
+      "requirement_revision_id": "REQREV-000001",
+      "project_snapshot_id": "SNAP-000008",
+      "started_at": "2026-08-03T10:20:00Z",
+      "completed_at": "2026-08-03T10:45:00Z",
+      "full_reaudit": true,
+      "summary": {
+        "verified": 82,
+        "confirmed_gap": 12,
+        "insufficient_evidence": 6,
+        "awaiting_human": 0
+      }
+    }
+
+The exact final summary fields may evolve with the final Auditor output
+contract.
+
+The cycle concept itself is part of the design baseline.
+
+---
+
+## 26. Audit cycles and development
+
+Requirement audit state is not continuously reset every time the Development
+Agent edits a file.
+
+Normal development may change the worktree many times while a PLAN is executing.
+
+A project snapshot becomes authoritative for Task Audit when the PLAN reaches
+PLAN_COMPLETE and an audit cycle begins.
+
+Conceptually:
+
+    Development
+        ↓
+    PLAN_COMPLETE
+        ↓
+    SNAP-000008
+        ↓
+    Audit cycle 1
+        ↓
+    gaps discovered
+        ↓
+    repair development
+        ↓
+    PLAN_COMPLETE
+        ↓
+    SNAP-000009
+        ↓
+    Audit cycle 2
+
+This prevents unnecessary state churn during active implementation.
+
+---
+
+## 27. Full re-audit after repair
+
+The first implementation uses full Task Audit after a repair cycle.
+
+It does not attempt to infer which previously verified requirements are safe to
+reuse.
+
+After repair changes the relevant worktree:
+
+1. a new project snapshot is created;
+2. old audit verdicts remain historical;
+3. current automated requirement states return to pending for the new audit;
+4. the full required Task Audit is executed again.
+
+This prioritizes correctness over token and execution cost.
+
+Selective re-audit may be designed later.
+
+---
+
+## 28. Requirement revision behavior
+
+If the human changes authoritative requirements:
+
+1. the previous frozen revision remains preserved;
+2. a new requirement revision is frozen;
+3. a new requirement_revision_id is created;
+4. Evidence from the previous revision remains historical;
+5. old Evidence cannot automatically verify the new revision;
+6. current requirement state is rebuilt from the new frozen requirement set.
+
+How an in-progress PLAN is reconciled with a changed requirement revision will
+be defined in the repair/revision workflow design.
+
+---
+
+## 29. Runtime-state writers
+
+The intended write authority is:
+
+### Development Agent
+
+May generate implementation and supporting evidence content through controlled
+Orchestrator interfaces.
+
+May not directly edit final requirement status.
+
+### External Verifier
+
+Produces command-execution Evidence through the Controller.
+
+May not directly edit requirement status.
+
+### Task Auditor
+
+Produces requirement verdicts and audit Evidence.
+
+May not directly bypass Controller state-transition validation.
+
+### Human
+
+Produces explicit manual acceptance or rejection.
+
+May revise authoritative requirements outside autonomous Agent authority.
+
+### Controller
+
+Is the only component that writes authoritative runtime state transitions into
+requirement-state.json.
+
+---
+
+## 30. JSON write safety
+
+Because runtime state uses JSON files, Controller writes must be atomic.
+
+A state update should conceptually use:
+
+    write temporary JSON
+        ↓
+    validate JSON/schema
+        ↓
+    fsync where appropriate
+        ↓
+    atomic replace
+
+A crash must not leave a partially written requirement-state.json or audit
+manifest.
+
+This should follow the same reliability philosophy as the existing persistent
+Orchestrator state.
+
+The exact implementation mechanism will be decided during coding.
+
+---
+
+## 31. Schema versioning
+
+Every runtime JSON artifact introduced by this design includes:
+
+    "schema_version": 1
+
+Future incompatible schema changes must increment or migrate the schema version.
+
+This allows old autonomous-task state to be detected and migrated explicitly
+rather than silently misread.
+
+---
+
+## 32. No database dependency
+
+The baseline design intentionally uses inspectable JSON files.
+
+Reasons:
+
+- easy manual inspection;
+- easy debugging;
+- familiar tooling;
+- straightforward Git-independent task-state backup;
+- simple recovery;
+- no database migration dependency for the first implementation.
+
+If scale later demonstrates a real need for a database, that can be evaluated
+separately.
+
+It is not part of the current Task Audit design.
+
+---
+
+## 33. Confirmed design principles
+
+The Requirement State and Evidence design is governed by these principles:
+
+1. Requirement semantics and runtime state are strictly separated.
+2. Authoritative Requirement prose remains in the frozen Markdown source.
+3. Runtime state and Evidence metadata use JSON files.
+4. Requirement state stores stable IDs and mechanically extracted metadata, not
+   a model-generated semantic rewrite.
+5. Automated verification, human verification, and final state are tracked
+   separately.
+6. Final state is calculated deterministically by the Controller.
+7. Evidence is stored separately from current requirement state.
+8. Evidence records its producer.
+9. Developer and External Verifier results are supporting evidence.
+10. Task Auditor owns the automated requirement verdict.
+11. Human owns manual verification.
+12. Controller owns authoritative runtime state transitions.
+13. Evidence is bound to both requirement revision and project snapshot.
+14. Old Evidence is preserved rather than deleted.
+15. Evidence staleness is calculated from revision/snapshot mismatch, not stored
+    as a mutable boolean.
+16. A repair produces a new audited project snapshot.
+17. The first implementation performs full Task Audit after repair.
+18. No `partial` requirement state is used.
+19. No SQLite or other database is required.
+20. Runtime JSON writes must be atomic and schema-versioned.
+
+---
+
+## 34. Design still to complete
+
+The following topics remain for later design:
+
+1. Exact project/worktree fingerprint algorithm.
+2. Exact Task Auditor input contract.
+3. Exact Task Auditor output/verdict JSON schema.
+4. Rules for deciding when Evidence is sufficient for `verified`.
+5. Repair-plan JSON contract.
+6. Audit-cycle maximum and termination behavior.
+7. Human-verification CLI/interface.
+8. Requirement-revision reconciliation with an active PLAN.
+9. Backward compatibility for tasks without authoritative requirement files.
+10. Migration from the current autonomous-state format.
