@@ -459,6 +459,41 @@ final audit-plan.json.
 
 This avoids inconsistent model-generated identifiers.
 
+For protocol version 0.1, the Phase A candidate payload does not contain
+authoritative `check_id` values. It contains candidate Requirement entries and
+check specifications only.
+
+The final persisted `audit-plan.json` receives its Audit Cycle identity,
+Requirement Revision identity, Project Snapshot identity, task identity, and
+`CHK-xxxxxx` identifiers from the Controller.
+
+The Controller must reject candidate fields that attempt to inject authoritative
+check IDs or final audit identity.
+
+When a persisted audit plan is loaded, its `task_id` must be checked against
+the Controller-owned current task identity. The task identity must not be
+trusted merely because it is present in audit-plan.json.
+
+For mechanical clause validation, the three clause-reference fields have
+distinct roles:
+
+    covers
+        REQ
+        ACC-*
+        FAIL-*
+
+    applies_preconditions
+        PRE-*
+
+    verification_constraints
+        VC-*
+
+A clause reference placed in the wrong field is protocol-invalid even when that
+clause exists in the frozen Requirement.
+
+The authoritative clause set always comes from the mechanically parsed frozen
+Requirement Revision.
+
 ---
 
 ## 18. covers
