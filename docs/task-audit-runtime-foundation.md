@@ -1551,6 +1551,71 @@ Audit Cycle's Project Snapshot while constructing this profile.
 
 Phase 3D-0b-2 does not invoke Claude.
 
+### Phase 3D-1a — Candidate Phase B action protocol
+
+The independent Phase B Auditor does not emit a second authoritative Evidence or
+Check Result format.
+
+Instead, each structured turn contains non-authoritative candidate actions:
+
+    add_check_proposals
+    observations
+    execution_requests
+    check_result_proposals
+    phase_complete
+
+`add_check_proposals` contain only:
+
+    requirement_id
+    check_spec
+
+They deliberately contain no Controller-assigned `check_id`.
+
+`observations` are candidate Task-Auditor Evidence facts. They reference an
+already authoritative Check ID and may carry JSON-compatible details plus
+non-authoritative artifact references, but deliberately omit:
+
+    evidence_id
+    producer
+    created_at
+    requirement_id
+    audit_cycle
+    requirement_revision_id
+    project_snapshot_id
+
+Observation `details` use the same JSON-value domain as authoritative Evidence,
+so non-serializable runtime objects cannot cross the protocol boundary.
+
+The Controller later resolves the Requirement from the Check identity, validates
+the current audit context, stamps producer/time, validates artifact references as
+appropriate, and allocates EVID identity.
+
+`execution_requests` are semantic requests rather than shell commands. The
+initial protocol accepts only:
+
+    test_execution
+    runtime_interaction
+    measurement
+
+Static inspection is already available directly to the read-only Auditor.
+
+The candidate protocol intentionally has no unrestricted shell-command field.
+
+`check_result_proposals` may reference only already Controller-assigned Check and
+Evidence identities. They do not supply authoritative Requirement ID, origin,
+check_spec, or factual execution metadata.
+
+A terminal:
+
+    phase_complete = true
+
+must be action-free. It is only an Auditor claim that no further Phase B action
+is needed. The Controller independently validates completeness before accepting
+that claim.
+
+Phase 3D-1a defines strict structured candidate JSON only. It performs no
+current-cycle semantic validation and persists no authoritative runtime state.
+
 ### Phase 3D — Phase B independent execution
 
 Run a fresh auditing session against the frozen Project Snapshot.
@@ -1580,38 +1645,41 @@ legacy Completion Audit as the authority for final task completion.
 
 Phase 3A through Phase 3C are complete.
 
-Phase 3D-0 now provides:
+Phase 3D now has:
 
-    Project Snapshot drift detection
+    snapshot drift guard
         +
-    isolated Phase B cwd
+    isolated safe-mode Phase B access boundary
         +
-    safe-mode product access
-        +
-    inspection-only Read / Glob / Grep profile
+    strict candidate Phase B action schema
 
-Do not grant unrestricted Bash, Write, or Edit to the Phase B Auditor.
+The Auditor still cannot persist authoritative audit state.
+
+Do not invoke the Phase B model yet.
+Do not execute arbitrary Auditor-provided shell commands.
 Do not begin the repair loop yet.
-Do not modify `task_complete` yet.
 
-The next bounded goal is Phase 3D-1:
+The next bounded goal is Phase 3D-1b:
 
-    define Phase B structured audit protocol
+    candidate Phase B turn
         ↓
-    Auditor can report:
-        planned Check observations
-        implementation-discovered Check proposals
-        requested controlled executions
-        candidate Evidence facts
-        candidate Check dispositions
+    Controller resolves current Check universe
         ↓
-    Controller validates before persistence
+    validate existing CHK references
+    validate Phase B Check proposals
+    validate Evidence bindings
+    reject Controller-owned identity spoofing
+        ↓
+    persist only mechanically accepted artifacts
 
-Runtime command execution remains Controller-owned rather than giving the
-Auditor an unrestricted shell against the product repository.
+The first ingestion implementation should cover:
 
-Phase 3D-2 can then connect that protocol to an actual fresh isolated model
-invocation.
+    add_check_proposals
+    observations
+    non-executed check_result_proposals
+
+Controlled runtime execution and executed Check finalization remain separate
+until their factual execution-record boundary is defined.
 
 ---
 
