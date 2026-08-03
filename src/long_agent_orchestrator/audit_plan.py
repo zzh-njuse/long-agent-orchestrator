@@ -600,6 +600,106 @@ def _check_reference_field(
     return tuple(issues)
 
 
+def validate_check_spec_against_requirement(
+    *,
+    requirement_id: str,
+    check_number: int,
+    check: CandidateCheckSpec,
+    requirement: ParsedRequirement,
+) -> tuple[
+    AuditPlanValidationIssue,
+    ...
+]:
+    """Mechanically validate one Check's clause references.
+
+    This is shared by Phase A candidate-plan validation and Controller
+    registration of Phase B-added Checks. It validates only the Check's own
+    Requirement/clause references. Whole-plan coverage and challenge obligations
+    remain Phase A plan-level rules.
+    """
+    if check_number < 1:
+        raise ValueError(
+            "check_number must be >= 1"
+        )
+
+    if (
+        requirement.requirement_id
+        != requirement_id
+    ):
+        raise ValueError(
+            "requirement_id does not match "
+            "ParsedRequirement identity"
+        )
+
+    (
+        all_refs,
+        covers_refs,
+        precondition_refs,
+        constraint_refs,
+    ) = _allowed_clause_sets(
+        requirement
+    )
+
+    issues: list[
+        AuditPlanValidationIssue
+    ] = []
+
+    issues.extend(
+        _check_reference_field(
+            requirement_id=(
+                requirement_id
+            ),
+            check_number=check_number,
+            field_name="covers",
+            refs=check.covers,
+            all_refs=all_refs,
+            allowed_refs=covers_refs,
+        )
+    )
+
+    issues.extend(
+        _check_reference_field(
+            requirement_id=(
+                requirement_id
+            ),
+            check_number=check_number,
+            field_name=(
+                "applies_preconditions"
+            ),
+            refs=(
+                check
+                .applies_preconditions
+            ),
+            all_refs=all_refs,
+            allowed_refs=(
+                precondition_refs
+            ),
+        )
+    )
+
+    issues.extend(
+        _check_reference_field(
+            requirement_id=(
+                requirement_id
+            ),
+            check_number=check_number,
+            field_name=(
+                "verification_constraints"
+            ),
+            refs=(
+                check
+                .verification_constraints
+            ),
+            all_refs=all_refs,
+            allowed_refs=(
+                constraint_refs
+            ),
+        )
+    )
+
+    return tuple(issues)
+
+
 def _validate_candidate_against_requirements(
     *,
     candidate: CandidateAuditPlan,
@@ -639,71 +739,18 @@ def _validate_candidate_against_requirements(
             )
             continue
 
-        (
-            all_refs,
-            covers_refs,
-            precondition_refs,
-            constraint_refs,
-        ) = _allowed_clause_sets(
-            requirement
-        )
-
         for index, check in enumerate(
             candidate_requirement.checks,
             start=1,
         ):
             issues.extend(
-                _check_reference_field(
+                validate_check_spec_against_requirement(
                     requirement_id=(
                         requirement_id
                     ),
                     check_number=index,
-                    field_name="covers",
-                    refs=check.covers,
-                    all_refs=all_refs,
-                    allowed_refs=(
-                        covers_refs
-                    ),
-                )
-            )
-
-            issues.extend(
-                _check_reference_field(
-                    requirement_id=(
-                        requirement_id
-                    ),
-                    check_number=index,
-                    field_name=(
-                        "applies_preconditions"
-                    ),
-                    refs=(
-                        check
-                        .applies_preconditions
-                    ),
-                    all_refs=all_refs,
-                    allowed_refs=(
-                        precondition_refs
-                    ),
-                )
-            )
-
-            issues.extend(
-                _check_reference_field(
-                    requirement_id=(
-                        requirement_id
-                    ),
-                    check_number=index,
-                    field_name=(
-                        "verification_constraints"
-                    ),
-                    refs=(
-                        check
-                        .verification_constraints
-                    ),
-                    all_refs=all_refs,
-                    allowed_refs=(
-                        constraint_refs
-                    ),
+                    check=check,
+                    requirement=requirement,
                 )
             )
 

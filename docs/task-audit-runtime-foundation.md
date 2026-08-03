@@ -1352,6 +1352,45 @@ Checks is a separate Phase 3C-2 responsibility.
 A Check Result records verification facts and Evidence bindings only. It does not
 grant a Requirement verdict.
 
+### Phase 3C-2a — Phase B-added Check registration
+
+Phase B may discover stronger verification opportunities, integration paths,
+edge cases, or implementation-specific risks that could not exist in the
+requirement-first Phase A plan.
+
+Those Checks do not modify immutable `audit-plan.json`.
+
+The Controller instead persists each accepted registration independently:
+
+    audit/cycle-NNN/phase-b-added-checks/CHK-xxxxxx.json
+
+Each registration is immutable. The directory is append-only under the
+surrounding task-level Controller lock.
+
+The Controller:
+
+- loads and revalidates `audit-plan.json`;
+- loads the frozen Requirement Revision;
+- validates the proposed Requirement ID;
+- validates `covers`, `applies_preconditions`, and
+  `verification_constraints` using the same single-Check validation helper as
+  Phase A;
+- assigns the next Check ID immediately after all Phase A Checks and previously
+  registered Phase B Checks;
+- requires the added-Check ID sequence to remain contiguous;
+- binds task, Audit Cycle, Requirement Revision, and Project Snapshot identity;
+- never accepts an Auditor-supplied authoritative Check ID.
+
+The current Audit Cycle's complete Check universe will therefore be the union of:
+
+    frozen Phase A Checks
+        +
+    Controller-registered Phase B-added Checks
+
+Phase 3C-2a only establishes registration and identity. It does not yet allow
+`check_result.py` to persist final Results for `phase_b_added` Checks; that
+binding is the next bounded step.
+
 ### Phase 3D — Phase B independent execution
 
 Run a fresh auditing session against the frozen Project Snapshot.
@@ -1379,28 +1418,33 @@ legacy Completion Audit as the authority for final task completion.
 
 ## Immediate Next Step
 
-Phase 3A and Phase 3B are complete. Phase 3C-1 now establishes immutable
-Controller-owned Check Results for Checks frozen in `audit-plan.json`.
+Phase 3A, Phase 3B, Phase 3C-1, and Phase 3C-2a are complete.
 
+Phase 3C-2a establishes immutable Controller registration and CHK allocation for
+implementation-discovered `phase_b_added` Checks without modifying
+`audit-plan.json`.
+
+Do not begin Phase B model execution yet.
 Do not begin the repair loop yet.
 Do not modify `task_complete` yet.
-Do not merge Phase B execution, Requirement verdicts, and the Verified Gate into
-one large change.
 
-The next bounded goal is Phase 3C-2:
+The next bounded goal is Phase 3C-2b:
 
-    implementation-discovered Check proposal
+    frozen Phase A Check
+        or
+    registered Phase B-added Check
         ↓
-    Controller validation
+    resolve authoritative Check identity/spec
         ↓
-    Controller-assigned next CHK identifier
+    validate Evidence bindings
         ↓
-    registered phase_b_added Check
-        ↓
-    later authoritative Check Result
+    persist one immutable Check Result
 
-This continues the incremental migration strategy used throughout the Task Audit
-runtime implementation.
+After Phase 3C-2b, `check_result.py` will support the complete current-cycle Check
+universe while preserving the distinction between Phase A planning and Phase B
+implementation-discovered Checks.
+
+Phase 3D can then introduce the actual independent Phase B Auditor execution.
 
 ---
 
