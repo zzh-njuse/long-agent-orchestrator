@@ -465,6 +465,12 @@ def audit_plan_path(
     )
 
 
+def candidate_audit_plan_json_schema(
+) -> dict[str, object]:
+    """Return the structured-output schema for a Phase A candidate."""
+    return CandidateAuditPlan.model_json_schema()
+
+
 def parse_candidate_audit_plan(
     payload: Mapping[
         str,

@@ -203,6 +203,14 @@ class RequirementRevisionManifest(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class FrozenRequirementSource:
+    """One integrity-checked frozen Requirement Markdown source."""
+
+    source_path: str
+    markdown: str
+
+
+@dataclass(frozen=True, slots=True)
 class RequirementSourceComparison:
     """Comparison between current source files and one frozen revision."""
 
@@ -843,6 +851,126 @@ def load_requirement_revision(
         )
 
     return manifest
+
+
+def load_frozen_requirement_sources(
+    *,
+    task_directory: Path,
+    requirement_revision_id: str,
+) -> tuple[FrozenRequirementSource, ...]:
+    """Load exact UTF-8 Markdown from one validated frozen revision.
+
+    The current repository Requirement files are never consulted.
+    The revision manifest and all frozen file fingerprints are validated
+    before source content is returned.
+    """
+    manifest = load_requirement_revision(
+        task_directory=task_directory,
+        requirement_revision_id=(
+            requirement_revision_id
+        ),
+    )
+
+    revision_directory = (
+        requirement_revision_path(
+            task_directory,
+            requirement_revision_id,
+        )
+    )
+
+    try:
+        revision_directory_resolved = (
+            revision_directory.resolve(
+                strict=True
+            )
+        )
+    except FileNotFoundError as exc:
+        raise RequirementRevisionIntegrityError(
+            "Requirement Revision directory "
+            "disappeared while loading sources: "
+            f"{requirement_revision_id}"
+        ) from exc
+
+    sources: list[
+        FrozenRequirementSource
+    ] = []
+
+    for entry in manifest.files:
+        frozen_path = (
+            revision_directory
+            / Path(entry.frozen_path)
+        )
+
+        try:
+            frozen_resolved = (
+                frozen_path.resolve(
+                    strict=True
+                )
+            )
+        except FileNotFoundError as exc:
+            raise RequirementRevisionIntegrityError(
+                "frozen Requirement source disappeared "
+                "while loading: "
+                f"{entry.frozen_path}"
+            ) from exc
+
+        try:
+            frozen_resolved.relative_to(
+                revision_directory_resolved
+            )
+        except ValueError as exc:
+            raise RequirementRevisionIntegrityError(
+                "frozen Requirement source escapes "
+                "the revision directory while loading: "
+                f"{entry.frozen_path}"
+            ) from exc
+
+        if not frozen_resolved.is_file():
+            raise RequirementRevisionIntegrityError(
+                "frozen Requirement source is not "
+                "a regular file while loading: "
+                f"{entry.frozen_path}"
+            )
+
+        try:
+            content = frozen_resolved.read_bytes()
+        except OSError as exc:
+            raise RequirementRevisionIntegrityError(
+                "unable to read frozen Requirement "
+                f"source: {entry.frozen_path}"
+            ) from exc
+
+        # Re-check the exact bytes being returned. The revision was already
+        # validated above; this closes the validation/read race window.
+        if (
+            _sha256_bytes(content)
+            != entry.fingerprint
+        ):
+            raise RequirementRevisionIntegrityError(
+                "frozen Requirement fingerprint "
+                "changed while loading source: "
+                f"{entry.frozen_path}"
+            )
+
+        try:
+            markdown = content.decode(
+                "utf-8"
+            )
+        except UnicodeDecodeError as exc:
+            raise RequirementRevisionIntegrityError(
+                "frozen Requirement source is "
+                "not valid UTF-8: "
+                f"{entry.frozen_path}"
+            ) from exc
+
+        sources.append(
+            FrozenRequirementSource(
+                source_path=entry.source_path,
+                markdown=markdown,
+            )
+        )
+
+    return tuple(sources)
 
 
 def parse_frozen_requirement_revision(

@@ -1472,6 +1472,46 @@ Phase A uses a fresh session and does not require a resumable
 Its authoritative output is the Controller-validated immutable
 `audit-plan.json`, not a reusable model session.
 
+### Phase A input isolation
+
+Phase A is a requirement-first planning call, not a repository inspection call.
+
+Its initial model-visible input must be limited to:
+
+- the exact Markdown bytes from the active frozen Requirement Revision, decoded
+  as validated UTF-8;
+- the Phase A candidate-plan protocol;
+- the structured-output schema.
+
+The initial Phase A call must not expose Development interpretation or
+implementation evidence such as:
+
+- product source code;
+- existing tests;
+- PLAN.json;
+- HANDOFF.md;
+- STAGE_RESULT.json;
+- DECISIONS.md;
+- Development completion claims;
+- previous audit findings;
+- repair history.
+
+The Phase A invocation uses a fresh session. Built-in and MCP tools are disabled
+mechanically through Claude Code's explicit zero-tool surface (`--tools ""`),
+rather than relying on a prompt instruction not to inspect the repository.
+
+Environment-capability probing may remain Controller-visible for runtime
+observability, but the environment-capability prompt is omitted from the Phase A
+model input because the tool-less planning call cannot use those capabilities.
+
+The Phase A model does not own or return task identity, Audit Cycle identity,
+Requirement Revision identity, Project Snapshot identity, or CHK identifiers.
+Those remain Controller-owned and are attached only after candidate validation.
+
+Phase A makes no Requirement verdict and no claim about current implementation
+status. Its output is only a proposed set of checks for later independent Phase B
+execution.
+
 ### Intended Phase 3B flow
 
 After the generic invocation boundary exists:
