@@ -1332,3 +1332,117 @@ Controller against the active Requirement Revision and Project Snapshot.
 
 Creating or observing a later Project Snapshot does not mutate historical
 Evidence.
+
+## Active Requirement Revision and Audit Runtime Bootstrap
+
+### Explicit active Requirement Revision
+
+Creating a Requirement Revision does not make that revision authoritative for
+the current autonomous task.
+
+The Controller must never infer the active revision by choosing the highest
+REQREV identifier, newest timestamp, or most recently modified revision.
+
+Activation is an explicit Controller operation.
+
+The task runtime stores the mutable pointer:
+
+    requirements/active.json
+
+The pointer identifies exactly one immutable Requirement Revision.
+
+Creating a newer Requirement Revision does not modify active.json.
+
+Activating a revision must first load and integrity-check that frozen revision.
+The active pointer is then written atomically.
+
+If active.json is absent, the task has no vNext authoritative Requirement
+Revision activated. Existing legacy autonomous behavior remains available and
+the audit runtime bootstrap is skipped.
+
+This preserves backward compatibility for tasks created before the
+Requirement architecture exists.
+
+### Audit cycle identity
+
+Each independent whole-task audit attempt receives a Controller-owned,
+monotonically increasing audit_cycle.
+
+Each cycle has an immutable context record:
+
+    audit/cycle-001/audit-context.json
+    audit/cycle-002/audit-context.json
+
+The audit context contains only mechanical identity:
+
+- schema_version
+- audit_cycle
+- requirement_revision_id
+- project_snapshot_id
+- created_at
+
+It contains no Requirement prose, Evidence payloads, Auditor verdicts,
+Developer claims, final status, or semantic interpretation.
+
+The audit context permanently binds one audit cycle to exactly one frozen
+Requirement Revision and one Project Snapshot.
+
+### Audit Runtime Bootstrap
+
+The v0.1 bootstrap runs only when all of the following are true:
+
+- the development PLAN is exhausted;
+- the autonomous workflow is entering the completion-audit path;
+- an explicit active Requirement Revision exists.
+
+The Controller performs the bootstrap in this order:
+
+1. Load and integrity-check the active Requirement Revision.
+2. Parse the frozen authoritative Requirements.
+3. Capture a fresh Project Snapshot of the auditable worktree.
+4. Allocate a fresh audit_cycle.
+5. Persist the immutable audit-context.json for that cycle.
+6. Build a fresh requirement-state.json bound to the same revision,
+   snapshot, and audit cycle.
+
+The bootstrap does not decide whether the task is complete.
+
+A new bootstrap produces a new audit cycle. Earlier audit-context records,
+Project Snapshots, Evidence records, and frozen Requirement Revisions remain
+immutable history.
+
+### Legacy compatibility
+
+If no active Requirement Revision exists, the bootstrap performs no action and
+the existing completion-audit path continues unchanged.
+
+Phase 2D therefore does not require legacy tasks to contain Requirement
+Revision artifacts.
+
+### Initial integration seam
+
+The initial integration seam is the existing completion-audit wrapper entered
+after last_stage_result becomes plan_exhausted.
+
+The bootstrap occurs immediately before the existing
+CompletionAuditService.run_once invocation.
+
+The PLAN runtime and routing layers do not create audit state because
+plan_exhausted is the semantic boundary between development and independent
+whole-task audit.
+
+### Phase 2D non-goals
+
+Phase 2D does not:
+
+- invoke the future Task Auditor;
+- consume Task Auditor verdicts;
+- generate repair-request.json;
+- implement the Verified Gate;
+- change existing task_complete semantics;
+- remove or replace CompletionAuditService;
+- add Requirement semantics to AutonomousState;
+- change autonomous routing decisions.
+
+Its only purpose is to establish the Controller-owned runtime identity and
+integration seam required by later Task Auditor work.
