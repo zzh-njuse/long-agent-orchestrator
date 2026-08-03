@@ -1192,16 +1192,22 @@ The Requirement State and Evidence design is governed by these principles:
 
 ## 37. Design still to complete
 
-The following topics remain for later design:
+The Task Auditor protocol baseline is defined in:
+
+    docs/task-auditor-protocol.md
+
+The Audit -> Repair -> Re-Audit continuation baseline is defined in:
+
+    docs/audit-repair-loop.md
+
+The remaining topics are primarily implementation-level:
 
 1. Exact project/worktree fingerprint algorithm.
-2. Exact Task Auditor input JSON schema.
-3. Exact audit-plan.json schema.
-4. Exact Task Auditor output/verdict JSON schema.
-5. Exact check-result JSON schema.
-6. Repair-plan JSON contract.
-7. Audit-cycle maximum and termination behavior.
-8. Human-verification CLI/interface.
-9. Requirement-revision reconciliation with an active PLAN.
-10. Backward compatibility for tasks without authoritative requirement files.
-11. Migration from the current autonomous-state format.
+2. Exact JSON Schema implementation files.
+3. Exact default repair and protocol-retry limits.
+4. Human-verification CLI/interface.
+5. Requirement-revision reconciliation with an active PLAN.
+6. Backward compatibility for tasks without authoritative requirement files.
+7. Migration from the current autonomous-state format.
+8. Exact Skill and MCP loading/configuration mechanism.
+9. Mutable external-reference freezing policy.

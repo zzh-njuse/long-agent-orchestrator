@@ -1160,17 +1160,22 @@ Controller to calculate:
 
 ## 34. Design still to complete
 
-The following topics remain intentionally unresolved:
+The Task Auditor protocol baseline is defined in:
 
-1. Exact Task Auditor input JSON schema.
-2. Exact audit-plan.json schema.
-3. Exact Task Auditor output/verdict JSON schema.
-4. Exact check-result JSON schema.
-5. Exact project/worktree fingerprint algorithm.
-6. Repair-plan JSON contract.
-7. Audit-cycle maximum and termination behavior.
-8. Human-verification CLI/interface.
-9. Requirement-revision reconciliation with an active PLAN.
-10. Backward compatibility for tasks without authoritative requirement files.
-11. Persistent-state migration.
-12. Exact Skill and MCP loading/configuration mechanism.
+    docs/task-auditor-protocol.md
+
+The Audit -> Repair -> Re-Audit continuation baseline is defined in:
+
+    docs/audit-repair-loop.md
+
+The remaining topics are primarily implementation-level:
+
+1. Exact JSON Schema implementation files.
+2. Exact project/worktree fingerprint algorithm.
+3. Exact default repair and protocol-retry limits.
+4. Human-verification CLI/interface.
+5. Requirement-revision reconciliation with an active PLAN.
+6. Backward compatibility for tasks without authoritative requirement files.
+7. Persistent-state migration.
+8. Exact Skill and MCP loading/configuration mechanism.
+9. Mutable external-reference freezing policy.
