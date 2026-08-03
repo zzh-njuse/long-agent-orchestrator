@@ -5,8 +5,9 @@ verification evidence are collected by the orchestrator. Claude returns
 flexible technical narrative through ``structured_output``; the orchestrator
 validates it and writes HANDOFF.md and STAGE_RESULT.json deterministically.
 
-Claude invocation lifecycle, budget usage, active-call state, session tracking,
-and segment accounting remain owned by StageExecutionService.
+Claude invocation lifecycle, budget usage, active-call state, and segment
+accounting are owned by AutonomousInvocationService. Stage-specific session
+attribution and completion semantics remain owned by StageExecutionService.
 """
 
 import json

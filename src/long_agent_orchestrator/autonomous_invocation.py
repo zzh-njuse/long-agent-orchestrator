@@ -72,6 +72,8 @@ class AutonomousInvocationService:
         json_schema: dict[str, Any] | None = None,
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
+        available_tools: Sequence[str] | None = None,
+        include_environment_capabilities: bool = True,
         node_name: str = "autonomous_invocation",
         post_capability_prompt: str | None = None,
         metadata: dict[str, object] | None = None,
@@ -149,18 +151,19 @@ class AutonomousInvocationService:
             str | None
         ) = None
 
-        capability_prompt = (
-            render_environment_capabilities_prompt(
-                current_capabilities,
-                previous_capabilities,
-            )
-        )
+        effective_prompt = prompt.rstrip()
 
-        effective_prompt = (
-            prompt.rstrip()
-            + "\n\n"
-            + capability_prompt
-        )
+        if include_environment_capabilities:
+            capability_prompt = (
+                render_environment_capabilities_prompt(
+                    current_capabilities,
+                    previous_capabilities,
+                )
+            )
+            effective_prompt += (
+                "\n\n"
+                + capability_prompt
+            )
 
         if (
             post_capability_prompt
@@ -350,6 +353,9 @@ class AutonomousInvocationService:
             "structured_output_enabled": (
                 json_schema is not None
             ),
+            "environment_capabilities_included": (
+                include_environment_capabilities
+            ),
         }
 
         try:
@@ -365,6 +371,7 @@ class AutonomousInvocationService:
                     permission_mode
                 ),
                 allowed_tools=allowed_tools,
+                available_tools=available_tools,
                 task_id=state.task_id,
                 node_name=node_name,
                 timeout_seconds=(

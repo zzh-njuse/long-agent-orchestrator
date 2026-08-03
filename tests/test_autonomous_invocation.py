@@ -503,3 +503,127 @@ def test_persisted_state_keeps_stage_and_session_ownership(
         saved.last_call_kind
         == "task_audit_phase_a"
     )
+
+def test_stage_neutral_invocation_can_disable_all_tools(
+    tmp_path: Path,
+) -> None:
+    repository = (
+        tmp_path / "repository"
+    )
+    task_directory = (
+        tmp_path / "task"
+    )
+
+    repository.mkdir()
+    task_directory.mkdir()
+
+    captured = (
+        tmp_path / "arguments.json"
+    )
+    executable = (
+        tmp_path / "fake-claude.py"
+    )
+
+    _write_fake_claude(
+        executable=executable,
+        captured_arguments=captured,
+    )
+
+    _service(
+        repository=repository,
+        task_directory=task_directory,
+        executable=executable,
+    ).run(
+        state=_state(
+            repository
+        ),
+        max_turns=3,
+        prompt="Plan without tools.",
+        call_kind="task_audit_phase_a",
+        resume_session_id=None,
+        json_schema={
+            "type": "object",
+        },
+        permission_mode="default",
+        available_tools=(),
+        node_name="task_audit_phase_a",
+    )
+
+    arguments = json.loads(
+        captured.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert "--tools" in arguments
+
+    tools_index = (
+        arguments.index("--tools")
+        + 1
+    )
+
+    assert arguments[tools_index] == ""
+    assert "--allowedTools" not in arguments
+
+def test_stage_neutral_invocation_can_omit_environment_capabilities(
+    tmp_path: Path,
+) -> None:
+    repository = (
+        tmp_path / "repository"
+    )
+    task_directory = (
+        tmp_path / "task"
+    )
+
+    repository.mkdir()
+    task_directory.mkdir()
+
+    captured = (
+        tmp_path / "arguments.json"
+    )
+    executable = (
+        tmp_path / "fake-claude.py"
+    )
+
+    _write_fake_claude(
+        executable=executable,
+        captured_arguments=captured,
+    )
+
+    _service(
+        repository=repository,
+        task_directory=task_directory,
+        executable=executable,
+    ).run(
+        state=_state(
+            repository
+        ),
+        max_turns=3,
+        prompt="Plan from frozen requirements only.",
+        call_kind="task_audit_phase_a",
+        resume_session_id=None,
+        json_schema={
+            "type": "object",
+        },
+        permission_mode="default",
+        available_tools=(),
+        include_environment_capabilities=False,
+        node_name="task_audit_phase_a",
+    )
+
+    arguments = json.loads(
+        captured.read_text(
+            encoding="utf-8"
+        )
+    )
+    command_text = "\n".join(
+        str(argument)
+        for argument in arguments
+    )
+
+    assert "Plan from frozen requirements only." in command_text
+    assert "## Current environment capabilities" not in command_text
+    assert "--tools" in arguments
+    assert arguments[
+        arguments.index("--tools") + 1
+    ] == ""

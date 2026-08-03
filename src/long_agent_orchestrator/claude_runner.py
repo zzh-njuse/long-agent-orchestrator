@@ -212,6 +212,7 @@ class ClaudeRunner:
         effort: ClaudeEffort = DEFAULT_CLAUDE_EFFORT,
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
+        available_tools: Sequence[str] | None = None,
         process_started_callback: Callable[[int], None] | None = None,
         process_monitor_callback: Callable[[int], str | None] | None = None,
         process_monitor_interval_seconds: float = 1.0,
@@ -273,7 +274,19 @@ class ClaudeRunner:
             raise ValueError(f"Unsupported permission mode: {permission_mode}")
 
         normalized_allowed_tools = tuple(
-            tool.strip() for tool in (allowed_tools or ()) if tool.strip()
+            tool.strip()
+            for tool in (allowed_tools or ())
+            if tool.strip()
+        )
+
+        normalized_available_tools = (
+            tuple(
+                tool.strip()
+                for tool in available_tools
+                if tool.strip()
+            )
+            if available_tools is not None
+            else None
         )
 
         effective_timeout = timeout_seconds if timeout_seconds is not None else self.timeout_seconds
@@ -291,6 +304,14 @@ class ClaudeRunner:
                 [
                     "--allowedTools",
                     ",".join(normalized_allowed_tools),
+                ]
+            )
+
+        if normalized_available_tools is not None:
+            command.extend(
+                [
+                    "--tools",
+                    ",".join(normalized_available_tools),
                 ]
             )
 
