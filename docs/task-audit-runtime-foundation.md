@@ -1361,3 +1361,149 @@ The next bounded goal is:
 
 This preserves the incremental migration strategy used successfully throughout
 Phase 1 and Phase 2.
+
+---
+
+## Phase 3B Invocation Boundary
+
+Phase A Task Auditor planning requires a fresh model invocation, but it must
+not inherit Development Stage state-transition semantics.
+
+The existing `StageExecutionService` already provides useful common invocation
+capabilities:
+
+- BudgetedClaudeRunner integration;
+- API retry accounting;
+- structured-output JSON schema support;
+- Claude process PID tracking;
+- active-call observability;
+- context-guard monitoring;
+- environment capability probing;
+- invocation logging;
+- configurable permission mode and allowed tools;
+- fresh-session invocation.
+
+However, `StageExecutionService` also owns Development Stage semantics through
+`update_state_after_stage()` and session attribution.
+
+Those semantics include mutations such as:
+
+    status
+    handoff_ready
+    last_stage_result
+    stage_count
+    claude_session_id
+    current_stage_session_id
+    session_generation
+
+They must not be applied to a Task Auditor Phase A planning invocation.
+
+An unknown `call_kind` must also not silently become a Development session.
+
+Therefore Phase 3B must not call the current StageExecutionService directly for
+Task Auditor planning.
+
+### Generic invocation layer
+
+Before implementing Phase A planning, the shared model-call control plane
+should be extracted into a stage-neutral service.
+
+Conceptually:
+
+    AutonomousInvocationService
+        ↓
+    BudgetedClaudeRunner
+        ↓
+    Claude Code
+
+This generic layer owns only invocation-level concerns:
+
+- environment capability probing;
+- BudgetedClaudeRunner creation;
+- budget restoration and accounting;
+- API retry behavior;
+- active_call lifecycle;
+- Claude child-process PID;
+- context guard monitoring;
+- invocation log paths;
+- segment_count;
+- last_call_* metadata;
+- returned BudgetedRunResult.
+
+It does not interpret the model result as a Development Stage result.
+
+It must not mutate:
+
+- stage_count;
+- handoff_ready;
+- last_stage_result;
+- current_plan_stage_id;
+- current_plan_stage_title;
+- recovery state;
+- claude_session_id;
+- current_stage_session_id;
+- Development/finalizer/completion-audit session attribution.
+
+StageExecutionService should consume this generic invocation layer and retain
+its existing Stage-specific behavior after the generic invocation returns.
+
+PhaseAPlanningService should consume the same generic invocation layer and
+apply Task-Audit-specific structured-output validation instead.
+
+### Session ownership
+
+`call_kind` is observability metadata, not implicit session ownership.
+
+The generic layer may record:
+
+    active_call_kind
+    last_call_kind
+
+but it must not infer:
+
+    unknown call_kind -> Development session
+
+Development, finalizer, and legacy completion-audit session attribution remain
+explicit responsibilities of their respective higher-level services.
+
+Phase A uses a fresh session and does not require a resumable
+`claude_session_id` in AutonomousState.
+
+Its authoritative output is the Controller-validated immutable
+`audit-plan.json`, not a reusable model session.
+
+### Intended Phase 3B flow
+
+After the generic invocation boundary exists:
+
+    frozen Requirement Revision
+            +
+    audit-context.json
+            ↓
+    PhaseAPlanningService
+            ↓
+    build requirement-first isolated prompt
+            ↓
+    AutonomousInvocationService
+        resume_session_id = None
+        call_kind = task_audit_phase_a
+        structured JSON schema enabled
+        Stage result protocol disabled
+            ↓
+    candidate structured output
+            ↓
+    parse_candidate_audit_plan()
+            ↓
+    create_audit_plan()
+            ↓
+    immutable audit-plan.json
+
+Phase 3B still does not implement:
+
+- Phase B check execution;
+- Check Result JSON;
+- Evidence persistence;
+- audit-result.json;
+- Verified Gate;
+- repair loop;
+- TASK_COMPLETE authority.
