@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from long_agent_orchestrator.audit_plan import (
+    CandidateCheckSpec,
     create_audit_plan,
     parse_candidate_audit_plan,
 )
@@ -22,10 +23,14 @@ from long_agent_orchestrator.check_result import (
     check_result_path,
     list_check_results,
     load_check_result,
+    persist_check_result,
     persist_phase_a_check_result,
 )
 from long_agent_orchestrator.evidence_store import (
     persist_evidence,
+)
+from long_agent_orchestrator.phase_b_check_registry import (
+    register_phase_b_added_check,
 )
 from long_agent_orchestrator.requirement_revision import (
     create_requirement_revision,
@@ -704,3 +709,293 @@ def test_list_check_results_is_check_id_ordered(
         "CHK-000001",
         "CHK-000002",
     )
+
+def _register_added_check(
+    task: Path,
+):
+    return register_phase_b_added_check(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        requirement_id="REQ-001",
+        check_spec=(
+            CandidateCheckSpec(
+                covers=(
+                    "REQ",
+                    "ACC-1",
+                ),
+                applies_preconditions=(
+                    "PRE-1",
+                ),
+                verification_constraints=(
+                    "VC-1",
+                ),
+                role="challenge",
+                preferred_method=(
+                    "runtime_interaction"
+                ),
+                intent=(
+                    "Exercise an implementation-discovered "
+                    "integration path."
+                ),
+            )
+        ),
+    )
+
+
+def test_phase_b_added_check_can_persist_authoritative_result(
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    added = _register_added_check(
+        task
+    )
+
+    evidence = _evidence(
+        task
+    )
+
+    result = persist_check_result(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        check_id=added.check_id,
+        disposition="executed",
+        execution=_execution(),
+        outcome="supports",
+        evidence_ids=(
+            evidence.evidence_id,
+        ),
+    )
+
+    assert (
+        result.check_id
+        == "CHK-000004"
+    )
+    assert (
+        result.origin
+        == "phase_b_added"
+    )
+    assert (
+        result.requirement_id
+        == "REQ-001"
+    )
+    assert (
+        result.check_spec
+        == added.check_spec
+    )
+
+    assert (
+        load_check_result(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-000004",
+        )
+        == result
+    )
+
+
+def test_phase_a_result_can_reference_registered_phase_b_check(
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    added = _register_added_check(
+        task
+    )
+
+    result = (
+        persist_phase_a_check_result(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-000001",
+            disposition="superseded",
+            disposition_reason=(
+                "Implementation inspection revealed "
+                "a stronger direct challenge."
+            ),
+            related_check_ids=(
+                added.check_id,
+            ),
+        )
+    )
+
+    assert (
+        result.related_check_ids
+        == ("CHK-000004",)
+    )
+
+
+def test_generic_result_rejects_unknown_current_cycle_check(
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    with pytest.raises(
+        CheckResultValidationError,
+        match="unknown current-cycle Check ID",
+    ):
+        persist_check_result(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-999999",
+            disposition="not_applicable",
+            disposition_reason=(
+                "Unknown Check."
+            ),
+        )
+
+
+def test_phase_a_wrapper_rejects_phase_b_added_check(
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    added = _register_added_check(
+        task
+    )
+
+    with pytest.raises(
+        CheckResultValidationError,
+        match="unknown Phase A Check ID",
+    ):
+        persist_phase_a_check_result(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id=added.check_id,
+            disposition="not_applicable",
+            disposition_reason=(
+                "Wrong API surface."
+            ),
+        )
+
+
+def test_load_rejects_tampered_phase_b_origin(
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    added = _register_added_check(
+        task
+    )
+
+    persist_check_result(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        check_id=added.check_id,
+        disposition="not_applicable",
+        disposition_reason=(
+            "The discovered scenario does not apply."
+        ),
+    )
+
+    path = check_result_path(
+        task,
+        audit_cycle=1,
+        check_id=added.check_id,
+    )
+
+    payload = json.loads(
+        path.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    payload[
+        "origin"
+    ] = "phase_a_planned"
+
+    path.write_text(
+        json.dumps(
+            payload,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        CheckResultValidationError,
+        match="origin",
+    ):
+        load_check_result(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id=added.check_id,
+        )
+
+
+def test_load_rejects_tampered_phase_b_check_spec(
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    added = _register_added_check(
+        task
+    )
+
+    persist_check_result(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        check_id=added.check_id,
+        disposition="not_applicable",
+        disposition_reason=(
+            "The discovered scenario does not apply."
+        ),
+    )
+
+    path = check_result_path(
+        task,
+        audit_cycle=1,
+        check_id=added.check_id,
+    )
+
+    payload = json.loads(
+        path.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    payload[
+        "check_spec"
+    ][
+        "intent"
+    ] = "Tampered Phase B intent."
+
+    path.write_text(
+        json.dumps(
+            payload,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        CheckResultValidationError,
+        match="exactly match",
+    ):
+        load_check_result(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id=added.check_id,
+        )

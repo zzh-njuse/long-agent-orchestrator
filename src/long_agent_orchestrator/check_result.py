@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import (
     BaseModel,
@@ -40,6 +40,10 @@ from long_agent_orchestrator.evidence_store import (
     EvidenceResult,
     EvidenceStoreError,
     load_evidence,
+)
+from long_agent_orchestrator.phase_b_check_registry import (
+    PhaseBAddedCheckDocument,
+    list_phase_b_added_checks,
 )
 from long_agent_orchestrator.runtime_json import (
     RuntimeJsonError,
@@ -507,6 +511,78 @@ def _phase_a_check_index(
     return result
 
 
+class _AuthoritativeCheck(
+    NamedTuple
+):
+    """Controller-resolved current-cycle Check identity."""
+
+    requirement_id: str
+    origin: CheckOrigin
+    check_spec: CandidateCheckSpec
+
+
+def _current_check_index(
+    *,
+    plan: AuditPlanDocument,
+    added_checks: tuple[
+        PhaseBAddedCheckDocument,
+        ...
+    ],
+) -> dict[
+    str,
+    _AuthoritativeCheck,
+]:
+    """Return the complete current Audit Cycle Check universe."""
+    result: dict[
+        str,
+        _AuthoritativeCheck,
+    ] = {}
+
+    for (
+        check_id,
+        (
+            requirement_id,
+            plan_check,
+        ),
+    ) in _phase_a_check_index(
+        plan
+    ).items():
+        result[
+            check_id
+        ] = _AuthoritativeCheck(
+            requirement_id=(
+                requirement_id
+            ),
+            origin="phase_a_planned",
+            check_spec=(
+                _candidate_spec_from_plan_check(
+                    plan_check
+                )
+            ),
+        )
+
+    for added in added_checks:
+        if added.check_id in result:
+            raise CheckResultValidationError(
+                "duplicate current-cycle Check identity: "
+                f"{added.check_id}"
+            )
+
+        result[
+            added.check_id
+        ] = _AuthoritativeCheck(
+            requirement_id=(
+                added.requirement_id
+            ),
+            origin="phase_b_added",
+            check_spec=(
+                added.check_spec
+            ),
+        )
+
+    return result
+
+
 def _validate_evidence_bindings(
     *,
     task_directory: Path,
@@ -563,20 +639,13 @@ def _validate_evidence_bindings(
             )
 
 
-def _validate_phase_a_document(
+def _validate_document(
     *,
     task_directory: Path,
     expected_task_id: str,
     document: CheckResultDocument,
 ) -> None:
-    if document.origin != "phase_a_planned":
-        raise CheckResultValidationError(
-            "Phase 3C-1 accepts only "
-            "phase_a_planned Check Results; "
-            "phase_b_added registration belongs "
-            "to Phase 3C-2"
-        )
-
+    """Revalidate one Check Result against the complete Check universe."""
     context = load_audit_context(
         task_directory=task_directory,
         audit_cycle=document.audit_cycle,
@@ -614,44 +683,62 @@ def _validate_phase_a_document(
             "match audit plan"
         )
 
-    index = _phase_a_check_index(
-        plan
+    added_checks = (
+        list_phase_b_added_checks(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=(
+                document.audit_cycle
+            ),
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
     )
 
-    planned = index.get(
+    index = _current_check_index(
+        plan=plan,
+        added_checks=(
+            added_checks
+        ),
+    )
+
+    authoritative = index.get(
         document.check_id
     )
 
-    if planned is None:
+    if authoritative is None:
         raise CheckResultValidationError(
-            "unknown Phase A Check ID: "
+            "unknown current-cycle Check ID: "
             f"{document.check_id}"
         )
 
-    (
-        requirement_id,
-        plan_check,
-    ) = planned
-
     if (
         document.requirement_id
-        != requirement_id
+        != authoritative.requirement_id
     ):
         raise CheckResultValidationError(
             "Check Result requirement_id does "
-            "not match audit plan"
+            "not match authoritative Check"
         )
 
-    expected_spec = (
-        _candidate_spec_from_plan_check(
-            plan_check
-        )
-    )
-
-    if document.check_spec != expected_spec:
+    if (
+        document.origin
+        != authoritative.origin
+    ):
         raise CheckResultValidationError(
-            "phase_a_planned check_spec must "
-            "exactly match frozen audit-plan.json"
+            "Check Result origin does not "
+            "match authoritative Check"
+        )
+
+    if (
+        document.check_spec
+        != authoritative.check_spec
+    ):
+        raise CheckResultValidationError(
+            "Check Result check_spec must "
+            "exactly match authoritative Check"
         )
 
     known_check_ids = set(
@@ -674,7 +761,7 @@ def _validate_phase_a_document(
     )
 
 
-def persist_phase_a_check_result(
+def persist_check_result(
     *,
     task_directory: Path,
     audit_cycle: int,
@@ -687,11 +774,11 @@ def persist_phase_a_check_result(
     outcome: EvidenceResult | None = None,
     evidence_ids: tuple[str, ...] = (),
 ) -> CheckResultDocument:
-    """Validate and immutably persist one frozen Phase A Check Result.
+    """Persist one authoritative Result for any registered current-cycle Check.
 
-    Controller-owned identity and check specification are loaded from the
-    current immutable audit context and audit plan rather than accepted from
-    the caller.
+    The caller supplies only the Check identity and observed result fields.
+    Requirement identity, origin, and check_spec are resolved mechanically by
+    the Controller from immutable Phase A planning or Phase B registration.
     """
     context = load_audit_context(
         task_directory=task_directory,
@@ -706,24 +793,34 @@ def persist_phase_a_check_result(
         ),
     )
 
-    index = _phase_a_check_index(
-        plan
+    added_checks = (
+        list_phase_b_added_checks(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
     )
 
-    planned = index.get(
+    index = _current_check_index(
+        plan=plan,
+        added_checks=(
+            added_checks
+        ),
+    )
+
+    authoritative = index.get(
         check_id
     )
 
-    if planned is None:
+    if authoritative is None:
         raise CheckResultValidationError(
-            "unknown Phase A Check ID: "
+            "unknown current-cycle Check ID: "
             f"{check_id}"
         )
-
-    (
-        requirement_id,
-        plan_check,
-    ) = planned
 
     try:
         document = CheckResultDocument(
@@ -740,13 +837,14 @@ def persist_phase_a_check_result(
             ),
             check_id=check_id,
             requirement_id=(
-                requirement_id
+                authoritative
+                .requirement_id
             ),
-            origin="phase_a_planned",
+            origin=(
+                authoritative.origin
+            ),
             check_spec=(
-                _candidate_spec_from_plan_check(
-                    plan_check
-                )
+                authoritative.check_spec
             ),
             disposition=disposition,
             disposition_reason=(
@@ -764,7 +862,7 @@ def persist_phase_a_check_result(
             str(exc)
         ) from exc
 
-    _validate_phase_a_document(
+    _validate_document(
         task_directory=task_directory,
         expected_task_id=(
             expected_task_id
@@ -792,6 +890,56 @@ def persist_phase_a_check_result(
     )
 
     return document
+
+
+def persist_phase_a_check_result(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    check_id: str,
+    disposition: CheckDisposition,
+    disposition_reason: str | None = None,
+    related_check_ids: tuple[str, ...] = (),
+    execution: CheckExecution | None = None,
+    outcome: EvidenceResult | None = None,
+    evidence_ids: tuple[str, ...] = (),
+) -> CheckResultDocument:
+    """Backward-compatible wrapper restricted to frozen Phase A Checks."""
+    plan = load_audit_plan(
+        task_directory=task_directory,
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+    )
+
+    if check_id not in _phase_a_check_index(
+        plan
+    ):
+        raise CheckResultValidationError(
+            "unknown Phase A Check ID: "
+            f"{check_id}"
+        )
+
+    return persist_check_result(
+        task_directory=task_directory,
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+        check_id=check_id,
+        disposition=disposition,
+        disposition_reason=(
+            disposition_reason
+        ),
+        related_check_ids=(
+            related_check_ids
+        ),
+        execution=execution,
+        outcome=outcome,
+        evidence_ids=evidence_ids,
+    )
 
 
 def load_check_result(
@@ -842,7 +990,7 @@ def load_check_result(
             "match storage cycle"
         )
 
-    _validate_phase_a_document(
+    _validate_document(
         task_directory=task_directory,
         expected_task_id=(
             expected_task_id
