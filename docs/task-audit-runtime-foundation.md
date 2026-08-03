@@ -1314,6 +1314,44 @@ Define the mechanical relationship between:
 - execution disposition;
 - Evidence IDs.
 
+### Phase 3C-1 — Phase A Check Result runtime
+
+The first Check Result implementation is intentionally limited to Checks already
+frozen in `audit-plan.json`.
+
+For a `phase_a_planned` Check Result, the Controller:
+
+- loads the authoritative Check identity from `audit-plan.json`;
+- mechanically copies the frozen `check_spec`;
+- binds task, Audit Cycle, Requirement Revision, and Project Snapshot identity;
+- validates disposition/execution/outcome structural rules;
+- validates every referenced Evidence record against the same Audit Cycle,
+  Requirement, Requirement Revision, and Project Snapshot;
+- validates any supplied `related_check_ids` against currently known Phase A
+  Check IDs;
+- persists one immutable `checks/CHK-xxxxxx.json` artifact.
+
+An executed Check requires:
+
+- non-null `execution`;
+- non-null `outcome`;
+- at least one valid Evidence ID.
+
+A non-executed Check requires a non-empty `disposition_reason` and uses null
+`execution` and null `outcome`.
+
+The protocol describes `related_check_ids` as the traceability mechanism for
+redundant and superseded Checks, but does not universally require that field to
+be non-empty. Phase 3C-1 therefore validates references when supplied without
+inventing a stricter mandatory-cardinality rule.
+
+The schema reserves `origin = phase_b_added`, but Phase 3C-1 fails closed for
+that origin. Controller allocation and registration of implementation-discovered
+Checks is a separate Phase 3C-2 responsibility.
+
+A Check Result records verification facts and Evidence bindings only. It does not
+grant a Requirement verdict.
+
 ### Phase 3D — Phase B independent execution
 
 Run a fresh auditing session against the frozen Project Snapshot.
@@ -1341,26 +1379,28 @@ legacy Completion Audit as the authority for final task completion.
 
 ## Immediate Next Step
 
-The next code task should be Phase 3A only.
+Phase 3A and Phase 3B are complete. Phase 3C-1 now establishes immutable
+Controller-owned Check Results for Checks frozen in `audit-plan.json`.
 
 Do not begin the repair loop yet.
+Do not modify `task_complete` yet.
+Do not merge Phase B execution, Requirement verdicts, and the Verified Gate into
+one large change.
 
-Do not modify task_complete yet.
+The next bounded goal is Phase 3C-2:
 
-Do not merge Auditor planning and execution into one large change.
-
-The next bounded goal is:
-
-    authoritative frozen Requirements
+    implementation-discovered Check proposal
         ↓
-    strict audit-plan.json
+    Controller validation
         ↓
-    Controller mechanical validation
+    Controller-assigned next CHK identifier
         ↓
-    immutable accepted Phase A audit plan
+    registered phase_b_added Check
+        ↓
+    later authoritative Check Result
 
-This preserves the incremental migration strategy used successfully throughout
-Phase 1 and Phase 2.
+This continues the incremental migration strategy used throughout the Task Audit
+runtime implementation.
 
 ---
 
