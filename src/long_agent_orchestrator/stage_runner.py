@@ -516,11 +516,13 @@ def update_state_after_stage(
     failure_kind: str | None,
     last_error: str | None,
     is_recovery_handoff: bool = False,
+    invocation_already_accounted: bool = False,
 ) -> None:
     """根据阶段结果更新 AutonomousState。
 
     计数语义：
-    - segment_count：每次 Claude 调用都加 1（正常、异常收尾、失败均计）。
+    - segment_count：默认每次 Claude 调用加 1；若调用级记账已由
+      AutonomousInvocationService 完成，则本函数不重复增加。
     - stage_count：仅收到有效 STAGE_COMPLETE 或 TASK_COMPLETE 时加 1。
       max_turns、no_marker、API 错误、权限错误、异常收尾失败均不加。
       异常收尾成功输出阶段标记时，为刚才未完成的同一个阶段加一次。
@@ -581,17 +583,20 @@ def update_state_after_stage(
         state.claude_session_id = session_id
         state.current_stage_session_id = session_id
 
-    # segment_count：每次 Claude 调用都加 1
-    state.segment_count += 1
+    # Invocation-level accounting may already have been performed by the
+    # stage-neutral AutonomousInvocationService. Direct/legacy callers keep
+    # the historical behavior by default.
+    if not invocation_already_accounted:
+        state.segment_count += 1
+        state.budget_usage = budget_usage
+        state.latest_log_path = log_path
+        state.last_result = result_snippet
 
-    # stage_count：仅有效阶段标记时加 1
+    # stage_count remains Stage-owned and is never invocation-accounted.
     # 异常收尾成功（is_recovery_handoff=True 且输出标记）为刚才未完成的
     # 同一个阶段增加一次 stage_count，不是新阶段。
     if is_valid_stage_marker:
         state.stage_count += 1
 
-    state.budget_usage = budget_usage
-    state.latest_log_path = log_path
-    state.last_result = result_snippet
     state.failure_kind = failure_kind
     state.last_error = last_error

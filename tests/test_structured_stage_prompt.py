@@ -44,7 +44,7 @@ def test_stage_execution_service_appends_structured_contract_by_default() -> Non
         is True
     )
     assert "if append_stage_result_contract:" in source
-    assert "effective_prompt" in source
-    assert "outcome = runner.run(" in source
-    assert "effective_prompt," in source
-    assert "process_started_callback=_process_started" in source
+    assert "post_capability_prompt" in source
+    assert "AutonomousInvocationService(" in source
+    assert "invocation_result = invocation.run(" in source
+    assert "outcome = invocation_result.outcome" in source

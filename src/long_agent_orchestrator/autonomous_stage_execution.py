@@ -1,10 +1,9 @@
-import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from long_agent_orchestrator.autonomous_environment_capabilities import (
-    render_environment_capabilities_prompt,
+from long_agent_orchestrator.autonomous_invocation import (
+    AutonomousInvocationService,
 )
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
@@ -30,10 +29,6 @@ from long_agent_orchestrator.stage_runner import (
     StageResult,
     resolve_stage_result_from_json,
     update_state_after_stage,
-)
-from long_agent_orchestrator.timeouts import (
-    IDLE_ACTIVITY_TIMEOUT_SECONDS,
-    WRITE_CLAUDE_TIMEOUT_SECONDS,
 )
 from long_agent_orchestrator.transient_api_retry import (
     is_transient_api_failure,
@@ -232,134 +227,18 @@ class StageExecutionService:
         runtime = self.runtime
         task_directory = runtime.task_directory
         repository_path = runtime.repository_path
-        claude_executable = runtime.claude_executable
-
-        current_capabilities = (
-            runtime.probe_environment_capabilities()
-        )
-        previous_capabilities = (
-            state.environment_capabilities.model_copy(
-                deep=True
-            )
-            if state.environment_capabilities is not None
-            else None
-        )
-
-        state.previous_environment_capabilities = (
-            previous_capabilities
-        )
-        state.environment_capabilities = (
-            current_capabilities
-        )
-        state.environment_capabilities_updated_at = (
-            self.utc_now_iso()
-        )
-
-        # 即使后续 Runner 创建或 Claude 启动失败，也保留本次
-        # 调用前探测到的环境事实。
-        save_autonomous_state(
-            state,
-            task_directory,
-        )
-
-        runner = runtime.create_runner(state)
 
         expected_stage_number = state.stage_count + 1
-        stage_result_snapshot = take_stage_result_snapshot(repository_path)
+        stage_result_snapshot = take_stage_result_snapshot(
+            repository_path
+        )
         stage_document: StageResultDocument | None = None
 
-        last_repository_mtime = self.repository_latest_mtime(repository_path)
-
-        context_monitor = runtime.create_context_monitor(state)
-        context_guard_error: str | None = None
-
-        # 先持久化“调用已开始”，不要等 Claude 返回后才更新 Calls/Session。
-        state.status = "running"
-        state.failure_kind = None
-        state.last_error = None
-        state.active_call_sequence += 1
-        state.active_call = True
-        state.active_call_kind = call_kind
-        state.active_call_started_at = self.utc_now_iso()
-        state.last_activity_at = self.utc_now_iso()
-        state.active_call_pid = None
-        state.active_resume_session_id = resume_session_id
-        state.active_claude_executable = claude_executable
-        state.orchestrator_pid = os.getpid()
-        state.active_context_guard_level = None
-        save_autonomous_state(state, task_directory)
-
-        def _process_started(pid: int) -> None:
-            state.active_call_pid = pid
-            save_autonomous_state(state, task_directory)
-
-        def _process_monitor(_pid: int) -> str | None:
-            nonlocal context_guard_error, last_repository_mtime
-
-            observation = context_monitor.poll() if context_monitor is not None else None
-
-            current_repository_mtime = self.repository_latest_mtime(repository_path)
-            repository_changed = current_repository_mtime > last_repository_mtime
-
-            if observation is None and not repository_changed:
-                idle_seconds = self.seconds_since(state.last_activity_at)
-
-                if idle_seconds is not None and idle_seconds > IDLE_ACTIVITY_TIMEOUT_SECONDS:
-                    state.last_error = (
-                        f"Claude session idle timeout: no activity for {idle_seconds:.0f}s"
-                    )
-                    save_autonomous_state(state, task_directory)
-                    return "idle_timeout"
-
-                return None
-
-            if repository_changed:
-                last_repository_mtime = current_repository_mtime
-
-            state.last_activity_at = self.utc_now_iso()
-
-            if observation is not None:
-                state.latest_request_metric_at = observation.timestamp
-                state.latest_request_model = observation.model
-                state.latest_request_body_bytes = observation.raw_body_bytes
-                state.latest_request_messages_bytes = observation.messages_bytes
-                state.latest_request_tools_bytes = observation.tools_bytes
-                state.context_guard_level = observation.level
-                state.active_context_guard_level = observation.level
-
-                if observation.level == "hard_limit":
-                    state.context_guard_triggered_at = self.utc_now_iso()
-                    state.context_rotation_count += 1
-                    context_guard_error = (
-                        "Context guard stopped the current Claude session at "
-                        f"{observation.raw_body_bytes:,} request bytes "
-                        f"(hard limit {state.context_hard_limit_bytes:,}). "
-                        "A fresh-session finalizer will inspect and close the stage."
-                    )
-                    state.last_error = context_guard_error
-                    save_autonomous_state(state, task_directory)
-                    return "context_guard"
-
-            save_autonomous_state(state, task_directory)
-            return None
-
-        # 所有调用路径统一注入当前环境能力和结构化结果协议。
-        capability_prompt = (
-            render_environment_capabilities_prompt(
-                current_capabilities,
-                previous_capabilities,
-            )
-        )
-        effective_prompt = (
-            prompt.rstrip()
-            + "\n\n"
-            + capability_prompt
-        )
+        stage_prompt_parts: list[str] = []
 
         if append_stage_result_contract:
-            effective_prompt += (
-                "\n\n"
-                + _structured_stage_result_contract(
+            stage_prompt_parts.append(
+                _structured_stage_result_contract(
                     repository_path,
                     expected_stage_number=(
                         expected_stage_number
@@ -372,122 +251,131 @@ class StageExecutionService:
             and state.plan_required
             and state.current_plan_stage_id is not None
         ):
-            effective_prompt += (
-                "\n\nPersistent plan stage for this invocation: "
+            stage_prompt_parts.append(
+                "Persistent plan stage for this invocation: "
                 f"{state.current_plan_stage_id}. The STAGE_RESULT "
                 "summary and verification must describe this stage "
                 "only. Do not edit runtime status fields in "
                 "PLAN.json; the orchestrator owns them.\n"
             )
 
+        post_capability_prompt = (
+            "\n\n".join(stage_prompt_parts)
+            if stage_prompt_parts
+            else None
+        )
+
+        invocation = AutonomousInvocationService(
+            runtime=runtime,
+            utc_now_iso=self.utc_now_iso,
+            seconds_since=self.seconds_since,
+            repository_latest_mtime=(
+                self.repository_latest_mtime
+            ),
+        )
+
+        stage_invocation_started = False
+
+        def _mark_stage_invocation_started() -> None:
+            nonlocal stage_invocation_started
+
+            # Preserve the historical Stage lifecycle boundary: environment
+            # and runner setup happen before the Stage becomes running.
+            state.status = "running"
+            state.failure_kind = None
+            state.last_error = None
+
+            save_autonomous_state(
+                state,
+                task_directory,
+            )
+
+            stage_invocation_started = True
+
         try:
-            outcome = runner.run(
-                effective_prompt,
-                json_schema=json_schema,
+            invocation_result = invocation.run(
+                state=state,
                 max_turns=max_turns,
+                prompt=prompt,
+                call_kind=call_kind,
                 resume_session_id=resume_session_id,
-                effort=state.effort,
+                json_schema=json_schema,
                 permission_mode=permission_mode,
                 allowed_tools=allowed_tools,
-                task_id=state.task_id,
                 node_name=node_name,
-                timeout_seconds=WRITE_CLAUDE_TIMEOUT_SECONDS,
+                post_capability_prompt=(
+                    post_capability_prompt
+                ),
                 metadata={
-                    "call_kind": call_kind,
-                    "active_call_sequence": (
-                        state.active_call_sequence
-                    ),
                     "expected_stage_number": (
                         expected_stage_number
                     ),
-                    "resume_session_id": resume_session_id,
                     "stage_result_contract_enabled": (
                         append_stage_result_contract
                     ),
-                    "structured_output_enabled": (
-                        json_schema is not None
-                    ),
                 },
-                process_started_callback=_process_started,
-                process_monitor_callback=(
-                    _process_monitor if context_monitor is not None else None
+                before_active_call=(
+                    _mark_stage_invocation_started
                 ),
-                process_monitor_interval_seconds=state.context_poll_seconds,
             )
         except BaseException as exc:
-            # Ctrl+C / 进程级异常也要清理 running 标志，避免留下假运行状态。
-            state.active_call = False
-            state.active_call_pid = None
-            state.active_call_kind = None
-            state.active_context_guard_level = None
-            state.active_resume_session_id = None
-            state.active_claude_executable = None
-            state.orchestrator_pid = None
-            state.last_call_completed_at = self.utc_now_iso()
-            state.last_call_kind = call_kind
-            if isinstance(exc, KeyboardInterrupt):
+            # Setup failures occurred outside the historical runner.run
+            # exception boundary and therefore remain untouched.
+            if not stage_invocation_started:
+                raise
+
+            # Invocation-level cleanup has already happened. Preserve the
+            # historical Stage failure semantics for an invocation that
+            # actually started.
+            if isinstance(
+                exc,
+                KeyboardInterrupt,
+            ):
                 state.status = "paused"
                 state.last_stage_result = "interrupted"
-                state.last_error = "Claude call interrupted by user"
+                state.last_error = (
+                    "Claude call interrupted by user"
+                )
             else:
                 state.status = "blocked"
                 state.failure_kind = "process_error"
-                state.last_stage_result = "error:process_error"
-                state.last_error = f"orchestrator call failed: {exc}"[:500]
-            save_autonomous_state(state, task_directory)
+                state.last_stage_result = (
+                    "error:process_error"
+                )
+                state.last_error = (
+                    f"orchestrator call failed: {exc}"
+                )[:500]
+
+            save_autonomous_state(
+                state,
+                task_directory,
+            )
             raise
+
+        outcome = invocation_result.outcome
+        context_guard_error = (
+            invocation_result.context_guard_error
+        )
 
         result_text = outcome.result.result or ""
         failure_kind = outcome.result.failure_kind
 
-        def _record_call_completion_metadata() -> None:
-            if outcome.result.session_id is not None:
-                if call_kind == "finalizer":
-                    state.last_finalizer_session_id = (
-                        outcome.result.session_id
-                    )
-                elif call_kind == "completion_audit":
-                    state.last_completion_audit_session_id = (
-                        outcome.result.session_id
-                    )
-                else:
-                    state.last_development_session_id = (
-                        outcome.result.session_id
-                    )
+        def _record_stage_session_attribution() -> None:
+            if outcome.result.session_id is None:
+                return
 
-            state.active_call = False
-            state.active_call_pid = None
-            state.active_call_kind = None
-            state.active_context_guard_level = None
-            state.active_resume_session_id = None
-            state.active_claude_executable = None
-            state.orchestrator_pid = None
-            state.last_call_completed_at = self.utc_now_iso()
-            state.last_call_kind = call_kind
-            state.last_call_duration_seconds = (
-                outcome.result.duration_seconds
-            )
-            state.last_call_terminal_reason = (
-                outcome.result.terminal_reason
-            )
-            state.last_call_num_turns = (
-                outcome.result.num_turns
-            )
-            state.last_call_exit_code = (
-                outcome.result.exit_code
-            )
-            state.last_call_attempt_count = (
-                outcome.attempt_count
-            )
-            state.last_call_retry_count = (
-                outcome.retry_count
-            )
-            state.last_call_retry_exhausted = (
-                outcome.retry_exhausted
-            )
-            state.last_call_retry_delays_seconds = list(
-                outcome.retry_delays_seconds
-            )
+            if call_kind == "finalizer":
+                state.last_finalizer_session_id = (
+                    outcome.result.session_id
+                )
+            elif call_kind == "completion_audit":
+                state.last_completion_audit_session_id = (
+                    outcome.result.session_id
+                )
+            else:
+                state.last_development_session_id = (
+                    outcome.result.session_id
+                )
 
         try:
             if outcome_resolver is None:
@@ -545,6 +433,7 @@ class StageExecutionService:
                     result_text=result_text,
                     failure_kind=resolver_failure_kind,
                     last_error=resolver_error,
+                    invocation_already_accounted=True,
                 )
 
                 if interrupted:
@@ -553,7 +442,7 @@ class StageExecutionService:
                     state.last_stage_result = "interrupted"
                     state.last_error = resolver_error
             finally:
-                _record_call_completion_metadata()
+                _record_stage_session_attribution()
                 save_autonomous_state(
                     state,
                     task_directory,
@@ -561,8 +450,15 @@ class StageExecutionService:
 
             raise
 
-        if effective_failure_kind == "context_limit" and context_guard_error is not None:
-            last_error = context_guard_error
+        if (
+            effective_failure_kind == "context_limit"
+            and context_guard_error is not None
+        ):
+            last_error = (
+                context_guard_error
+                + " A fresh-session finalizer will inspect "
+                "and close the stage."
+            )
 
         update_state_after_stage(
             state,
@@ -574,9 +470,10 @@ class StageExecutionService:
             result_text=result_text,
             failure_kind=effective_failure_kind,
             last_error=last_error,
+            invocation_already_accounted=True,
         )
 
-        _record_call_completion_metadata()
+        _record_stage_session_attribution()
 
         # 仅开发调用在瞬时 API 故障重试耗尽且已有 turns 时进入 recovery。
         # finalizer 自己失败时不得再次触发 recovery，避免无限恢复循环。

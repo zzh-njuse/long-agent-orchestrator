@@ -75,6 +75,7 @@ class AutonomousInvocationService:
         node_name: str = "autonomous_invocation",
         post_capability_prompt: str | None = None,
         metadata: dict[str, object] | None = None,
+        before_active_call: Callable[[], None] | None = None,
     ) -> AutonomousInvocationRunResult:
         """Execute one model call without applying Development Stage semantics."""
 
@@ -170,6 +171,9 @@ class AutonomousInvocationService:
                 "\n\n"
                 + post_capability_prompt.rstrip()
             )
+
+        if before_active_call is not None:
+            before_active_call()
 
         state.active_call_sequence += 1
         state.active_call = True
