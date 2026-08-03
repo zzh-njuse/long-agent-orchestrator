@@ -1475,6 +1475,47 @@ files do alter it.
 Phase 3D-0a establishes only this stability guard. It does not yet define how an
 isolated Phase B Claude cwd receives access to the product repository.
 
+### Phase 3D-0b-1 — Isolated access plumbing
+
+Claude Code 2.1.220 provides two invocation-level controls required for the
+Phase B isolation boundary:
+
+    --safe-mode
+    --add-dir <directories...>
+
+The stage-neutral invocation stack exposes these as optional parameters:
+
+    safe_mode: bool = False
+    additional_directories: Sequence[Path] | None = None
+
+They are forwarded through:
+
+    AutonomousInvocationService
+        ↓
+    BudgetedClaudeRunner
+        ↓
+    LoggedClaudeRunner
+        ↓
+    ClaudeRunner
+
+Existing callers retain their previous behavior because both options default to
+disabled.
+
+For Phase B, the intended later invocation profile is:
+
+    cwd = Controller-owned phase-b-workspace
+    safe_mode = true
+    additional_directories = product repository
+    tools = explicit audit tool surface
+
+`safe_mode` is required because product-repository access must not implicitly
+turn the independent Auditor into a Development session by loading project
+customization such as `CLAUDE.md`, skills, plugins, hooks, MCP configuration, or
+custom agents.
+
+This step provides invocation plumbing only. It does not yet create the Phase B
+workspace or invoke the Auditor.
+
 ### Phase 3D — Phase B independent execution
 
 Run a fresh auditing session against the frozen Project Snapshot.

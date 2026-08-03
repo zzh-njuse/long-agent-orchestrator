@@ -213,6 +213,8 @@ class ClaudeRunner:
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
         available_tools: Sequence[str] | None = None,
+        safe_mode: bool = False,
+        additional_directories: Sequence[Path] | None = None,
         process_started_callback: Callable[[int], None] | None = None,
         process_monitor_callback: Callable[[int], str | None] | None = None,
         process_monitor_interval_seconds: float = 1.0,
@@ -289,6 +291,58 @@ class ClaudeRunner:
             else None
         )
 
+        normalized_additional_directories: tuple[
+            Path,
+            ...
+        ] = ()
+
+        if additional_directories is not None:
+            directories: list[
+                Path
+            ] = []
+            seen_directories: set[
+                Path
+            ] = set()
+
+            for directory in additional_directories:
+                candidate = (
+                    Path(directory)
+                    .expanduser()
+                )
+
+                try:
+                    resolved = candidate.resolve(
+                        strict=True
+                    )
+                except FileNotFoundError as exc:
+                    raise ValueError(
+                        "Additional directory does not exist: "
+                        f"{candidate}"
+                    ) from exc
+
+                if not resolved.is_dir():
+                    raise ValueError(
+                        "Additional directory is not a directory: "
+                        f"{resolved}"
+                    )
+
+                if resolved in seen_directories:
+                    raise ValueError(
+                        "Additional directories must not contain duplicates: "
+                        f"{resolved}"
+                    )
+
+                seen_directories.add(
+                    resolved
+                )
+                directories.append(
+                    resolved
+                )
+
+            normalized_additional_directories = tuple(
+                directories
+            )
+
         effective_timeout = timeout_seconds if timeout_seconds is not None else self.timeout_seconds
 
         if permission_mode is not None:
@@ -313,6 +367,22 @@ class ClaudeRunner:
                     "--tools",
                     ",".join(normalized_available_tools),
                 ]
+            )
+
+        if safe_mode:
+            command.append(
+                "--safe-mode"
+            )
+
+        if normalized_additional_directories:
+            command.append(
+                "--add-dir"
+            )
+            command.extend(
+                str(directory)
+                for directory in (
+                    normalized_additional_directories
+                )
             )
 
         started_at = time.monotonic()

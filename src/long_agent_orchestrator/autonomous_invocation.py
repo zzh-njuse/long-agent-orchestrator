@@ -73,6 +73,8 @@ class AutonomousInvocationService:
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
         available_tools: Sequence[str] | None = None,
+        safe_mode: bool = False,
+        additional_directories: Sequence[Path] | None = None,
         include_environment_capabilities: bool = True,
         working_directory: Path | None = None,
         node_name: str = "autonomous_invocation",
@@ -375,6 +377,14 @@ class AutonomousInvocationService:
             "environment_capabilities_included": (
                 include_environment_capabilities
             ),
+            "safe_mode": safe_mode,
+            "additional_directories": [
+                str(directory)
+                for directory in (
+                    additional_directories
+                    or ()
+                )
+            ],
         }
 
         try:
@@ -391,6 +401,10 @@ class AutonomousInvocationService:
                 ),
                 allowed_tools=allowed_tools,
                 available_tools=available_tools,
+                safe_mode=safe_mode,
+                additional_directories=(
+                    additional_directories
+                ),
                 task_id=state.task_id,
                 node_name=node_name,
                 timeout_seconds=(

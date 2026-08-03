@@ -46,6 +46,8 @@ class LoggedClaudeRunner:
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
         available_tools: Sequence[str] | None = None,
+        safe_mode: bool = False,
+        additional_directories: Sequence[Path] | None = None,
         process_started_callback: Callable[[int], None] | None = None,
         process_monitor_callback: Callable[[int], str | None] | None = None,
         process_monitor_interval_seconds: float = 1.0,
@@ -60,6 +62,10 @@ class LoggedClaudeRunner:
             permission_mode=permission_mode,
             allowed_tools=allowed_tools,
             available_tools=available_tools,
+            safe_mode=safe_mode,
+            additional_directories=(
+                additional_directories
+            ),
             process_started_callback=process_started_callback,
             process_monitor_callback=process_monitor_callback,
             process_monitor_interval_seconds=process_monitor_interval_seconds,

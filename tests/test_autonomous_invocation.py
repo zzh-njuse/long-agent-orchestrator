@@ -728,3 +728,193 @@ def test_stage_neutral_invocation_can_skip_capability_probe(
         "## Current environment capabilities"
         not in command_text
     )
+
+def test_stage_neutral_invocation_can_use_safe_mode_and_add_dir(
+    tmp_path: Path,
+) -> None:
+    repository = (
+        tmp_path
+        / "repository"
+    )
+    task_directory = (
+        tmp_path
+        / "task"
+    )
+    workspace = (
+        tmp_path
+        / "audit-workspace"
+    )
+
+    repository.mkdir()
+    task_directory.mkdir()
+    workspace.mkdir()
+
+    captured = (
+        tmp_path
+        / "arguments.json"
+    )
+    executable = (
+        tmp_path
+        / "fake-claude.py"
+    )
+
+    _write_fake_claude(
+        executable=executable,
+        captured_arguments=captured,
+    )
+
+    _service(
+        repository=repository,
+        task_directory=task_directory,
+        executable=executable,
+    ).run(
+        state=_state(
+            repository
+        ),
+        max_turns=3,
+        prompt=(
+            "Audit the product without "
+            "loading project customization."
+        ),
+        call_kind=(
+            "task_audit_phase_b"
+        ),
+        resume_session_id=None,
+        permission_mode="default",
+        allowed_tools=(
+            "Read",
+            "Glob",
+            "Grep",
+        ),
+        available_tools=(
+            "Read",
+            "Glob",
+            "Grep",
+        ),
+        safe_mode=True,
+        additional_directories=(
+            repository,
+        ),
+        include_environment_capabilities=False,
+        working_directory=workspace,
+        node_name=(
+            "task_audit_phase_b"
+        ),
+    )
+
+    arguments = json.loads(
+        captured.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert "--safe-mode" in arguments
+    assert "--add-dir" in arguments
+
+    add_dir_index = (
+        arguments.index(
+            "--add-dir"
+        )
+        + 1
+    )
+
+    assert (
+        arguments[
+            add_dir_index
+        ]
+        == str(
+            repository.resolve()
+        )
+    )
+
+    assert "--tools" in arguments
+    assert (
+        arguments[
+            arguments.index(
+                "--tools"
+            )
+            + 1
+        ]
+        == "Read,Glob,Grep"
+    )
+
+
+def test_claude_runner_rejects_missing_additional_directory(
+    tmp_path: Path,
+) -> None:
+    from long_agent_orchestrator.claude_runner import (
+        ClaudeRunner,
+    )
+
+    runner = ClaudeRunner(
+        working_directory=tmp_path,
+        executable="/missing/claude",
+        timeout_seconds=5,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "Additional directory "
+            "does not exist"
+        ),
+    ):
+        runner.run(
+            "Audit the product.",
+            safe_mode=True,
+            additional_directories=(
+                tmp_path
+                / "missing-product",
+            ),
+        )
+
+def test_stage_neutral_invocation_defaults_do_not_enable_audit_isolation_flags(
+    tmp_path: Path,
+) -> None:
+    repository = (
+        tmp_path
+        / "repository"
+    )
+    task_directory = (
+        tmp_path
+        / "task"
+    )
+
+    repository.mkdir()
+    task_directory.mkdir()
+
+    captured = (
+        tmp_path
+        / "arguments.json"
+    )
+    executable = (
+        tmp_path
+        / "fake-claude.py"
+    )
+
+    _write_fake_claude(
+        executable=executable,
+        captured_arguments=captured,
+    )
+
+    _service(
+        repository=repository,
+        task_directory=task_directory,
+        executable=executable,
+    ).run(
+        state=_state(
+            repository
+        ),
+        max_turns=3,
+        prompt="Ordinary invocation.",
+        call_kind="development",
+    )
+
+    arguments = json.loads(
+        captured.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert "--safe-mode" not in arguments
+    assert "--add-dir" not in arguments

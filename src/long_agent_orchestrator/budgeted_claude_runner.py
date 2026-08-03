@@ -158,6 +158,8 @@ class BudgetedClaudeRunner:
         permission_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
         available_tools: Sequence[str] | None = None,
+        safe_mode: bool = False,
+        additional_directories: Sequence[Path] | None = None,
         task_id: str | None = None,
         node_name: str | None = None,
         metadata: dict[str, object] | None = None,
@@ -226,6 +228,10 @@ class BudgetedClaudeRunner:
                 permission_mode=permission_mode,
                 allowed_tools=allowed_tools,
                 available_tools=available_tools,
+                safe_mode=safe_mode,
+                additional_directories=(
+                    additional_directories
+                ),
                 task_id=task_id,
                 node_name=node_name,
                 metadata=attempt_metadata,
