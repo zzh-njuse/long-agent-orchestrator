@@ -74,6 +74,7 @@ class AutonomousInvocationService:
         allowed_tools: Sequence[str] | None = None,
         available_tools: Sequence[str] | None = None,
         include_environment_capabilities: bool = True,
+        working_directory: Path | None = None,
         node_name: str = "autonomous_invocation",
         post_capability_prompt: str | None = None,
         metadata: dict[str, object] | None = None,
@@ -95,6 +96,11 @@ class AutonomousInvocationService:
         )
         claude_executable = (
             runtime.claude_executable
+        )
+        invocation_working_directory = (
+            repository_path
+            if working_directory is None
+            else working_directory
         )
 
         current_capabilities = (
@@ -131,13 +137,22 @@ class AutonomousInvocationService:
             task_directory,
         )
 
-        runner = runtime.create_runner(
-            state
+        runner = (
+            runtime.create_runner(
+                state
+            )
+            if working_directory is None
+            else runtime.create_runner(
+                state,
+                working_directory=(
+                    invocation_working_directory
+                ),
+            )
         )
 
         last_repository_mtime = (
             self.repository_latest_mtime(
-                repository_path
+                invocation_working_directory
             )
         )
 
@@ -233,7 +248,7 @@ class AutonomousInvocationService:
 
             current_repository_mtime = (
                 self.repository_latest_mtime(
-                    repository_path
+                    invocation_working_directory
                 )
             )
 

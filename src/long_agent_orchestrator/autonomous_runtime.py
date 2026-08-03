@@ -81,15 +81,27 @@ class AutonomousInvocationContext:
     def create_runner(
         self,
         state: AutonomousState,
+        *,
+        working_directory: Path | None = None,
     ) -> BudgetedClaudeRunner:
-        """创建 Runner，并恢复当前任务已经消耗的预算。"""
+        """创建 Runner，并恢复当前任务已经消耗的预算。
+
+        ``working_directory`` is a per-invocation override. When omitted,
+        existing Development behavior continues to use ``repository_path``.
+        """
         self.logs_directory.mkdir(
             parents=True,
             exist_ok=True,
         )
 
+        effective_working_directory = (
+            self.repository_path
+            if working_directory is None
+            else working_directory
+        )
+
         runner = BudgetedClaudeRunner(
-            working_directory=self.repository_path,
+            working_directory=effective_working_directory,
             run_directory=self.logs_directory,
             executable=self.claude_executable,
             limits=EFFECT_FIRST_LIMITS,

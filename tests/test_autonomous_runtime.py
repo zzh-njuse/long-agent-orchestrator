@@ -82,6 +82,84 @@ def test_create_runner_uses_runtime_paths_and_restores_budget(
     assert kwargs["limits"] is runtime_module.EFFECT_FIRST_LIMITS
 
 
+def test_create_runner_accepts_working_directory_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: dict[str, Any] = {}
+
+    class FakeRunner:
+        def __init__(
+            self,
+            **kwargs: object,
+        ) -> None:
+            created["kwargs"] = kwargs
+
+        def restore_usage(
+            self,
+            usage: object,
+        ) -> None:
+            created["usage"] = usage
+
+    monkeypatch.setattr(
+        runtime_module,
+        "BudgetedClaudeRunner",
+        FakeRunner,
+    )
+
+    task_directory = (
+        tmp_path / "task"
+    )
+    repository_path = (
+        tmp_path / "repository"
+    )
+    isolated = (
+        tmp_path / "isolated"
+    )
+    isolated.mkdir()
+
+    runtime = AutonomousInvocationContext(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable="fake-claude",
+    )
+
+    budget_usage = {
+        "total_tokens": 123,
+    }
+    state = cast(
+        AutonomousState,
+        SimpleNamespace(
+            budget_usage=budget_usage,
+        ),
+    )
+
+    runner = runtime.create_runner(
+        state,
+        working_directory=isolated,
+    )
+
+    assert isinstance(
+        runner,
+        FakeRunner,
+    )
+
+    kwargs = cast(
+        dict[str, object],
+        created["kwargs"],
+    )
+
+    assert (
+        kwargs["working_directory"]
+        == isolated
+    )
+    assert (
+        kwargs["run_directory"]
+        == task_directory / "logs"
+    )
+    assert created["usage"] is budget_usage
+
+
 def test_create_context_monitor_returns_none_when_disabled(
     tmp_path: Path,
 ) -> None:
