@@ -259,13 +259,37 @@ During this phase the Auditor should not initially receive:
 - generated requirement matrices;
 - existing test success summaries.
 
-The Auditor determines what observable behavior would provide sufficient evidence for each requirement.
+The Auditor determines an initial set of checks that may provide useful evidence for each requirement.
 
 This phase does not rewrite or reinterpret the authoritative requirement into a replacement requirement source.
 
 Any audit plan produced here is only an internal verification plan.
 
 The original frozen requirement text remains authoritative.
+
+The Phase A audit plan is not an immutable test contract.
+
+A check proposed before implementation is visible may later turn out to be irrelevant,
+redundant, or superseded by a stronger verification method.
+
+However, a Phase A check MUST NOT silently disappear after the Auditor sees the
+implementation.
+
+Every planned check must eventually receive an explicit disposition such as:
+
+    executed
+    not_applicable
+    redundant
+    superseded
+
+If a check is not executed, the Auditor must record why.
+
+The Auditor may also add new checks during implementation inspection when new risks,
+edge cases, integration paths, or stronger verification opportunities are discovered.
+
+This rule exists to prevent implementation knowledge from silently weakening the
+original audit plan without forcing the Auditor to execute low-quality checks created
+during requirement-first analysis.
 
 ---
 
@@ -597,7 +621,189 @@ It does not prove that those tests accurately represent all authoritative requir
 
 ---
 
-## 22. Design still to complete
+## 22. Auditor testing capabilities
+
+Task Auditor quality should not depend only on the model inventing verification
+procedures from scratch.
+
+The Auditor may be equipped with mature testing Skills, command-line tools, MCP
+servers, and other domain-specific verification capabilities.
+
+Examples may include:
+
+- browser automation;
+- real keyboard and mouse interaction;
+- browser console inspection;
+- network inspection;
+- browser tracing;
+- screenshots;
+- performance measurement;
+- accessibility inspection;
+- API and CLI testing;
+- project-native test frameworks.
+
+These capabilities have a strictly limited role.
+
+They may help the Auditor determine:
+
+    How can I test this requirement effectively?
+
+They do not have authority to determine:
+
+    What does the user actually require?
+
+The frozen authoritative Requirement remains the semantic authority.
+
+A testing Skill, MCP server, or external testing product MUST NOT replace the
+authoritative requirement with its own generated or normalized requirement model.
+
+If an external tool internally creates a second PRD or requirement interpretation,
+that representation cannot become authoritative for Task Audit.
+
+---
+
+## 23. Skills versus tools
+
+The architecture distinguishes testing guidance from execution capability.
+
+Testing Skills provide procedural knowledge such as:
+
+- how to exercise a real user interaction;
+- what failure paths to inspect;
+- how to collect useful debugging evidence;
+- how to inspect browser console and network behavior;
+- how to preserve screenshots or traces;
+- how to perform adversarial or exploratory testing.
+
+Tools and MCP servers provide execution capability such as:
+
+- opening and controlling a browser;
+- clicking, dragging, double-clicking, and typing;
+- running test commands;
+- inspecting network traffic;
+- reading console output;
+- collecting performance traces.
+
+The Task Auditor Contract remains responsible for deciding whether the collected
+evidence is sufficient for a requirement verdict.
+
+In simplified form:
+
+    Authoritative Requirement
+            ↓
+    Task Auditor Contract
+    decides what must be proven
+            ↓
+    Testing Skills
+    guide how to investigate
+            ↓
+    Tools / MCP
+    perform the actual operations
+
+Neither a Skill nor a Tool grants `verified` status.
+
+---
+
+## 24. Initial browser-testing tool strategy
+
+For browser-based projects, the initial implementation should prefer a small,
+controlled tool set rather than loading many overlapping testing systems.
+
+The initial candidates are:
+
+    Playwright CLI / Playwright testing guidance
+    Chrome DevTools MCP / Chrome DevTools testing guidance
+
+Their intended roles are complementary.
+
+Playwright-oriented capabilities are primarily useful for:
+
+- real user interaction;
+- navigation;
+- clicking;
+- double-clicking;
+- dragging;
+- keyboard interaction;
+- deterministic E2E behavior;
+- screenshots and traces.
+
+Chrome DevTools-oriented capabilities are primarily useful for:
+
+- browser console inspection;
+- network inspection;
+- runtime diagnostics;
+- page state inspection;
+- performance analysis.
+
+These are optional capabilities selected according to project type.
+
+A non-browser project does not need browser-testing tools.
+
+The Auditor tool configuration must remain project-appropriate rather than
+hard-coded to Web applications.
+
+---
+
+## 25. Auditor write boundary
+
+The Task Auditor must not modify the real product implementation while auditing it.
+
+The audited project snapshot is read-only from the Auditor's product-correction
+perspective.
+
+The Auditor may write only to its dedicated Audit Workspace for purposes such as:
+
+- temporary audit tests;
+- verification scripts;
+- generated test data;
+- screenshots;
+- traces;
+- reports;
+- other audit artifacts.
+
+Audit-only modifications must not silently flow back into the Development
+worktree.
+
+If the Auditor discovers a product defect, it records evidence and a verdict.
+
+Repair belongs to the later Development/Repair cycle.
+
+---
+
+## 26. Audit-plan check lifecycle
+
+Each Phase A planned check receives a stable check ID for the current Audit Cycle.
+
+A check may finish with one of the following dispositions:
+
+    executed
+    not_applicable
+    redundant
+    superseded
+
+`executed` means the check was actually performed.
+
+`not_applicable` means later evidence established that the check does not apply to
+the authoritative requirement or task scope.
+
+`redundant` means another completed check establishes the same intended evidence
+without weakening verification.
+
+`superseded` means a stronger or more direct check replaced the original check.
+
+For every non-executed disposition, a reason is mandatory.
+
+The Auditor may create additional checks during Phase B.
+
+A non-executed Phase A check does not itself block requirement verification when its
+disposition and reason are valid.
+
+Whether the total evidence is sufficient for `verified` is governed by the
+separate Auditor verdict rules.
+
+---
+
+## 27. Design still to complete
 
 The following parts remain intentionally unresolved:
 
