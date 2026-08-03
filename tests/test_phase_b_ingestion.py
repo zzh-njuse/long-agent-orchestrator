@@ -862,3 +862,195 @@ def test_terminal_claim_can_be_preflighted_but_is_not_accepted_as_completion(
         "checked",
         "checked",
     ]
+
+
+def test_duplicate_check_result_targets_are_rejected_as_one_batch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": (
+                        "not_applicable"
+                    ),
+                    "disposition_reason": (
+                        "First disposition."
+                    ),
+                    "related_check_ids": [],
+                    "outcome": None,
+                    "evidence_ids": [],
+                },
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": (
+                        "not_applicable"
+                    ),
+                    "disposition_reason": (
+                        "Second disposition."
+                    ),
+                    "related_check_ids": [],
+                    "outcome": None,
+                    "evidence_ids": [],
+                },
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    duplicate_issues = [
+        issue
+        for issue in (
+            exc_info.value.issues
+        )
+        if issue.type
+        == "duplicate_check_result_proposal"
+    ]
+
+    assert len(
+        duplicate_issues
+    ) == 2
+
+
+def test_observation_and_result_for_same_check_cannot_share_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                {
+                    "check_id": "CHK-000001",
+                    "evidence_type": (
+                        "static_inspection"
+                    ),
+                    "result": "supports",
+                    "summary": (
+                        "Inspected implementation."
+                    ),
+                    "details": {},
+                    "artifacts": [],
+                }
+            ],
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": (
+                        "not_applicable"
+                    ),
+                    "disposition_reason": (
+                        "Final disposition."
+                    ),
+                    "related_check_ids": [],
+                    "outcome": None,
+                    "evidence_ids": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    assert (
+        "observation_result_same_turn"
+        in {
+            issue.type
+            for issue in (
+                exc_info.value.issues
+            )
+        }
+    )
+
+
+def test_static_inspection_cannot_claim_execution_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                {
+                    "check_id": "CHK-000001",
+                    "evidence_type": (
+                        "static_inspection"
+                    ),
+                    "result": (
+                        "execution_error"
+                    ),
+                    "summary": (
+                        "Invalid result kind."
+                    ),
+                    "details": {},
+                    "artifacts": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    assert [
+        issue.type
+        for issue in (
+            exc_info.value.issues
+        )
+    ] == [
+        "invalid_static_inspection_result",
+    ]

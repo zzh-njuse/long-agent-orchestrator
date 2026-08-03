@@ -80,6 +80,9 @@ PhaseBPreflightIssueType = Literal[
     "unknown_check",
     "check_already_finalized",
     "unsupported_observation_evidence_type",
+    "invalid_static_inspection_result",
+    "duplicate_check_result_proposal",
+    "observation_result_same_turn",
     "controlled_execution_not_available",
     "executed_result_not_available",
     "unknown_related_check",
@@ -575,6 +578,28 @@ def preflight_phase_b_turn(
         ResolvedPhaseBCheckResultProposal
     ] = []
 
+    result_target_counts: dict[
+        str,
+        int,
+    ] = {}
+
+    for result_proposal in (
+        turn.check_result_proposals
+    ):
+        result_target_counts[
+            result_proposal.check_id
+        ] = (
+            result_target_counts.get(
+                result_proposal.check_id,
+                0,
+            )
+            + 1
+        )
+
+    result_target_ids = set(
+        result_target_counts
+    )
+
     for index, added_proposal in enumerate(
         turn.add_check_proposals,
         start=1,
@@ -719,6 +744,59 @@ def preflight_phase_b_turn(
                 )
             )
 
+        if (
+            observation.evidence_type
+            == "static_inspection"
+            and observation.result
+            == "execution_error"
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind="observation",
+                    action_index=index,
+                    type=(
+                        "invalid_static_inspection_result"
+                    ),
+                    check_id=(
+                        observation.check_id
+                    ),
+                    requirement_id=(
+                        authoritative
+                        .requirement_id
+                    ),
+                    detail=(
+                        "static_inspection cannot "
+                        "produce execution_error"
+                    ),
+                )
+            )
+
+        if (
+            observation.check_id
+            in result_target_ids
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind="observation",
+                    action_index=index,
+                    type=(
+                        "observation_result_same_turn"
+                    ),
+                    check_id=(
+                        observation.check_id
+                    ),
+                    requirement_id=(
+                        authoritative
+                        .requirement_id
+                    ),
+                    detail=(
+                        "new Task-Auditor Evidence "
+                        "cannot be referenced by a "
+                        "same-turn immutable Check Result"
+                    ),
+                )
+            )
+
         resolved_observations.append(
             ResolvedPhaseBObservation(
                 requirement_id=(
@@ -833,6 +911,34 @@ def preflight_phase_b_turn(
             authoritative
             .requirement_id
         )
+
+        if (
+            result_target_counts[
+                result_proposal.check_id
+            ]
+            > 1
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=index,
+                    type=(
+                        "duplicate_check_result_proposal"
+                    ),
+                    check_id=(
+                        result_proposal.check_id
+                    ),
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    detail=(
+                        "one candidate turn may "
+                        "finalize each Check at most once"
+                    ),
+                )
+            )
 
         if _check_is_finalized(
             task_directory=(

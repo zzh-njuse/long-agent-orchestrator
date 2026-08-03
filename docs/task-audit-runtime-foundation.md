@@ -1666,6 +1666,21 @@ Current supported preflight behavior:
             Project Snapshot
         do not persist Check Result yet
 
+Additional whole-turn invariants:
+
+    one Check may receive at most one
+    check_result_proposal per candidate turn
+
+    an observation and immutable Check Result
+    for the same Check may not share one turn
+
+    static_inspection may not claim
+    result=execution_error
+
+These rules prevent batch-internal persistence conflicts and prevent newly
+created Task-Auditor Evidence from becoming immediately orphaned behind an
+immutable same-turn Check Result.
+
 Current explicit non-support:
 
     execution_request
