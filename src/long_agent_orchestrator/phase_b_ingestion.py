@@ -1,0 +1,998 @@
+"""Controller-side preflight for candidate Task Audit Phase B turns.
+
+A Phase B turn is non-authoritative model output.
+
+Before any candidate action may mutate authoritative audit runtime state, the
+Controller preflights the entire turn against:
+
+- the current Audit Cycle;
+- the frozen Requirement Revision;
+- the complete current-cycle Check universe;
+- existing Evidence bindings;
+- immutable Check Result state;
+- the current Project Snapshot.
+
+This module performs no authoritative persistence.
+
+The purpose of this boundary is batch atomicity at the protocol layer: one bad
+action rejects the whole candidate turn before any CHK, EVID, or Check Result
+artifact can be created.
+
+Controlled execution is intentionally not implemented here. Therefore:
+
+- static-inspection observations are eligible for preflight;
+- execution requests are rejected as not-yet-supported;
+- executed Check Result proposals are rejected as not-yet-supported.
+
+A later persistence layer may consume only a successfully returned preflight
+result.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from long_agent_orchestrator.audit_plan import (
+    AuditPlanDocument,
+    AuditPlanValidationIssue,
+    load_audit_plan,
+    validate_check_spec_against_requirement,
+)
+from long_agent_orchestrator.audit_runtime import (
+    load_audit_context,
+)
+from long_agent_orchestrator.audit_snapshot_guard import (
+    assert_audit_cycle_snapshot_current,
+)
+from long_agent_orchestrator.check_result import (
+    check_result_path,
+)
+from long_agent_orchestrator.evidence_store import (
+    EvidenceStoreError,
+    load_evidence,
+)
+from long_agent_orchestrator.phase_b_check_registry import (
+    PhaseBAddedCheckDocument,
+    list_phase_b_added_checks,
+)
+from long_agent_orchestrator.phase_b_protocol import (
+    CandidateCheckResultProposal,
+    CandidatePhaseBAddedCheck,
+    CandidatePhaseBTurn,
+    CandidateTaskAuditorObservation,
+)
+from long_agent_orchestrator.requirement_revision import (
+    parse_frozen_requirement_revision,
+)
+
+PhaseBPreflightActionKind = Literal[
+    "add_check_proposal",
+    "observation",
+    "execution_request",
+    "check_result_proposal",
+]
+
+PhaseBPreflightIssueType = Literal[
+    "unknown_requirement",
+    "invalid_added_check_spec",
+    "unknown_check",
+    "check_already_finalized",
+    "unsupported_observation_evidence_type",
+    "controlled_execution_not_available",
+    "executed_result_not_available",
+    "unknown_related_check",
+    "invalid_evidence",
+    "evidence_requirement_mismatch",
+    "evidence_revision_mismatch",
+    "evidence_snapshot_mismatch",
+]
+
+
+class PhaseBPreflightError(
+    ValueError
+):
+    """Base error for Controller-side Phase B preflight."""
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class PhaseBPreflightIssue:
+    """One mechanically actionable candidate-turn preflight issue."""
+
+    action_kind: PhaseBPreflightActionKind
+    action_index: int
+    type: PhaseBPreflightIssueType
+    check_id: str | None = None
+    requirement_id: str | None = None
+    detail: str | None = None
+
+
+class PhaseBPreflightValidationError(
+    PhaseBPreflightError
+):
+    """The candidate Phase B turn cannot safely enter persistence."""
+
+    def __init__(
+        self,
+        issues: tuple[
+            PhaseBPreflightIssue,
+            ...
+        ],
+    ) -> None:
+        if not issues:
+            raise ValueError(
+                "PhaseBPreflightValidationError "
+                "requires at least one issue"
+            )
+
+        self.issues = issues
+
+        summary = "; ".join(
+            (
+                issue.type
+                + (
+                    f"[{issue.check_id}]"
+                    if issue.check_id
+                    else ""
+                )
+                + (
+                    f"[{issue.requirement_id}]"
+                    if (
+                        issue.requirement_id
+                        and issue.check_id is None
+                    )
+                    else ""
+                )
+            )
+            for issue in issues
+        )
+
+        super().__init__(
+            "Phase B preflight failed: "
+            + summary
+        )
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class ResolvedPhaseBObservation:
+    """Observation with Controller-resolved authoritative Requirement identity."""
+
+    requirement_id: str
+    candidate: CandidateTaskAuditorObservation
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class ResolvedPhaseBCheckResultProposal:
+    """Result proposal with Controller-resolved Requirement identity."""
+
+    requirement_id: str
+    candidate: CandidateCheckResultProposal
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class PhaseBPreflightResult:
+    """Successfully validated, still non-authoritative Phase B candidate turn."""
+
+    project_snapshot_id: str
+
+    add_check_proposals: tuple[
+        CandidatePhaseBAddedCheck,
+        ...
+    ]
+
+    observations: tuple[
+        ResolvedPhaseBObservation,
+        ...
+    ]
+
+    check_result_proposals: tuple[
+        ResolvedPhaseBCheckResultProposal,
+        ...
+    ]
+
+    phase_complete_requested: bool
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class _CurrentCheck:
+    requirement_id: str
+
+
+def _phase_a_check_universe(
+    plan: AuditPlanDocument,
+) -> dict[
+    str,
+    _CurrentCheck,
+]:
+    """Extract Controller-owned Phase A Check → Requirement bindings."""
+    result: dict[
+        str,
+        _CurrentCheck,
+    ] = {}
+
+    for (
+        requirement_id,
+        requirement_plan,
+    ) in plan.requirements.items():
+        for check in (
+            requirement_plan.checks
+        ):
+            if check.check_id in result:
+                raise PhaseBPreflightError(
+                    "duplicate Check identity "
+                    "in audit-plan.json: "
+                    f"{check.check_id}"
+                )
+
+            result[
+                check.check_id
+            ] = _CurrentCheck(
+                requirement_id=(
+                    requirement_id
+                )
+            )
+
+    return result
+
+
+def _current_check_universe(
+    *,
+    plan: AuditPlanDocument,
+    added_checks: tuple[
+        PhaseBAddedCheckDocument,
+        ...
+    ],
+) -> dict[
+    str,
+    _CurrentCheck,
+]:
+    """Combine frozen Phase A and Controller-registered Phase B Checks."""
+    result = (
+        _phase_a_check_universe(
+            plan
+        )
+    )
+
+    for added in added_checks:
+        check_id = (
+            added.check_id
+        )
+        requirement_id = (
+            added.requirement_id
+        )
+
+        if check_id in result:
+            raise PhaseBPreflightError(
+                "duplicate current-cycle "
+                "Check identity: "
+                f"{check_id}"
+            )
+
+        result[
+            check_id
+        ] = _CurrentCheck(
+            requirement_id=(
+                requirement_id
+            )
+        )
+
+    return result
+
+
+def _check_is_finalized(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    check_id: str,
+) -> bool:
+    path = check_result_path(
+        task_directory,
+        audit_cycle=audit_cycle,
+        check_id=check_id,
+    )
+
+    return path.exists()
+
+
+def _format_check_spec_issue(
+    issue: AuditPlanValidationIssue,
+) -> str:
+    clauses = tuple(
+        issue.clauses
+    )
+    field_name = (
+        issue.field_name
+    )
+
+    parts = [
+        str(
+            issue.type
+        ),
+    ]
+
+    if field_name:
+        parts.append(
+            f"field={field_name}"
+        )
+
+    if clauses:
+        parts.append(
+            "clauses="
+            + ",".join(
+                str(clause)
+                for clause in clauses
+            )
+        )
+
+    return "; ".join(
+        parts
+    )
+
+
+def _preflight_existing_evidence(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    check_id: str,
+    requirement_id: str,
+    requirement_revision_id: str,
+    project_snapshot_id: str,
+    evidence_ids: tuple[
+        str,
+        ...
+    ],
+    action_index: int,
+) -> list[
+    PhaseBPreflightIssue
+]:
+    issues: list[
+        PhaseBPreflightIssue
+    ] = []
+
+    for evidence_id in evidence_ids:
+        try:
+            evidence = load_evidence(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=(
+                    audit_cycle
+                ),
+                evidence_id=(
+                    evidence_id
+                ),
+            )
+        except (
+            EvidenceStoreError,
+            FileNotFoundError,
+        ) as exc:
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=(
+                        action_index
+                    ),
+                    type="invalid_evidence",
+                    check_id=check_id,
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    detail=(
+                        f"{evidence_id}: "
+                        f"{exc}"
+                    ),
+                )
+            )
+            continue
+
+        if (
+            evidence.requirement_id
+            != requirement_id
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=(
+                        action_index
+                    ),
+                    type=(
+                        "evidence_requirement_mismatch"
+                    ),
+                    check_id=check_id,
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    detail=(
+                        f"{evidence_id} belongs "
+                        "to requirement "
+                        f"{evidence.requirement_id}"
+                    ),
+                )
+            )
+
+        if (
+            evidence.requirement_revision_id
+            != requirement_revision_id
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=(
+                        action_index
+                    ),
+                    type=(
+                        "evidence_revision_mismatch"
+                    ),
+                    check_id=check_id,
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    detail=evidence_id,
+                )
+            )
+
+        if (
+            evidence.project_snapshot_id
+            != project_snapshot_id
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=(
+                        action_index
+                    ),
+                    type=(
+                        "evidence_snapshot_mismatch"
+                    ),
+                    check_id=check_id,
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    detail=evidence_id,
+                )
+            )
+
+    return issues
+
+
+def preflight_phase_b_turn(
+    *,
+    repository_path: Path,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    turn: CandidatePhaseBTurn,
+) -> PhaseBPreflightResult:
+    """Preflight one whole Phase B candidate turn without persistence.
+
+    Snapshot validity is asserted both before and after validation.
+
+    Any issue rejects the entire batch. This function never calls:
+
+        register_phase_b_added_check()
+        persist_evidence()
+        persist_check_result()
+    """
+    snapshot_before = (
+        assert_audit_cycle_snapshot_current(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+        )
+    )
+
+    context = load_audit_context(
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+    )
+
+    plan = load_audit_plan(
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+    )
+
+    added_checks = (
+        list_phase_b_added_checks(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
+    )
+
+    requirements = (
+        parse_frozen_requirement_revision(
+            task_directory=(
+                task_directory
+            ),
+            requirement_revision_id=(
+                context
+                .requirement_revision_id
+            ),
+        )
+    )
+
+    checks = (
+        _current_check_universe(
+            plan=plan,
+            added_checks=(
+                added_checks
+            ),
+        )
+    )
+
+    issues: list[
+        PhaseBPreflightIssue
+    ] = []
+
+    validated_added_checks: list[
+        CandidatePhaseBAddedCheck
+    ] = []
+
+    resolved_observations: list[
+        ResolvedPhaseBObservation
+    ] = []
+
+    resolved_results: list[
+        ResolvedPhaseBCheckResultProposal
+    ] = []
+
+    for index, added_proposal in enumerate(
+        turn.add_check_proposals,
+        start=1,
+    ):
+        requirement = requirements.get(
+            added_proposal.requirement_id
+        )
+
+        if requirement is None:
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "add_check_proposal"
+                    ),
+                    action_index=index,
+                    type=(
+                        "unknown_requirement"
+                    ),
+                    requirement_id=(
+                        added_proposal
+                        .requirement_id
+                    ),
+                )
+            )
+            continue
+
+        check_issues = (
+            validate_check_spec_against_requirement(
+                requirement_id=(
+                    added_proposal
+                    .requirement_id
+                ),
+                check_number=index,
+                check=(
+                    added_proposal
+                    .check_spec
+                ),
+                requirement=requirement,
+            )
+        )
+
+        if check_issues:
+            for check_issue in (
+                check_issues
+            ):
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind=(
+                            "add_check_proposal"
+                        ),
+                        action_index=index,
+                        type=(
+                            "invalid_added_check_spec"
+                        ),
+                        requirement_id=(
+                            added_proposal
+                            .requirement_id
+                        ),
+                        detail=(
+                            _format_check_spec_issue(
+                                check_issue
+                            )
+                        ),
+                    )
+                )
+
+            continue
+
+        validated_added_checks.append(
+            added_proposal
+        )
+
+    for index, observation in enumerate(
+        turn.observations,
+        start=1,
+    ):
+        authoritative = checks.get(
+            observation.check_id
+        )
+
+        if authoritative is None:
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind="observation",
+                    action_index=index,
+                    type="unknown_check",
+                    check_id=(
+                        observation.check_id
+                    ),
+                )
+            )
+            continue
+
+        if _check_is_finalized(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            check_id=(
+                observation.check_id
+            ),
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind="observation",
+                    action_index=index,
+                    type=(
+                        "check_already_finalized"
+                    ),
+                    check_id=(
+                        observation.check_id
+                    ),
+                    requirement_id=(
+                        authoritative
+                        .requirement_id
+                    ),
+                )
+            )
+
+        if (
+            observation.evidence_type
+            != "static_inspection"
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind="observation",
+                    action_index=index,
+                    type=(
+                        "unsupported_observation_evidence_type"
+                    ),
+                    check_id=(
+                        observation.check_id
+                    ),
+                    requirement_id=(
+                        authoritative
+                        .requirement_id
+                    ),
+                    detail=(
+                        observation
+                        .evidence_type
+                    ),
+                )
+            )
+
+        resolved_observations.append(
+            ResolvedPhaseBObservation(
+                requirement_id=(
+                    authoritative
+                    .requirement_id
+                ),
+                candidate=observation,
+            )
+        )
+
+    for index, request in enumerate(
+        turn.execution_requests,
+        start=1,
+    ):
+        authoritative = checks.get(
+            request.check_id
+        )
+
+        if authoritative is None:
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "execution_request"
+                    ),
+                    action_index=index,
+                    type="unknown_check",
+                    check_id=(
+                        request.check_id
+                    ),
+                )
+            )
+        else:
+            if _check_is_finalized(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                check_id=(
+                    request.check_id
+                ),
+            ):
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind=(
+                            "execution_request"
+                        ),
+                        action_index=index,
+                        type=(
+                            "check_already_finalized"
+                        ),
+                        check_id=(
+                            request.check_id
+                        ),
+                        requirement_id=(
+                            authoritative
+                            .requirement_id
+                        ),
+                    )
+                )
+
+        issues.append(
+            PhaseBPreflightIssue(
+                action_kind=(
+                    "execution_request"
+                ),
+                action_index=index,
+                type=(
+                    "controlled_execution_not_available"
+                ),
+                check_id=(
+                    request.check_id
+                ),
+                requirement_id=(
+                    None
+                    if authoritative is None
+                    else (
+                        authoritative
+                        .requirement_id
+                    )
+                ),
+                detail=(
+                    request
+                    .requested_method
+                ),
+            )
+        )
+
+    for index, result_proposal in enumerate(
+        turn.check_result_proposals,
+        start=1,
+    ):
+        authoritative = checks.get(
+            result_proposal.check_id
+        )
+
+        if authoritative is None:
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=index,
+                    type="unknown_check",
+                    check_id=(
+                        result_proposal.check_id
+                    ),
+                )
+            )
+            continue
+
+        requirement_id = (
+            authoritative
+            .requirement_id
+        )
+
+        if _check_is_finalized(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            check_id=(
+                result_proposal.check_id
+            ),
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=index,
+                    type=(
+                        "check_already_finalized"
+                    ),
+                    check_id=(
+                        result_proposal.check_id
+                    ),
+                    requirement_id=(
+                        requirement_id
+                    ),
+                )
+            )
+
+        for related_check_id in (
+            result_proposal.related_check_ids
+        ):
+            if (
+                related_check_id
+                not in checks
+            ):
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind=(
+                            "check_result_proposal"
+                        ),
+                        action_index=index,
+                        type=(
+                            "unknown_related_check"
+                        ),
+                        check_id=(
+                            result_proposal.check_id
+                        ),
+                        requirement_id=(
+                            requirement_id
+                        ),
+                        detail=(
+                            related_check_id
+                        ),
+                    )
+                )
+
+        if (
+            result_proposal.disposition
+            == "executed"
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=index,
+                    type=(
+                        "executed_result_not_available"
+                    ),
+                    check_id=(
+                        result_proposal.check_id
+                    ),
+                    requirement_id=(
+                        requirement_id
+                    ),
+                )
+            )
+        else:
+            issues.extend(
+                _preflight_existing_evidence(
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    check_id=(
+                        result_proposal.check_id
+                    ),
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    requirement_revision_id=(
+                        context
+                        .requirement_revision_id
+                    ),
+                    project_snapshot_id=(
+                        context
+                        .project_snapshot_id
+                    ),
+                    evidence_ids=(
+                        result_proposal
+                        .evidence_ids
+                    ),
+                    action_index=index,
+                )
+            )
+
+        resolved_results.append(
+            ResolvedPhaseBCheckResultProposal(
+                requirement_id=(
+                    requirement_id
+                ),
+                candidate=result_proposal,
+            )
+        )
+
+    snapshot_after = (
+        assert_audit_cycle_snapshot_current(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+        )
+    )
+
+    if (
+        snapshot_after.project_snapshot_id
+        != snapshot_before.project_snapshot_id
+    ):
+        raise PhaseBPreflightError(
+            "Project Snapshot identity changed "
+            "during Phase B preflight"
+        )
+
+    if issues:
+        raise (
+            PhaseBPreflightValidationError(
+                tuple(issues)
+            )
+        )
+
+    return PhaseBPreflightResult(
+        project_snapshot_id=(
+            snapshot_after
+            .project_snapshot_id
+        ),
+        add_check_proposals=tuple(
+            validated_added_checks
+        ),
+        observations=tuple(
+            resolved_observations
+        ),
+        check_result_proposals=tuple(
+            resolved_results
+        ),
+        phase_complete_requested=(
+            turn.phase_complete
+        ),
+    )

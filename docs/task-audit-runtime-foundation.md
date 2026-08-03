@@ -1616,6 +1616,69 @@ that claim.
 Phase 3D-1a defines strict structured candidate JSON only. It performs no
 current-cycle semantic validation and persists no authoritative runtime state.
 
+### Phase 3D-1b-1 — Whole-turn Controller preflight
+
+Before authoritative Phase B persistence, the Controller validates the complete
+candidate turn as one batch.
+
+The preflight boundary performs:
+
+    Project Snapshot assertion
+        ↓
+    current Audit Context load
+        ↓
+    frozen Audit Plan load
+        +
+    registered Phase B-added Checks
+        ↓
+    complete current Check universe
+        ↓
+    frozen Requirement Revision parsing
+        ↓
+    validate every candidate action
+        ↓
+    Project Snapshot assertion again
+
+No authoritative artifact is written during preflight.
+
+This prevents a candidate batch from creating some CHK/EVID/Check Result files
+and only later discovering that another action in the same model turn is
+protocol-invalid.
+
+Current supported preflight behavior:
+
+    add_check_proposal
+        validate Requirement and clause references
+        do not allocate CHK yet
+
+    observation
+        resolve CHK -> Requirement mechanically
+        require current non-finalized Check
+        accept static_inspection only
+        do not allocate EVID yet
+
+    non-executed check_result_proposal
+        resolve current Check
+        validate related Check IDs
+        validate referenced Evidence against:
+            Requirement
+            Requirement Revision
+            Project Snapshot
+        do not persist Check Result yet
+
+Current explicit non-support:
+
+    execution_request
+        -> controlled_execution_not_available
+
+    executed check_result_proposal
+        -> executed_result_not_available
+
+A terminal `phase_complete=true` may pass preflight only as an Auditor claim.
+It does not grant Phase B completion or Task completion.
+
+The successful preflight result remains non-authoritative.
+
 ### Phase 3D — Phase B independent execution
 
 Run a fresh auditing session against the frozen Project Snapshot.
@@ -1652,34 +1715,32 @@ Phase 3D now has:
     isolated safe-mode Phase B access boundary
         +
     strict candidate Phase B action schema
+        +
+    whole-turn Controller preflight
 
-The Auditor still cannot persist authoritative audit state.
+No candidate Phase B action can yet write authoritative runtime state.
+
+The next bounded goal is Phase 3D-1b-2:
+
+    successful whole-turn preflight
+        ↓
+    controlled persistence transaction/order
+        ↓
+    register Phase B-added Checks
+        ↓
+    persist static Task-Auditor Evidence
+        ↓
+    persist eligible non-executed Check Results
+
+The persistence layer must preserve the preflight all-or-nothing guarantee as
+far as practical. In particular, it must not allow later actions to depend on
+Controller identities that were not present during preflight.
+
+Execution requests and executed Check Results remain outside this step.
 
 Do not invoke the Phase B model yet.
-Do not execute arbitrary Auditor-provided shell commands.
 Do not begin the repair loop yet.
-
-The next bounded goal is Phase 3D-1b:
-
-    candidate Phase B turn
-        ↓
-    Controller resolves current Check universe
-        ↓
-    validate existing CHK references
-    validate Phase B Check proposals
-    validate Evidence bindings
-    reject Controller-owned identity spoofing
-        ↓
-    persist only mechanically accepted artifacts
-
-The first ingestion implementation should cover:
-
-    add_check_proposals
-    observations
-    non-executed check_result_proposals
-
-Controlled runtime execution and executed Check finalization remain separate
-until their factual execution-record boundary is defined.
+Do not modify `task_complete` yet.
 
 ---
 
