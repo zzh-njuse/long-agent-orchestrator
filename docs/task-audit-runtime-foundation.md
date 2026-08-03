@@ -1,0 +1,1363 @@
+# Task Audit Runtime Foundation
+
+## Purpose
+
+This document records the implemented foundation for independent whole-task
+auditing in long-agent-orchestrator.
+
+It is the handoff point between:
+
+- Phase 1: authoritative Requirement foundations;
+- Phase 2: audit runtime identity and state foundations;
+- Phase 3: Independent Task Auditor execution.
+
+The repository, not conversation history, is the source of truth for this
+architecture.
+
+The central problem this work addresses is false task completion.
+
+The previous autonomous workflow could reach:
+
+    Development Agent
+        ↓
+    implementation
+        ↓
+    tests written from the same interpretation
+        ↓
+    External Verification
+        ↓
+    Stage Finalizer
+        ↓
+    PLAN complete
+        ↓
+    Completion Audit
+        ↓
+    task_complete
+
+This is insufficient because the Developer, tests, and finalization path can
+share the same misunderstanding of the original requirement.
+
+Therefore:
+
+    PLAN_COMPLETE != TASK_COMPLETE
+
+The vNext architecture introduces an independent Requirement-based Task Audit
+before final task completion authority is eventually granted.
+
+Phase 1 and Phase 2 implement the runtime foundation for that future audit.
+They do not yet replace the existing task_complete path.
+
+---
+
+## Architectural Principles
+
+### Requirements are authoritative
+
+Human-confirmed authoritative Requirement Markdown is the semantic source of
+truth.
+
+The Controller may:
+
+- validate its structure;
+- freeze exact bytes;
+- generate stable clause references;
+- hash the frozen Requirement set;
+- bind runtime artifacts to a frozen Requirement Revision.
+
+The Controller must not reinterpret or rewrite Requirement meaning.
+
+### Requirement activation is explicit
+
+Creating a Requirement Revision does not make it active.
+
+The Controller must never infer the active revision from:
+
+- the highest REQREV number;
+- the newest timestamp;
+- filesystem modification time;
+- the most recently created revision.
+
+Activation requires an explicit operation.
+
+This prevents an unconfirmed Requirement revision from silently changing the
+meaning of an autonomous task.
+
+### Audit identity is mechanical
+
+A whole-task audit is mechanically identified by:
+
+    Requirement Revision
+        +
+    Project Snapshot
+        +
+    Audit Cycle
+
+These three values form the audit context.
+
+### Evidence is immutable
+
+Evidence records describe observations against a specific Requirement,
+Requirement Revision, Project Snapshot, and audit cycle.
+
+Evidence is never rewritten merely because the current task state changes.
+
+Whether old Evidence is current or stale is derived from context rather than
+stored as a mutable field inside the Evidence record.
+
+### Final verification state is derived
+
+Requirement final status cannot be independently authored.
+
+It is mechanically derived from the Requirement verification mode and the
+current automated and human statuses.
+
+### Legacy tasks remain compatible
+
+Tasks without an explicitly activated Requirement Revision continue through
+the existing completion-audit path.
+
+The vNext audit runtime does not force old tasks to contain Requirement
+artifacts.
+
+### Migration is incremental
+
+Phase 1 and Phase 2 deliberately do not replace existing completion semantics.
+
+The new architecture first establishes:
+
+- authoritative Requirement identity;
+- Project Snapshot identity;
+- Evidence storage;
+- Requirement verification state;
+- audit-cycle identity;
+- a safe integration seam.
+
+The future Task Auditor can then be introduced without rewriting the whole
+autonomous runtime at once.
+
+---
+
+## Authoritative Requirement Contract
+
+Implemented by:
+
+    src/long_agent_orchestrator/requirement_contract_runtime.py
+
+Design documentation:
+
+    docs/requirement-contract.md
+
+The recommended Requirement document structure is:
+
+    # Authoritative Requirements
+
+    ## Goal
+    ## Scope
+    ## Out of Scope
+    ## Definitions
+    ## Global Requirements
+    ## Functional Requirements
+    ## Non-functional Requirements
+    ## References
+
+Each Requirement block uses:
+
+    ### <ID> — <Title>
+
+    Required: yes | no
+    Verification: auto | manual | hybrid
+
+    Requirement:
+    <independently judgeable behavior>
+
+    Preconditions:
+    - optional
+
+    Acceptance:
+    - optional
+
+    Failure Behavior:
+    - optional
+
+    Verification Constraints:
+    - optional
+
+    References:
+    - optional
+
+    Notes:
+    - optional non-normative text
+
+Mandatory fields are:
+
+- ID;
+- Required;
+- Verification;
+- Requirement.
+
+Mechanical clause references are generated as:
+
+- REQ;
+- PRE-1, PRE-2, ...;
+- ACC-1, ACC-2, ...;
+- FAIL-1, FAIL-2, ...;
+- VC-1, VC-2, ....
+
+References and Notes are not normative clause references.
+
+The parser performs structural validation only. It does not generate a
+normalized semantic rewrite of the Requirement.
+
+---
+
+## Requirement Revision
+
+Implemented by:
+
+    src/long_agent_orchestrator/requirement_revision.py
+
+A Requirement Revision freezes the exact bytes of an explicitly supplied set
+of authoritative Requirement Markdown files.
+
+Runtime layout:
+
+    <task_directory>/
+    └── requirements/
+        ├── REQREV-000001/
+        │   ├── manifest.json
+        │   └── files/
+        │       └── <repository-relative Requirement files>
+        ├── REQREV-000002/
+        │   └── ...
+        └── active.json
+
+A frozen revision is immutable.
+
+The revision manifest records:
+
+- schema version;
+- requirement_revision_id;
+- creation time;
+- Requirement-set fingerprint;
+- source file identities;
+- frozen file identities;
+- per-file fingerprints.
+
+The Requirement-set fingerprint is deterministic and independent of supplied
+source ordering.
+
+Frozen Requirement files are integrity-checked when loaded.
+
+A revision is not created automatically when the original source Markdown
+changes.
+
+Creating a new revision must be an explicit operation.
+
+---
+
+## Active Requirement Revision
+
+Implemented by:
+
+    src/long_agent_orchestrator/audit_runtime.py
+
+The active Requirement pointer is:
+
+    <task_directory>/requirements/active.json
+
+It contains only Controller-owned activation metadata, including:
+
+- schema version;
+- requirement_revision_id;
+- activated_at.
+
+Activation performs an integrity check of the referenced frozen Requirement
+Revision before updating the pointer.
+
+Important invariant:
+
+    REQREV-000001 exists
+    REQREV-000002 exists
+    active.json absent
+
+does not imply that REQREV-000002 is active.
+
+No revision is active until explicitly activated.
+
+Another important invariant:
+
+    active.json exists but is malformed
+
+is an error.
+
+It must not silently fall back to legacy behavior.
+
+This is fail-closed behavior.
+
+---
+
+## Runtime JSON Foundation
+
+Implemented by:
+
+    src/long_agent_orchestrator/runtime_json.py
+
+This provides shared strict JSON runtime persistence.
+
+Important behaviors include:
+
+- UTF-8 JSON;
+- top-level JSON object validation;
+- deterministic indentation;
+- final newline;
+- temporary file write;
+- flush;
+- fsync;
+- atomic replace.
+
+This module is intentionally small and generic.
+
+Existing older persistence code was not globally refactored to use it during
+Phase 1.
+
+---
+
+## Project Snapshot
+
+Implemented by:
+
+    src/long_agent_orchestrator/project_snapshot.py
+
+Design documentation:
+
+    docs/requirement-state-and-evidence.md
+
+A Project Snapshot represents the actual auditable Git worktree presented to a
+future Task Auditor.
+
+The snapshot includes:
+
+- current Git HEAD identity;
+- all tracked worktree files;
+- staged and unstaged tracked paths as represented by current worktree bytes;
+- untracked non-ignored files reported by Git;
+- symlink target text.
+
+File discovery is based on the equivalent of:
+
+    git ls-files -z
+    git ls-files --others --exclude-standard -z
+
+Controller-owned paths such as .agent are excluded.
+
+Git metadata under .git is not included.
+
+Ignored untracked caches are naturally excluded through Git ignore behavior.
+
+### Regular files
+
+Regular files are fingerprinted with streaming SHA-256.
+
+The implementation does not load an arbitrarily large regular file completely
+into memory merely to hash it.
+
+It also verifies relevant file metadata before and after reading to detect
+mutation during capture.
+
+### Symlinks
+
+Symlinks are not followed.
+
+The fingerprint is based on the symlink target text.
+
+Changing the external target contents without changing the link target does
+not change the Project Snapshot.
+
+Changing the symlink target text does.
+
+### HEAD consistency
+
+Git HEAD is checked before and after worktree capture.
+
+If HEAD changes while the snapshot is being captured, snapshot creation fails.
+
+### Snapshot identity
+
+Project Snapshot identifiers are monotonic:
+
+    SNAP-000001
+    SNAP-000002
+    ...
+
+The snapshot identifier is separate from the project fingerprint.
+
+Two snapshots may have different SNAP identifiers but the same fingerprint if
+the auditable repository state is unchanged.
+
+Runtime layout:
+
+    <task_directory>/
+    └── audit/
+        └── snapshots/
+            ├── SNAP-000001.json
+            └── SNAP-000002.json
+
+Snapshot manifests are immutable records.
+
+---
+
+## Evidence Store
+
+Implemented by:
+
+    src/long_agent_orchestrator/evidence_store.py
+
+Evidence represents an observation produced during development, external
+verification, task auditing, or human verification.
+
+Evidence identity is task-global:
+
+    EVID-000001
+    EVID-000002
+    EVID-000003
+    ...
+
+EVID numbering does not restart for each audit cycle.
+
+Runtime layout:
+
+    <task_directory>/
+    └── audit/
+        ├── cycle-001/
+        │   └── evidence/
+        │       ├── EVID-000001.json
+        │       └── EVID-000002.json
+        └── cycle-002/
+            └── evidence/
+                └── EVID-000003.json
+
+Each Evidence record contains:
+
+- schema_version;
+- evidence_id;
+- audit_cycle;
+- requirement_id;
+- requirement_revision_id;
+- project_snapshot_id;
+- producer;
+- type;
+- result;
+- created_at;
+- summary;
+- details;
+- artifacts.
+
+Supported producers are:
+
+- development_agent;
+- external_verifier;
+- task_auditor;
+- human.
+
+Supported Evidence types are:
+
+- static_inspection;
+- test_execution;
+- runtime_interaction;
+- measurement;
+- human_observation.
+
+Supported Evidence results are:
+
+- supports;
+- contradicts;
+- inconclusive;
+- execution_error.
+
+Evidence deliberately does not use:
+
+- passed;
+- failed;
+- verified;
+- stale;
+- final_status.
+
+Evidence describes what was observed.
+
+It does not decide the final state of the Requirement.
+
+The Evidence Store also deliberately does not verify whether the referenced
+Requirement Revision or Project Snapshot is currently active. Cross-artifact
+validity belongs to higher Controller integration and gate logic.
+
+---
+
+## Requirement State
+
+Implemented by:
+
+    src/long_agent_orchestrator/requirement_state.py
+
+The current mutable Requirement verification state lives at:
+
+    <task_directory>/
+    └── audit/
+        └── requirement-state.json
+
+The document is bound to:
+
+- requirement_revision_id;
+- project_snapshot_id;
+- audit_cycle.
+
+These three values must match the current audit context before the state is
+treated as current.
+
+### Automated status
+
+Allowed values:
+
+- pending;
+- verified;
+- confirmed_gap;
+- insufficient_evidence;
+- not_required.
+
+### Human status
+
+Allowed values:
+
+- pending;
+- verified;
+- rejected;
+- not_required.
+
+### Final status
+
+Allowed values:
+
+- pending;
+- verified;
+- blocked.
+
+final_status is mechanically derived.
+
+It cannot be independently authored.
+
+### Auto Requirement
+
+An auto Requirement requires:
+
+    human_status = not_required
+
+Typical transitions are:
+
+    automated pending
+        → final pending
+
+    automated verified
+        → final verified
+
+    automated confirmed_gap
+        → final blocked
+
+    automated insufficient_evidence
+        → final blocked
+
+### Manual Requirement
+
+A manual Requirement requires:
+
+    automated_status = not_required
+
+Typical transitions are:
+
+    human pending
+        → final pending
+
+    human verified
+        → final verified
+
+    human rejected
+        → final blocked
+
+### Hybrid Requirement
+
+A hybrid Requirement requires both automated and human verification.
+
+For example:
+
+    automated verified
+    human pending
+        → final pending
+
+    automated verified
+    human verified
+        → final verified
+
+    automated confirmed_gap
+        → final blocked
+
+    human rejected
+        → final blocked
+
+### Required versus optional
+
+Task-level mechanical completion considers only Requirements where:
+
+    Required: yes
+
+An optional Requirement may remain blocked without mechanically blocking all
+required Requirements from being complete.
+
+This does not mean optional gaps should be hidden. It means they are
+nonblocking by default.
+
+---
+
+## Audit Context
+
+Implemented by:
+
+    src/long_agent_orchestrator/audit_runtime.py
+
+Each independent whole-task audit gets a monotonically increasing audit cycle:
+
+    cycle-001
+    cycle-002
+    cycle-003
+    ...
+
+Each cycle contains an immutable identity record:
+
+    <task_directory>/
+    └── audit/
+        └── cycle-001/
+            └── audit-context.json
+
+The audit context contains only:
+
+- schema_version;
+- audit_cycle;
+- requirement_revision_id;
+- project_snapshot_id;
+- created_at.
+
+It deliberately does not contain:
+
+- Requirement prose;
+- Developer claims;
+- PLAN summaries;
+- Auditor verdicts;
+- Evidence payloads;
+- final_status;
+- repair decisions.
+
+Its job is only to answer:
+
+    What frozen Requirements and what project state
+    did this audit cycle evaluate?
+
+---
+
+## Audit Runtime Bootstrap
+
+Implemented by:
+
+    src/long_agent_orchestrator/audit_runtime.py
+
+The bootstrap entry point is:
+
+    bootstrap_audit_runtime(...)
+
+If no active Requirement Revision exists:
+
+    bootstrap_audit_runtime(...)
+        → None
+
+and no vNext audit runtime artifacts are created.
+
+This is the legacy compatibility path.
+
+If an active Requirement Revision exists, bootstrap performs:
+
+    1. Load active.json.
+    2. Integrity-check the active frozen Requirement Revision.
+    3. Parse the exact frozen Requirements.
+    4. Capture a fresh Project Snapshot.
+    5. Allocate a fresh audit cycle.
+    6. Build fresh Requirement State.
+    7. Persist immutable audit-context.json.
+    8. Persist current requirement-state.json.
+
+Each fresh bootstrap creates:
+
+- a new SNAP identifier;
+- a new audit cycle;
+- fresh Requirement verification state.
+
+Even if repository contents have not changed, a second independent audit still
+receives a new SNAP identity and audit-cycle identity.
+
+Earlier snapshots and audit contexts remain immutable history.
+
+---
+
+## Integration into the Existing Autonomous Runtime
+
+The initial runtime integration is implemented in:
+
+    src/long_agent_orchestrator/cli.py
+
+The existing PLAN exhaustion behavior remains:
+
+    all PLAN stages complete
+        ↓
+    last_stage_result = plan_exhausted
+        ↓
+    autonomous routing
+        ↓
+    run_completion_audit
+
+The integration seam is inside:
+
+    _run_completion_audit_once(...)
+
+Current flow:
+
+    PLAN_EXHAUSTED
+        ↓
+    construct CompletionAuditService
+        ↓
+    bootstrap_audit_runtime(...)
+        ↓
+    legacy CompletionAuditService.run_once(...)
+
+This ordering means the vNext audit identity exists before the existing
+Completion Audit starts.
+
+At the same time, CompletionAuditService itself has not been rewritten.
+
+### Legacy task
+
+For a task without active.json:
+
+    PLAN_EXHAUSTED
+        ↓
+    bootstrap_audit_runtime(...)
+        ↓
+    None
+        ↓
+    existing Completion Audit runs unchanged
+
+### vNext task
+
+For a task with a valid active Requirement Revision:
+
+    PLAN_EXHAUSTED
+        ↓
+    validate active REQREV
+        ↓
+    create fresh SNAP
+        ↓
+    create fresh audit cycle
+        ↓
+    write audit-context.json
+        ↓
+    initialize requirement-state.json
+        ↓
+    existing Completion Audit runs
+
+### Invalid active pointer
+
+For a task where active.json exists but is malformed or references an invalid
+frozen revision:
+
+    PLAN_EXHAUSTED
+        ↓
+    bootstrap fails closed
+        ↓
+    legacy Completion Audit does not run
+
+This prevents malformed vNext state from silently bypassing Requirement-based
+audit foundations.
+
+---
+
+## Current Runtime Artifact Layout
+
+A representative vNext task runtime now looks like:
+
+    <task_directory>/
+    ├── autonomous-state.json
+    ├── checkpoints.sqlite3
+    ├── requirements/
+    │   ├── active.json
+    │   ├── REQREV-000001/
+    │   │   ├── manifest.json
+    │   │   └── files/
+    │   │       └── ...
+    │   └── REQREV-000002/
+    │       └── ...
+    └── audit/
+        ├── snapshots/
+        │   ├── SNAP-000001.json
+        │   └── SNAP-000002.json
+        ├── requirement-state.json
+        ├── cycle-001/
+        │   ├── audit-context.json
+        │   └── evidence/
+        │       ├── EVID-000001.json
+        │       └── EVID-000002.json
+        └── cycle-002/
+            ├── audit-context.json
+            └── evidence/
+                └── EVID-000003.json
+
+The existing LangGraph SQLite checkpoint remains unrelated to the new Task
+Audit JSON artifacts.
+
+It must not be removed merely because Task Audit runtime state uses JSON.
+
+---
+
+## Identity Relationships
+
+The core identity chain is:
+
+    Authoritative Requirement Markdown
+        ↓ freeze
+    REQREV-xxxxxx
+        ↓ explicit activate
+    active.json
+        ↓ enter audit
+    audit cycle
+        +
+    SNAP-xxxxxx
+        ↓
+    audit-context.json
+
+Evidence then binds to:
+
+    EVID-xxxxxx
+        ├─ requirement_id
+        ├─ requirement_revision_id
+        ├─ project_snapshot_id
+        └─ audit_cycle
+
+Requirement State binds to the same:
+
+    requirement-state.json
+        ├─ requirement_revision_id
+        ├─ project_snapshot_id
+        └─ audit_cycle
+
+This allows the future Controller to mechanically reject Evidence or state from
+the wrong Requirement revision, project state, or audit cycle.
+
+---
+
+## Immutable and Mutable Runtime Artifacts
+
+### Immutable
+
+The following are historical immutable artifacts:
+
+- Requirement Revision directories;
+- frozen Requirement Markdown;
+- Requirement Revision manifest;
+- Project Snapshot manifests;
+- audit-context.json;
+- Evidence JSON records.
+
+These records represent facts or identity at a point in time.
+
+### Mutable
+
+The following are current Controller state:
+
+- requirements/active.json;
+- audit/requirement-state.json;
+- existing autonomous-state.json.
+
+Changing current state must not rewrite historical Evidence, snapshots, or
+frozen Requirement revisions.
+
+---
+
+## What Phase 1 and Phase 2 Do Not Yet Implement
+
+The architecture is intentionally incomplete at this stage.
+
+The following are not yet implemented.
+
+### Independent Task Auditor
+
+There is not yet a true independent Task Auditor consuming frozen Requirements
+and auditing the project.
+
+### Phase A audit planning
+
+There is no audit-plan.json yet.
+
+The system does not yet perform requirement-first audit planning while hiding
+implementation details.
+
+### Audit checks
+
+There is no Controller-owned Check Result schema yet.
+
+There are no CHK identifiers or check dispositions such as:
+
+- executed;
+- not_applicable;
+- redundant;
+- superseded.
+
+### Challenge requirement
+
+The Controller does not yet enforce at least one executed
+challenge/falsification path for each required automated or hybrid Requirement.
+
+### Auditor verdict
+
+There is no audit-result.json yet.
+
+The Task Auditor does not yet produce:
+
+- verified;
+- confirmed_gap;
+- insufficient_evidence;
+- not_required
+
+as a whole-Requirement automated verdict.
+
+### Verified Gate
+
+The Controller does not yet mechanically enforce the complete v0.1 Verified
+Gate.
+
+### Repair loop
+
+There is no repair-request.json runtime yet.
+
+There is no automatic:
+
+    audit
+        ↓
+    repair
+        ↓
+    fresh snapshot
+        ↓
+    full re-audit
+
+loop yet.
+
+### New TASK_COMPLETE authority
+
+The existing Completion Audit can still produce the old task_complete result.
+
+The new Requirement State does not yet control autonomous task completion.
+
+This is intentional.
+
+Phase 1 and Phase 2 establish the foundation first.
+
+---
+
+## Current Temporary Completion Semantics
+
+The current system is in a migration state.
+
+For legacy tasks, behavior is intentionally unchanged.
+
+For vNext tasks, the new audit runtime is created before the existing
+Completion Audit, but the existing Completion Audit still retains final
+completion authority.
+
+Therefore the current temporary flow is:
+
+    PLAN_COMPLETE
+        ↓
+    vNext audit runtime bootstrap
+        ↓
+    legacy Completion Audit
+        ↓
+    legacy task_complete may still occur
+
+This must not be confused with the final architecture.
+
+The target architecture remains:
+
+    PLAN_COMPLETE
+        ↓
+    Independent Task Auditor
+        ↓
+    Controller Verified Gate
+        ↓
+    all required Requirements verified?
+        ├─ no  → repair / human / blocked path
+        └─ yes → TASK_COMPLETE
+
+Only after the Verified Gate is implemented should final task completion
+authority move away from the legacy Completion Audit.
+
+---
+
+## Target Independent Task Auditor Model
+
+The Task Auditor is one conceptual independent auditing role.
+
+It is not a nested hierarchy of subagents.
+
+### Phase A — Requirement-first planning
+
+The Auditor initially receives:
+
+- frozen authoritative Requirements;
+- task identity;
+- normative references.
+
+Implementation details should initially be hidden.
+
+The Auditor creates an immutable audit plan.
+
+Every planned check later receives a disposition.
+
+Phase B may add checks when implementation inspection reveals additional
+necessary verification.
+
+### Phase B — Independent execution
+
+A fresh session is preferred.
+
+The Auditor receives:
+
+- frozen Requirements;
+- frozen audit plan;
+- fixed Project Snapshot;
+- source code;
+- tests;
+- runtime/browser/CLI tools as applicable;
+- an audit-owned writable workspace.
+
+The Auditor must not modify product implementation.
+
+Existing tests are objects of audit rather than authoritative proof.
+
+### Phase C — Optional historical context
+
+After an independent view is established, the Auditor may optionally receive:
+
+- PLAN;
+- HANDOFF;
+- STAGE_RESULT;
+- developer matrices;
+- historical decisions.
+
+These cannot override direct evidence.
+
+Phase C may be skipped to save tokens.
+
+---
+
+## Target Verified Gate v0.1
+
+The current Requirement State provides only the final state vocabulary.
+
+The future Controller Verified Gate must mechanically require, for applicable
+auto/hybrid Requirements:
+
+- current Requirement Revision;
+- current Project Snapshot;
+- current audit cycle;
+- REQ evidence;
+- ACC evidence;
+- FAIL evidence;
+- relevant PRE evidence;
+- every Verification Constraint satisfied;
+- at least one Task Auditor-produced Evidence record;
+- at least one executed challenge/falsification path;
+- every audit check dispositioned;
+- no unresolved valid contradiction;
+- no material uncertainty.
+
+After these mechanical conditions pass, the Task Auditor still makes the
+semantic judgment of whether the Evidence actually proves the authoritative
+Requirement.
+
+The Controller does not replace semantic auditing.
+
+The Auditor does not bypass the mechanical gate.
+
+---
+
+## Target Repair Loop
+
+The planned macro flow is:
+
+    DEVELOPING
+        ↓
+    PLAN_COMPLETE
+        ↓
+    AUDITING
+        ↓
+    ┌──────────────────────────────┐
+    │ required confirmed_gap       │
+    │ required insufficient_evidence
+    └──────────────┬───────────────┘
+                   ↓
+             REPAIR_REQUIRED
+                   ↓
+         repair-request.json
+                   ↓
+       supplemental PLAN revision
+                   ↓
+              development
+                   ↓
+          new Project Snapshot
+                   ↓
+          fresh full Task Audit
+
+Manual pending verification does not automatically create a repair cycle.
+
+Human rejection does.
+
+Optional Requirement gaps remain visible but are nonblocking by default.
+
+A future finite max_audit_repair_rounds limit will prevent infinite repair
+loops.
+
+---
+
+## Intended Macro States
+
+The target vNext task-level macro states are:
+
+- DEVELOPING;
+- PLAN_COMPLETE;
+- AUDITING;
+- REPAIR_REQUIRED;
+- AWAITING_HUMAN_VERIFICATION;
+- HUMAN_REQUIRED;
+- TASK_COMPLETE.
+
+Reason codes planned for HUMAN_REQUIRED include:
+
+- repair_limit_reached;
+- audit_protocol_failed;
+- verification_environment_unavailable;
+- requirement_revision_required;
+- human_decision_required;
+- development_blocked.
+
+These macro states are not yet integrated into AutonomousState.
+
+---
+
+## Implementation Commits
+
+The foundation was introduced incrementally.
+
+Phase 1:
+
+    3c429a3  feat: add atomic runtime json persistence
+    7ad162c  feat: add authoritative requirement parser
+    a84df2d  feat: add requirement revision freezing
+
+Phase 2:
+
+    ed604f8  docs: define project snapshot fingerprint
+    81ab55e  feat: add project snapshot runtime
+    545c89d  feat: add immutable evidence store
+    8ac6e8e  feat: add requirement verification state
+    6fa161b  docs: define audit runtime bootstrap
+    72600e7  feat: add audit runtime bootstrap
+    c77f229  feat: bootstrap audit runtime before completion audit
+
+At the end of Phase 2 the full test suite passes:
+
+    880 passed
+
+---
+
+## Module Responsibility Map
+
+### runtime_json.py
+
+Owns:
+
+- strict JSON object loading;
+- atomic JSON persistence.
+
+Does not own domain semantics.
+
+### requirement_contract_runtime.py
+
+Owns:
+
+- mechanical Requirement Markdown parsing;
+- field validation;
+- clause source ranges;
+- Requirement ID indexing.
+
+Does not reinterpret Requirement prose.
+
+### requirement_revision.py
+
+Owns:
+
+- immutable Requirement Revision creation;
+- exact-byte freezing;
+- Requirement-set fingerprinting;
+- revision integrity checking;
+- frozen Requirement parsing.
+
+Does not decide which revision is active.
+
+### project_snapshot.py
+
+Owns:
+
+- auditable worktree discovery;
+- file/symlink fingerprinting;
+- HEAD identity;
+- immutable Project Snapshot manifests.
+
+Does not decide whether a snapshot passes an audit.
+
+### evidence_store.py
+
+Owns:
+
+- Evidence schema;
+- EVID allocation;
+- immutable Evidence persistence;
+- Evidence loading/listing.
+
+Does not decide final Requirement status.
+
+### requirement_state.py
+
+Owns:
+
+- automated status;
+- human status;
+- mechanically derived final status;
+- task-level required-completion query;
+- current audit-context identity matching.
+
+Does not semantically interpret Evidence.
+
+### audit_runtime.py
+
+Owns:
+
+- explicit active Requirement Revision pointer;
+- audit-cycle allocation;
+- immutable audit-context;
+- orchestration of fresh audit bootstrap.
+
+Does not run the Task Auditor.
+
+### cli.py
+
+Currently provides the minimal integration seam:
+
+    completion audit wrapper
+        ↓
+    audit runtime bootstrap
+        ↓
+    existing CompletionAuditService
+
+No Task Auditor semantics are implemented there.
+
+---
+
+## Next Development Phase
+
+The next major phase is:
+
+    Phase 3 — Independent Task Auditor
+
+Recommended implementation order:
+
+### Phase 3A — Audit Plan schema and Controller validation
+
+Implement:
+
+- audit-plan.json;
+- Controller-assigned CHK identifiers;
+- Requirement clause coverage;
+- check role normal/challenge;
+- preferred verification method;
+- immutable Phase A plan;
+- strict validation;
+- check disposition vocabulary.
+
+This should remain runtime/protocol infrastructure.
+
+Do not run the Auditor yet.
+
+### Phase 3B — Phase A requirement-first planning
+
+Introduce the fresh independent planning call with implementation hidden.
+
+The Controller validates and freezes the resulting audit plan.
+
+### Phase 3C — Check Result and Evidence binding
+
+Define the mechanical relationship between:
+
+- CHK;
+- Requirement clause;
+- execution disposition;
+- Evidence IDs.
+
+### Phase 3D — Phase B independent execution
+
+Run a fresh auditing session against the frozen Project Snapshot.
+
+The Auditor may inspect code, tests, runtime behavior, browser/CLI behavior,
+and other applicable verification surfaces.
+
+The Auditor must not modify product code.
+
+### Phase 3E — audit-result.json
+
+Introduce strict whole-Requirement automated verdict output.
+
+### Phase 3F — Verified Gate
+
+Implement deterministic Controller validation of audit completeness and
+Evidence validity.
+
+### Phase 3G — TASK_COMPLETE authority
+
+Only after the preceding layers are stable should the new Verified Gate replace
+legacy Completion Audit as the authority for final task completion.
+
+---
+
+## Immediate Next Step
+
+The next code task should be Phase 3A only.
+
+Do not begin the repair loop yet.
+
+Do not modify task_complete yet.
+
+Do not merge Auditor planning and execution into one large change.
+
+The next bounded goal is:
+
+    authoritative frozen Requirements
+        ↓
+    strict audit-plan.json
+        ↓
+    Controller mechanical validation
+        ↓
+    immutable accepted Phase A audit plan
+
+This preserves the incremental migration strategy used successfully throughout
+Phase 1 and Phase 2.
