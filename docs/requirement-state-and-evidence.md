@@ -427,7 +427,7 @@ A baseline Evidence record is:
       "project_snapshot_id": "SNAP-000008",
       "producer": "task_auditor",
       "type": "runtime_interaction",
-      "result": "passed",
+      "result": "supports",
       "created_at": "2026-08-03T10:30:00Z",
       "summary": "Whole-container swap completed through the real user interaction path.",
       "details": {
@@ -546,54 +546,97 @@ Evidence explicitly supplied by the human during manual verification.
 
 ## 16. Evidence result
 
-Allowed Evidence results are:
+Evidence `result` describes the relationship between the observation and the
+authoritative Requirement.
 
-    passed
-    failed
+Allowed values are:
+
+    supports
+    contradicts
     inconclusive
+    execution_error
 
-### passed
+### supports
 
-The observed evidence supports the tested expectation.
+The observation provides evidence consistent with the expected Requirement
+behavior.
 
-### failed
+This does not automatically make the Requirement `verified`.
 
-The observed evidence contradicts the tested expectation.
+The full Verified Gate still applies.
+
+### contradicts
+
+The observation provides evidence that the current implementation does not
+satisfy the Requirement under the exercised valid conditions.
+
+A current unresolved contradiction prevents `verified`.
 
 ### inconclusive
 
-The observation does not provide enough information to establish pass or fail.
-
-Evidence result and final requirement verdict are different concepts.
-
-One passing test does not automatically make a requirement verified.
-
-The Task Auditor evaluates the total evidence against the authoritative
+The observation does not provide enough information to support or contradict the
 Requirement.
 
----
+### execution_error
 
-## 17. Positive and negative evidence
+The verification procedure itself failed in a way that prevents a meaningful
+product-behavior conclusion.
 
-Evidence may support either success or failure.
+Examples include:
 
-Example positive evidence:
+- browser failed to launch;
+- test infrastructure crashed;
+- required service could not start for an unrelated infrastructure reason;
+- verification tooling failed before the required behavior was exercised.
 
-    result = passed
+`execution_error` must not automatically be converted into
+`confirmed_gap`.
 
-    A real browser drag successfully completed the required container swap.
+The Auditor must distinguish failure of the product behavior from failure of the
+verification process.
 
-Example negative evidence:
+Raw execution facts such as command exit code, stderr, browser errors, or tool
+status belong in Evidence `details`.
 
-    result = failed
 
-    Static inspection shows the gameplay controller always returns false for the
-    required container-swap path.
+## 17. Supporting and contradictory evidence
 
-A confirmed implementation gap does not require an existing automated test if
+Evidence may support or contradict requirement satisfaction.
+
+Example supporting evidence:
+
+    result = supports
+
+    A real browser drag successfully completed the required container swap and
+    preserved the required state.
+
+Example contradictory evidence:
+
+    result = contradicts
+
+    Static inspection and runtime behavior show that the gameplay controller
+    unconditionally rejects the required container-swap path.
+
+Example inconclusive evidence:
+
+    result = inconclusive
+
+    Source inspection suggests the path may be implemented, but the required
+    runtime interaction was not exercised.
+
+Example verification-process failure:
+
+    result = execution_error
+
+    The browser could not launch, so the required user interaction was never
+    exercised.
+
+A confirmed implementation gap does not require an existing automated test when
 the Auditor has direct sufficient evidence of the violation.
 
----
+Conversely, a failed verification tool does not by itself prove an implementation
+gap.
+
 
 ## 18. Evidence details
 
@@ -705,7 +748,7 @@ Example human Evidence:
       "project_snapshot_id": "SNAP-000010",
       "producer": "human",
       "type": "human_observation",
-      "result": "passed",
+      "result": "supports",
       "created_at": "2026-08-03T12:00:00Z",
       "summary": "Human playtest accepted the interaction.",
       "details": {},
@@ -716,7 +759,132 @@ Human verification does not modify the authoritative requirement Markdown.
 
 ---
 
-## 22. Project snapshot
+## 22. Requirement clause references
+
+The Controller may mechanically expose structural clause references from the
+frozen Requirement source.
+
+Examples include:
+
+    REQ
+    PRE-1
+    ACC-1
+    ACC-2
+    FAIL-1
+    VC-1
+
+These references are addresses into the original frozen Markdown.
+
+They are not model-generated requirement summaries.
+
+Evidence and audit checks may refer to these structural IDs so the Controller can
+mechanically evaluate coverage.
+
+For automated verification, the current audit is expected to establish evidence
+coverage for:
+
+- REQ;
+- every ACC item;
+- every FAIL item.
+
+PRE items describe scenario conditions.
+
+VC items describe hard verification constraints.
+
+The exact natural-language meaning always remains in the frozen authoritative
+Requirement source.
+
+---
+
+## 23. Audit checks
+
+Audit checks are persisted as JSON metadata.
+
+A conceptual check record is:
+
+    {
+      "schema_version": 1,
+      "check_id": "CHK-000001",
+      "audit_cycle": 1,
+      "requirement_id": "INV-020.1",
+      "covers": [
+        "REQ",
+        "ACC-1"
+      ],
+      "role": "challenge",
+      "intent": "Exercise a plausible counterexample to the required behavior.",
+      "disposition": "executed",
+      "disposition_reason": null,
+      "evidence_ids": [
+        "EVID-000031"
+      ]
+    }
+
+Allowed check roles are:
+
+    normal
+    challenge
+
+Allowed final dispositions are:
+
+    executed
+    not_applicable
+    redundant
+    superseded
+
+A non-executed check requires a reason.
+
+A superseded check must identify or otherwise make traceable the stronger
+replacement check.
+
+Additional checks may be created during implementation audit.
+
+Checks do not directly grant `verified`.
+
+They provide inspectable coverage and link verification intent to Evidence.
+
+---
+
+## 24. Verified Gate interaction with runtime state
+
+The Task Auditor proposes an automated requirement verdict.
+
+Before persisting:
+
+    automated_status = verified
+
+the Controller validates the mechanical prerequisites defined by the Task Audit
+Verified Gate.
+
+At minimum this includes:
+
+- current requirement revision;
+- current project snapshot;
+- required clause coverage;
+- Verification Constraints satisfied;
+- relevant Preconditions represented;
+- independent Task Auditor Evidence;
+- an executed challenge path;
+- every audit check accounted for;
+- no unresolved current contradictory Evidence;
+- no material evidence uncertainty reported by the Auditor.
+
+If a mechanical prerequisite is missing, the Controller rejects the `verified`
+transition.
+
+Depending on the missing condition, the Requirement remains or becomes:
+
+    pending
+    insufficient_evidence
+    confirmed_gap
+
+according to the final Task Auditor verdict contract.
+
+The exact output schema will be defined separately.
+
+---
+
+## 25. Project snapshot
 
 Every Task Audit cycle is bound to one project/worktree snapshot.
 
@@ -747,7 +915,7 @@ uncommitted changes.
 
 ---
 
-## 23. Evidence validity and stale evidence
+## 26. Evidence validity and stale evidence
 
 Evidence is valid for the combination of:
 
@@ -775,7 +943,7 @@ This preserves historical truth.
 
 ---
 
-## 24. Why evidence is not deleted
+## 27. Why evidence is not deleted
 
 Old Evidence remains useful for diagnosis.
 
@@ -797,7 +965,7 @@ than deleted.
 
 ---
 
-## 25. Audit cycle
+## 28. Audit cycle
 
 Task Audit is organized into explicit cycles.
 
@@ -829,7 +997,7 @@ The cycle concept itself is part of the design baseline.
 
 ---
 
-## 26. Audit cycles and development
+## 29. Audit cycles and development
 
 Requirement audit state is not continuously reset every time the Development
 Agent edits a file.
@@ -863,7 +1031,7 @@ This prevents unnecessary state churn during active implementation.
 
 ---
 
-## 27. Full re-audit after repair
+## 30. Full re-audit after repair
 
 The first implementation uses full Task Audit after a repair cycle.
 
@@ -883,7 +1051,7 @@ Selective re-audit may be designed later.
 
 ---
 
-## 28. Requirement revision behavior
+## 31. Requirement revision behavior
 
 If the human changes authoritative requirements:
 
@@ -899,7 +1067,7 @@ be defined in the repair/revision workflow design.
 
 ---
 
-## 29. Runtime-state writers
+## 32. Runtime-state writers
 
 The intended write authority is:
 
@@ -935,7 +1103,7 @@ requirement-state.json.
 
 ---
 
-## 30. JSON write safety
+## 33. JSON write safety
 
 Because runtime state uses JSON files, Controller writes must be atomic.
 
@@ -959,7 +1127,7 @@ The exact implementation mechanism will be decided during coding.
 
 ---
 
-## 31. Schema versioning
+## 34. Schema versioning
 
 Every runtime JSON artifact introduced by this design includes:
 
@@ -972,7 +1140,7 @@ rather than silently misread.
 
 ---
 
-## 32. No database dependency
+## 35. No database dependency
 
 The baseline design intentionally uses inspectable JSON files.
 
@@ -992,7 +1160,7 @@ It is not part of the current Task Audit design.
 
 ---
 
-## 33. Confirmed design principles
+## 36. Confirmed design principles
 
 The Requirement State and Evidence design is governed by these principles:
 
@@ -1022,17 +1190,18 @@ The Requirement State and Evidence design is governed by these principles:
 
 ---
 
-## 34. Design still to complete
+## 37. Design still to complete
 
 The following topics remain for later design:
 
 1. Exact project/worktree fingerprint algorithm.
-2. Exact Task Auditor input contract.
-3. Exact Task Auditor output/verdict JSON schema.
-4. Rules for deciding when Evidence is sufficient for `verified`.
-5. Repair-plan JSON contract.
-6. Audit-cycle maximum and termination behavior.
-7. Human-verification CLI/interface.
-8. Requirement-revision reconciliation with an active PLAN.
-9. Backward compatibility for tasks without authoritative requirement files.
-10. Migration from the current autonomous-state format.
+2. Exact Task Auditor input JSON schema.
+3. Exact audit-plan.json schema.
+4. Exact Task Auditor output/verdict JSON schema.
+5. Exact check-result JSON schema.
+6. Repair-plan JSON contract.
+7. Audit-cycle maximum and termination behavior.
+8. Human-verification CLI/interface.
+9. Requirement-revision reconciliation with an active PLAN.
+10. Backward compatibility for tasks without authoritative requirement files.
+11. Migration from the current autonomous-state format.

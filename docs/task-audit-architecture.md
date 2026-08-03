@@ -803,22 +803,374 @@ separate Auditor verdict rules.
 
 ---
 
-## 27. Design still to complete
+## 27. Mechanical requirement clause references
 
-The following parts remain intentionally unresolved:
+The Controller may mechanically assign stable references to structural parts of a
+Requirement block for the current frozen requirement revision.
 
-1. Requirement runtime-state schema.
-2. Evidence schema.
-3. Evidence producer and authority rules.
-4. Project/worktree snapshot algorithm.
-5. Exact Task Auditor input contract.
-6. Exact Task Auditor output contract.
-7. Auditor verdict rules.
-8. Repair-plan generation contract.
-9. Audit-cycle termination policy.
-10. Human-verification persistence.
-11. CLI changes.
-12. Persistent-state migration.
-13. Backward compatibility with tasks that do not use authoritative requirement files.
+This does not create a second semantic representation of the requirement.
 
-These must be designed before implementation begins.
+For example, given a Requirement containing:
+
+    Requirement:
+    <requirement prose>
+
+    Preconditions:
+    - <first precondition>
+
+    Acceptance:
+    - <first acceptance item>
+    - <second acceptance item>
+
+    Failure Behavior:
+    - <first failure behavior>
+
+    Verification Constraints:
+    - <first verification constraint>
+
+the Controller may expose references such as:
+
+    REQ
+    PRE-1
+    ACC-1
+    ACC-2
+    FAIL-1
+    VC-1
+
+These references are structural addresses into the original frozen Markdown.
+
+They do not contain rewritten requirement meaning.
+
+The Task Auditor must still read the original authoritative text associated with
+each reference.
+
+Clause references are scoped to a specific Requirement ID and requirement
+revision.
+
+Their purpose is to make audit coverage mechanically inspectable without asking
+a model to rewrite the requirement.
+
+---
+
+## 28. Audit check coverage
+
+Every audit check must identify which authoritative requirement clauses it is
+intended to exercise.
+
+Conceptually:
+
+    {
+      "check_id": "CHK-0001",
+      "requirement_id": "INV-020.1",
+      "covers": [
+        "REQ",
+        "ACC-1"
+      ],
+      "role": "normal",
+      "intent": "Exercise the required behavior under the first acceptance condition."
+    }
+
+The `covers` field references original requirement clauses.
+
+It does not grant verification by itself.
+
+A check only contributes coverage when it produces usable evidence against the
+current requirement revision and project snapshot.
+
+For automated verification, the Controller must be able to determine whether the
+following authoritative clauses have evidence coverage:
+
+- Requirement;
+- every Acceptance item;
+- every Failure Behavior item.
+
+Preconditions are handled as conditions of the relevant verification scenario
+rather than as independent pass/fail requirements.
+
+Verification Constraints are handled as hard evidence constraints rather than as
+ordinary behavior checks.
+
+---
+
+## 29. Challenge checks
+
+Task Audit must not rely only on examples intended to demonstrate successful
+behavior.
+
+For every Requirement using:
+
+    Verification: auto
+
+or the automated portion of:
+
+    Verification: hybrid
+
+the audit must include at least one explicit attempt to falsify the Requirement.
+
+An audit check therefore has a simple role:
+
+    normal
+    challenge
+
+A challenge check asks:
+
+    What realistic case, boundary, conflicting condition, failure path, or
+    counterexample could demonstrate that this Requirement is not actually
+    satisfied?
+
+Challenge checks remain bounded by:
+
+- the authoritative Requirement;
+- its Preconditions;
+- its Acceptance criteria;
+- its Failure Behavior;
+- task Scope;
+- task Out of Scope.
+
+The Auditor is not required to perform unrestricted bug hunting unrelated to the
+Requirement.
+
+A normal check may also serve as the challenge check when its design already
+attempts to distinguish correct behavior from a plausible incorrect behavior.
+
+The purpose is not to require an arbitrary number of tests.
+
+The purpose is to prevent verification from consisting only of happy-path
+confirmation.
+
+Testing Skills may help the Auditor design stronger challenge checks.
+
+Testing Skills do not decide whether a Requirement is satisfied.
+
+---
+
+## 30. Verified Gate v0.1
+
+`verified` is a controlled verdict.
+
+The Task Auditor may propose an automated verdict of `verified`, but the
+Controller must reject that transition unless all mechanical prerequisites are
+satisfied.
+
+For an automated Requirement, or the automated part of a hybrid Requirement,
+the following conditions are required.
+
+### 30.1 Current requirement revision
+
+All evidence used for the current verdict must apply to the current frozen
+requirement revision.
+
+Evidence from an older requirement revision is historical evidence only.
+
+### 30.2 Current project snapshot
+
+All evidence used for the current verdict must apply to the current audited
+project snapshot.
+
+Evidence from an older project snapshot cannot automatically verify the current
+snapshot.
+
+### 30.3 Requirement clause coverage
+
+The current audit must provide usable evidence coverage for:
+
+- the Requirement body;
+- every Acceptance item;
+- every Failure Behavior item.
+
+A Requirement with uncovered normative behavior cannot be `verified`.
+
+### 30.4 Preconditions represented correctly
+
+Checks relying on conditional behavior must establish or explicitly record the
+relevant Preconditions.
+
+Evidence produced under the wrong Preconditions cannot verify the required
+conditional behavior.
+
+### 30.5 Verification Constraints satisfied
+
+Every Verification Constraint must be satisfied.
+
+For example, if the authoritative Requirement states that real keyboard input is
+required, an internal event-handler unit test is insufficient as final evidence.
+
+The Task Auditor cannot waive a Verification Constraint.
+
+### 30.6 Independent Task Auditor evidence
+
+At least one item of evidence used for automated verification must be produced by:
+
+    producer = task_auditor
+
+Developer-created tests and External Verifier results may provide valuable
+supporting evidence, but they cannot independently establish final automated
+verification.
+
+### 30.7 Challenge obligation satisfied
+
+At least one challenge check must be actually exercised for the Requirement.
+
+A Phase A challenge check may be superseded by a stronger Phase B challenge
+check, but the final audit must still contain an executed challenge path.
+
+A merely proposed challenge does not satisfy this gate.
+
+### 30.8 All audit checks accounted for
+
+Every Phase A and Phase B check must have an explicit final disposition.
+
+Allowed planned-check dispositions remain:
+
+    executed
+    not_applicable
+    redundant
+    superseded
+
+A check may not silently disappear.
+
+Non-executed checks require a recorded reason.
+
+When a check is superseded, the replacement check must be identifiable.
+
+### 30.9 No unresolved contradictory evidence
+
+Current valid evidence that contradicts the Requirement must not be ignored.
+
+If contradictory evidence remains unresolved, the Requirement cannot be
+`verified`.
+
+The contradiction must instead lead to an appropriate outcome such as:
+
+    confirmed_gap
+    insufficient_evidence
+
+or be resolved through new direct evidence showing that the earlier observation
+was invalid or inapplicable.
+
+Developer summaries, PLAN claims, or passing unrelated tests cannot override
+direct contradictory evidence.
+
+### 30.10 No material evidence uncertainty
+
+The Task Auditor must explicitly report any material uncertainty that could
+change whether the Requirement is satisfied.
+
+If such uncertainty remains, the automated result is:
+
+    insufficient_evidence
+
+rather than:
+
+    verified
+
+This includes cases where required real-system verification could not actually
+be performed.
+
+### 30.11 Semantic verdict
+
+After all mechanical gates are satisfied, one unavoidable semantic judgment
+remains:
+
+    Does the collected evidence actually demonstrate the behavior required by
+    the original authoritative Requirement?
+
+This judgment belongs to the Task Auditor.
+
+The Controller does not attempt to understand the Requirement's natural-language
+meaning.
+
+The purpose of the Verified Gate is to constrain this model judgment rather than
+pretend it can be eliminated entirely.
+
+---
+
+## 31. Audit stopping rule
+
+Task Audit is not an unlimited search for every possible software defect.
+
+A Requirement may stop being actively audited when:
+
+- all required normative clauses have current evidence coverage;
+- all Verification Constraints are satisfied;
+- relevant Preconditions have been exercised correctly;
+- the challenge obligation has been satisfied;
+- every audit check has an explicit disposition;
+- no unresolved contradictory evidence remains;
+- no material evidence uncertainty remains;
+- the Task Auditor's semantic verdict is `verified`.
+
+The Auditor is not required to continue inventing unrelated edge cases after
+these conditions are met.
+
+The stopping boundary is the authoritative Requirement and task scope.
+
+This keeps Task Audit adversarial without turning it into an unbounded bug-bounty
+exercise.
+
+---
+
+## 32. Non-required requirements
+
+`Required: no` does not weaken the meaning of `verified`.
+
+A non-required Requirement must satisfy the same verification standard before it
+is labeled `verified`.
+
+The difference is only task-level completion behavior:
+
+    Required: yes + blocked
+    -> TASK_COMPLETE prohibited
+
+    Required: no + blocked
+    -> TASK_COMPLETE may still proceed
+
+This keeps `verified` semantically consistent across the system.
+
+---
+
+## 33. Manual and hybrid requirements
+
+For:
+
+    Verification: manual
+
+the Task Auditor does not grant final automated verification.
+
+The Controller waits for explicit human verification.
+
+For:
+
+    Verification: hybrid
+
+the automated portion must satisfy the same Verified Gate defined above.
+
+After automated verification succeeds:
+
+    automated_status = verified
+    human_status = pending
+    final_status = pending
+
+Only explicit human acceptance changes the human side to verified and allows the
+Controller to calculate:
+
+    final_status = verified
+
+---
+
+## 34. Design still to complete
+
+The following topics remain intentionally unresolved:
+
+1. Exact Task Auditor input JSON schema.
+2. Exact audit-plan.json schema.
+3. Exact Task Auditor output/verdict JSON schema.
+4. Exact check-result JSON schema.
+5. Exact project/worktree fingerprint algorithm.
+6. Repair-plan JSON contract.
+7. Audit-cycle maximum and termination behavior.
+8. Human-verification CLI/interface.
+9. Requirement-revision reconciliation with an active PLAN.
+10. Backward compatibility for tasks without authoritative requirement files.
+11. Persistent-state migration.
+12. Exact Skill and MCP loading/configuration mechanism.
