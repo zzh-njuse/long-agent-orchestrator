@@ -103,39 +103,49 @@ class AutonomousInvocationService:
             else working_directory
         )
 
-        current_capabilities = (
-            runtime
-            .probe_environment_capabilities()
-        )
+        capability_prompt: str | None = None
 
-        previous_capabilities = (
-            state.environment_capabilities
-            .model_copy(
-                deep=True
+        if include_environment_capabilities:
+            current_capabilities = (
+                runtime
+                .probe_environment_capabilities()
             )
-            if (
+
+            previous_capabilities = (
                 state.environment_capabilities
-                is not None
+                .model_copy(
+                    deep=True
+                )
+                if (
+                    state.environment_capabilities
+                    is not None
+                )
+                else None
             )
-            else None
-        )
 
-        state.previous_environment_capabilities = (
-            previous_capabilities
-        )
-        state.environment_capabilities = (
-            current_capabilities
-        )
-        state.environment_capabilities_updated_at = (
-            self.utc_now_iso()
-        )
+            state.previous_environment_capabilities = (
+                previous_capabilities
+            )
+            state.environment_capabilities = (
+                current_capabilities
+            )
+            state.environment_capabilities_updated_at = (
+                self.utc_now_iso()
+            )
 
-        # Persist newly observed environment facts even if runner creation
-        # or process startup later fails.
-        save_autonomous_state(
-            state,
-            task_directory,
-        )
+            # Persist newly observed environment facts even if runner creation
+            # or process startup later fails.
+            save_autonomous_state(
+                state,
+                task_directory,
+            )
+
+            capability_prompt = (
+                render_environment_capabilities_prompt(
+                    current_capabilities,
+                    previous_capabilities,
+                )
+            )
 
         runner = (
             runtime.create_runner(
@@ -168,13 +178,7 @@ class AutonomousInvocationService:
 
         effective_prompt = prompt.rstrip()
 
-        if include_environment_capabilities:
-            capability_prompt = (
-                render_environment_capabilities_prompt(
-                    current_capabilities,
-                    previous_capabilities,
-                )
-            )
+        if capability_prompt is not None:
             effective_prompt += (
                 "\n\n"
                 + capability_prompt

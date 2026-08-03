@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from long_agent_orchestrator.autonomous_environment_capabilities import (
     EnvironmentCapabilitySnapshot,
 )
@@ -627,3 +629,102 @@ def test_stage_neutral_invocation_can_omit_environment_capabilities(
     assert arguments[
         arguments.index("--tools") + 1
     ] == ""
+
+def test_stage_neutral_invocation_can_skip_capability_probe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = (
+        tmp_path / "repository"
+    )
+    task_directory = (
+        tmp_path / "task"
+    )
+
+    repository.mkdir()
+    task_directory.mkdir()
+
+    captured = (
+        tmp_path / "arguments.json"
+    )
+    executable = (
+        tmp_path / "fake-claude.py"
+    )
+
+    _write_fake_claude(
+        executable=executable,
+        captured_arguments=captured,
+    )
+
+    def fail_if_probed(
+        self: AutonomousInvocationContext,
+        **kwargs: object,
+    ) -> object:
+        raise AssertionError(
+            "environment capability probe "
+            "must not run"
+        )
+
+    monkeypatch.setattr(
+        AutonomousInvocationContext,
+        "probe_environment_capabilities",
+        fail_if_probed,
+    )
+
+    state = _state(
+        repository
+    )
+
+    result = _service(
+        repository=repository,
+        task_directory=task_directory,
+        executable=executable,
+    ).run(
+        state=state,
+        max_turns=3,
+        prompt=(
+            "Plan from frozen "
+            "requirements only."
+        ),
+        call_kind="task_audit_phase_a",
+        resume_session_id=None,
+        json_schema={
+            "type": "object",
+        },
+        permission_mode="default",
+        available_tools=(),
+        include_environment_capabilities=False,
+        node_name="task_audit_phase_a",
+    )
+
+    assert (
+        result.state
+        .environment_capabilities
+        is None
+    )
+    assert (
+        result.state
+        .previous_environment_capabilities
+        is None
+    )
+    assert (
+        result.state
+        .environment_capabilities_updated_at
+        is None
+    )
+
+    arguments = json.loads(
+        captured.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    command_text = "\n".join(
+        str(argument)
+        for argument in arguments
+    )
+
+    assert (
+        "## Current environment capabilities"
+        not in command_text
+    )

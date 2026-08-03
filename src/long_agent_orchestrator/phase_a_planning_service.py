@@ -1,0 +1,406 @@
+"""Controller-side execution of independent Task Audit Phase A planning.
+
+This service connects the already-defined Phase A pieces:
+
+- immutable audit-context identity;
+- integrity-checked frozen Requirement Markdown;
+- requirement-first prompt construction;
+- genuinely isolated Claude working directory;
+- stage-neutral autonomous invocation;
+- strict candidate parsing;
+- Controller validation and immutable audit-plan persistence.
+
+It does not execute Phase B checks, create Evidence, produce Requirement
+verdicts, repair the product, or decide TASK_COMPLETE.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from long_agent_orchestrator.audit_plan import (
+    AuditPlanDocument,
+    AuditPlanSchemaError,
+    AuditPlanValidationError,
+    candidate_audit_plan_json_schema,
+    create_audit_plan,
+    parse_candidate_audit_plan,
+)
+from long_agent_orchestrator.audit_runtime import (
+    audit_cycle_directory,
+    load_audit_context,
+)
+from long_agent_orchestrator.autonomous_invocation import (
+    AutonomousInvocationRunResult,
+    AutonomousInvocationService,
+)
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousState,
+)
+from long_agent_orchestrator.phase_a_audit_planning import (
+    build_phase_a_audit_prompt,
+)
+from long_agent_orchestrator.requirement_revision import (
+    load_frozen_requirement_sources,
+)
+
+_PHASE_A_WORKSPACE_DIRECTORY = (
+    "phase-a-workspace"
+)
+
+
+class PhaseAPlanningError(RuntimeError):
+    """Base error for independent Phase A planning."""
+
+
+class PhaseAPlanningWorkspaceError(
+    PhaseAPlanningError
+):
+    """The Phase A cwd cannot satisfy isolation requirements."""
+
+
+class PhaseAPlanningInvocationError(
+    PhaseAPlanningError
+):
+    """The isolated Phase A model invocation did not complete successfully."""
+
+
+class PhaseAPlanningProtocolError(
+    PhaseAPlanningError
+):
+    """Phase A returned no valid Controller-acceptable candidate plan."""
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class PhaseAPlanningRunResult:
+    """Successful Phase A invocation plus persisted Controller audit plan."""
+
+    state: AutonomousState
+    audit_plan: AuditPlanDocument
+    invocation: AutonomousInvocationRunResult
+
+
+def phase_a_workspace_path(
+    task_directory: Path,
+    audit_cycle: int,
+) -> Path:
+    """Return the Controller-owned empty workspace for Phase A."""
+    return (
+        audit_cycle_directory(
+            task_directory,
+            audit_cycle,
+        )
+        / _PHASE_A_WORKSPACE_DIRECTORY
+    )
+
+
+def _is_within(
+    path: Path,
+    parent: Path,
+) -> bool:
+    try:
+        path.relative_to(
+            parent
+        )
+    except ValueError:
+        return False
+
+    return True
+
+
+def prepare_phase_a_workspace(
+    *,
+    task_directory: Path,
+    repository_path: Path,
+    audit_cycle: int,
+) -> Path:
+    """Create and validate one empty cwd outside the product repository.
+
+    Both containment directions are rejected. This prevents Phase A from
+    starting inside the product repository and also prevents a pathological
+    configuration where the product repository itself sits underneath the
+    proposed audit workspace.
+
+    The resolved workspace returned here is what must be passed to Claude.
+    """
+    cycle_directory = (
+        audit_cycle_directory(
+            task_directory,
+            audit_cycle,
+        )
+    )
+
+    try:
+        cycle_resolved = (
+            cycle_directory.resolve(
+                strict=True
+            )
+        )
+    except FileNotFoundError as exc:
+        raise PhaseAPlanningWorkspaceError(
+            "audit cycle directory does not exist: "
+            f"{cycle_directory}"
+        ) from exc
+
+    try:
+        repository_resolved = (
+            repository_path.resolve(
+                strict=True
+            )
+        )
+    except FileNotFoundError as exc:
+        raise PhaseAPlanningWorkspaceError(
+            "product repository does not exist: "
+            f"{repository_path}"
+        ) from exc
+
+    workspace = (
+        cycle_directory
+        / _PHASE_A_WORKSPACE_DIRECTORY
+    )
+
+    if workspace.is_symlink():
+        raise PhaseAPlanningWorkspaceError(
+            "Phase A workspace must not be a symlink: "
+            f"{workspace}"
+        )
+
+    try:
+        workspace.mkdir(
+            exist_ok=True
+        )
+    except OSError as exc:
+        raise PhaseAPlanningWorkspaceError(
+            "unable to create Phase A workspace: "
+            f"{workspace}"
+        ) from exc
+
+    try:
+        workspace_resolved = (
+            workspace.resolve(
+                strict=True
+            )
+        )
+    except FileNotFoundError as exc:
+        raise PhaseAPlanningWorkspaceError(
+            "Phase A workspace disappeared "
+            "during validation: "
+            f"{workspace}"
+        ) from exc
+
+    if not workspace_resolved.is_dir():
+        raise PhaseAPlanningWorkspaceError(
+            "Phase A workspace is not a directory: "
+            f"{workspace_resolved}"
+        )
+
+    if not _is_within(
+        workspace_resolved,
+        cycle_resolved,
+    ):
+        raise PhaseAPlanningWorkspaceError(
+            "Phase A workspace escapes "
+            "the audit cycle directory: "
+            f"{workspace_resolved}"
+        )
+
+    if (
+        _is_within(
+            workspace_resolved,
+            repository_resolved,
+        )
+        or _is_within(
+            repository_resolved,
+            workspace_resolved,
+        )
+    ):
+        raise PhaseAPlanningWorkspaceError(
+            "Phase A workspace and product "
+            "repository must not overlap"
+        )
+
+    try:
+        has_contents = any(
+            workspace_resolved.iterdir()
+        )
+    except OSError as exc:
+        raise PhaseAPlanningWorkspaceError(
+            "unable to inspect Phase A workspace: "
+            f"{workspace_resolved}"
+        ) from exc
+
+    if has_contents:
+        raise PhaseAPlanningWorkspaceError(
+            "Phase A workspace must be empty "
+            "before invocation: "
+            f"{workspace_resolved}"
+        )
+
+    return workspace_resolved
+
+
+@dataclass(
+    frozen=True,
+)
+class PhaseAPlanningService:
+    """Run one fresh, tool-less, requirement-first Phase A audit plan."""
+
+    invocation: AutonomousInvocationService
+
+    def run(
+        self,
+        *,
+        state: AutonomousState,
+        audit_cycle: int,
+        max_turns: int,
+    ) -> PhaseAPlanningRunResult:
+        """Run Phase A and persist its Controller-validated immutable plan."""
+        runtime = (
+            self.invocation.runtime
+        )
+        task_directory = (
+            runtime.task_directory
+        )
+
+        context = load_audit_context(
+            task_directory=task_directory,
+            audit_cycle=audit_cycle,
+        )
+
+        sources = (
+            load_frozen_requirement_sources(
+                task_directory=(
+                    task_directory
+                ),
+                requirement_revision_id=(
+                    context
+                    .requirement_revision_id
+                ),
+            )
+        )
+
+        prompt = (
+            build_phase_a_audit_prompt(
+                sources=sources
+            )
+        )
+
+        workspace = (
+            prepare_phase_a_workspace(
+                task_directory=(
+                    task_directory
+                ),
+                repository_path=(
+                    runtime.repository_path
+                ),
+                audit_cycle=audit_cycle,
+            )
+        )
+
+        invocation_result = (
+            self.invocation.run(
+                state=state,
+                max_turns=max_turns,
+                prompt=prompt,
+                call_kind=(
+                    "task_audit_phase_a"
+                ),
+                resume_session_id=None,
+                json_schema=(
+                    candidate_audit_plan_json_schema()
+                ),
+                permission_mode="default",
+                allowed_tools=None,
+                available_tools=(),
+                include_environment_capabilities=False,
+                working_directory=workspace,
+                node_name=(
+                    "task_audit_phase_a"
+                ),
+                metadata={
+                    "audit_cycle": (
+                        audit_cycle
+                    ),
+                    "requirement_revision_id": (
+                        context
+                        .requirement_revision_id
+                    ),
+                    "project_snapshot_id": (
+                        context
+                        .project_snapshot_id
+                    ),
+                },
+            )
+        )
+
+        model_result = (
+            invocation_result
+            .outcome
+            .result
+        )
+
+        if not model_result.success:
+            reason = (
+                model_result
+                .terminal_reason
+                or model_result
+                .failure_kind
+                or "unknown_failure"
+            )
+
+            raise PhaseAPlanningInvocationError(
+                "Phase A invocation did not "
+                "complete successfully: "
+                f"{reason}"
+            )
+
+        structured_output = (
+            model_result
+            .structured_output
+        )
+
+        if structured_output is None:
+            raise PhaseAPlanningProtocolError(
+                "Phase A completed without "
+                "structured_output"
+            )
+
+        try:
+            candidate = (
+                parse_candidate_audit_plan(
+                    structured_output
+                )
+            )
+        except AuditPlanSchemaError as exc:
+            raise PhaseAPlanningProtocolError(
+                "Phase A returned an invalid "
+                "candidate audit-plan schema"
+            ) from exc
+
+        try:
+            audit_plan = (
+                create_audit_plan(
+                    task_id=state.task_id,
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=audit_cycle,
+                    candidate=candidate,
+                )
+            )
+        except AuditPlanValidationError as exc:
+            raise PhaseAPlanningProtocolError(
+                "Phase A candidate failed "
+                "Requirement-aware Controller "
+                "validation"
+            ) from exc
+
+        return PhaseAPlanningRunResult(
+            state=invocation_result.state,
+            audit_plan=audit_plan,
+            invocation=invocation_result,
+        )

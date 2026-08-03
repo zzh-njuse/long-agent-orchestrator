@@ -1500,9 +1500,10 @@ The Phase A invocation uses a fresh session. Built-in and MCP tools are disabled
 mechanically through Claude Code's explicit zero-tool surface (`--tools ""`),
 rather than relying on a prompt instruction not to inspect the repository.
 
-Environment-capability probing may remain Controller-visible for runtime
-observability, but the environment-capability prompt is omitted from the Phase A
-model input because the tool-less planning call cannot use those capabilities.
+Environment-capability probing is skipped entirely for Phase A, and the
+invocation does not refresh persisted environment-capability state. The
+environment-capability prompt is also omitted because the tool-less planning
+call cannot use those capabilities.
 
 The Phase A model does not own or return task identity, Audit Cycle identity,
 Requirement Revision identity, Project Snapshot identity, or CHK identifiers.
@@ -1511,6 +1512,40 @@ Those remain Controller-owned and are attached only after candidate validation.
 Phase A makes no Requirement verdict and no claim about current implementation
 status. Its output is only a proposed set of checks for later independent Phase B
 execution.
+
+### Phase A workspace and planning service
+
+The Phase A Claude process runs from a Controller-owned empty workspace under
+the active audit cycle:
+
+    <task-directory>/audit/cycle-NNN/phase-a-workspace/
+
+The task runtime and product repository are separate roots by default. The
+Controller nevertheless resolves both paths before every Phase A invocation and
+fails closed if the workspace and product repository overlap in either
+containment direction. This protects isolation when a custom state root is
+misconfigured inside the product repository.
+
+The workspace itself contains no copied Requirement files and no product files.
+The authoritative frozen Requirement Markdown is supplied directly in the
+Phase A prompt.
+
+`PhaseAPlanningService` is intentionally thin. It:
+
+1. loads the immutable `audit-context.json`;
+2. loads the exact frozen Requirement Revision;
+3. builds the requirement-first Phase A prompt;
+4. validates the empty isolated workspace;
+5. invokes the shared `AutonomousInvocationService` using a fresh session,
+   `--tools ""`, no environment-capability prompt, structured output, and the
+   isolated cwd;
+6. strictly parses the candidate audit plan;
+7. delegates Requirement-aware validation, Controller CHK assignment, identity
+   binding, and immutable `audit-plan.json` persistence to `create_audit_plan()`.
+
+A failed model invocation is an audit invocation failure. Missing, malformed, or
+Controller-invalid structured output is an audit protocol failure. Neither is
+converted into `insufficient_evidence`, because no valid Phase A plan exists yet.
 
 ### Intended Phase 3B flow
 
