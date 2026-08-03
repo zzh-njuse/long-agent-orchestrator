@@ -1211,3 +1211,124 @@ The remaining topics are primarily implementation-level:
 7. Migration from the current autonomous-state format.
 8. Exact Skill and MCP loading/configuration mechanism.
 9. Mutable external-reference freezing policy.
+
+## Project Snapshot fingerprint v0.1
+
+The Project Snapshot represents the exact auditable product worktree state,
+not merely the current Git commit.
+
+### Snapshot scope
+
+A v0.1 Project Snapshot is defined for a Git repository and includes:
+
+1. the current `HEAD` commit identity;
+2. all Git-tracked files in the current worktree, including staged and
+   unstaged modifications;
+3. untracked files returned by Git after normal ignore rules are applied.
+
+The snapshot therefore represents the actual files the Task Auditor evaluates,
+including uncommitted Development Agent work.
+
+### File discovery
+
+The Controller derives candidate paths from Git rather than recursively
+inventing language-specific ignore rules.
+
+Tracked files are obtained from the equivalent of:
+
+    git ls-files -z
+
+Untracked, non-ignored files are obtained from the equivalent of:
+
+    git ls-files --others --exclude-standard -z
+
+Paths are canonical repository-relative POSIX paths.
+
+Duplicate canonical paths are rejected.
+
+### Controller-runtime exclusion
+
+Controller-owned runtime and audit artifacts must not affect the product
+snapshot.
+
+At minimum, paths under Controller-owned task-runtime storage are outside the
+product repository and therefore excluded naturally.
+
+Repository-local Orchestrator operational artifacts such as `.agent/` are not
+part of the auditable product snapshot and must be explicitly excluded if Git
+would otherwise report them.
+
+Git metadata under `.git/` is never part of the file manifest.
+
+Ignored build caches remain excluded through normal Git ignore rules.
+
+The exact reusable exclusion list belongs to implementation code and tests,
+but exclusions must be deterministic and Controller-owned rather than
+model-selected.
+
+### File fingerprint
+
+For every included regular file:
+
+    file_fingerprint = SHA256(exact file bytes)
+
+The snapshot manifest records structural metadata only:
+
+- canonical repository-relative path;
+- file kind;
+- exact byte size;
+- SHA-256 fingerprint.
+
+Product file contents are not copied into the snapshot manifest.
+
+Symlinks are represented by their link target text rather than by reading the
+target file bytes. A symlink that escapes the repository does not cause the
+external target contents to become part of the project snapshot.
+
+Unsupported filesystem object types are rejected.
+
+### Snapshot-set fingerprint
+
+The overall project fingerprint is a domain-separated SHA-256 over:
+
+1. snapshot schema/version domain;
+2. current HEAD identity;
+3. included entries sorted by canonical repository-relative path;
+4. for every entry, unambiguously length-framed:
+   - path;
+   - file kind;
+   - byte size;
+   - content fingerprint.
+
+Argument or filesystem enumeration order must not affect the resulting
+fingerprint.
+
+Any included product-file byte change, path addition/removal/rename, sy product-file byte change, path addition/removal/rename, symlink
+target change, or HEAD change must change the project fingerprint.
+
+### Snapshot identity
+
+`project_snapshot_id` is a Controller-owned monotonic identifier such as:
+
+    SNAP-000001
+
+The snapshot ID is not itself the content fingerprint.
+
+Two separately created Snapshot records may therefore have different
+`project_snapshot_id` values while having the same project fingerprint if the
+auditable worktree is unchanged.
+
+### Immutability and evidence
+
+A persisted Project Snapshot record is immutable.
+
+Evidence references both:
+
+- `project_snapshot_id`;
+- Requirement Revision ID.
+
+Evidence validity for the current task state is determined mechanically by the
+Controller against the active Requirement Revision and Project Snapshot.
+
+Creating or observing a later Project Snapshot does not mutate historical
+Evidence.
