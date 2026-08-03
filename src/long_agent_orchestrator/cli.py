@@ -10,6 +10,9 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from long_agent_orchestrator.audit_runtime import (
+    bootstrap_audit_runtime,
+)
 from long_agent_orchestrator.autonomous_completion_audit import (
     CompletionAuditService,
 )
@@ -1546,6 +1549,11 @@ def _run_completion_audit_once(
         task_directory=task_directory,
         repository_path=repository_path,
         claude_executable=claude_executable,
+    )
+
+    bootstrap_audit_runtime(
+        repository_path=repository_path,
+        task_directory=task_directory,
     )
 
     return service.run_once(
