@@ -196,7 +196,7 @@ class ControlledExecutionProvenanceDocument(BaseModel):
     )
 
     project_fingerprint: str = Field(
-        pattern=r"^[0-9a-f]{64}$",
+        pattern=r"^sha256:[0-9a-f]{64}$",
     )
 
     workspace_file_count: int = Field(

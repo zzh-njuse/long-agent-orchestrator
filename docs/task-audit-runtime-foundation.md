@@ -2429,7 +2429,7 @@ and finally to the factual sandbox result:
 
     actual argv
     sandbox provider
-    Snapshot workspace fingerprint
+    Snapshot workspace fingerprint (`sha256:<64hex>`)
     workspace file count
     filesystem isolation policy
     network isolation policy
@@ -2484,6 +2484,78 @@ It does not yet:
     remove controlled_execution_not_available from Phase B preflight
 
 Those bindings belong to the next bounded integration slice.
+
+### Phase 3D-1c-3c-3a — Standalone controlled-execution vertical slice
+
+The previously independent controlled-execution components are now connected by
+one Controller-owned service for exactly one Candidate execution request.
+
+The bounded path is:
+
+    exact CandidatePhaseBTurn
+        ->
+    1-based execution-request index
+        ->
+    current-cycle authoritative Check resolution
+        ->
+    finalized-Check rejection
+        ->
+    mechanical argv approval
+        ->
+    task-global EXEC reservation
+        ->
+    fresh disposable Snapshot workspace
+        ->
+    linux_namespace_v1 execution
+        ->
+    execution/result identity binding
+        ->
+    immutable EXEC provenance
+        ->
+    disposable workspace cleanup
+
+Both frozen Phase A Checks and already-registered Phase B-added Checks are valid
+execution targets.
+
+`preferred_method` remains planning guidance rather than an authorization
+boundary. A later controlled execution may use any protocol-supported
+execution method:
+
+    test_execution
+    runtime_interaction
+    measurement
+
+The Controller does not infer a command from the Check intent or from the
+candidate natural-language request.
+
+A failed command or timeout is still a factual execution and therefore receives
+immutable EXEC provenance.
+
+If the launcher fails before returning an execution result, no EXEC record is
+created and the unexecuted disposable workspace is cleaned up.
+
+If execution occurs but the returned argv/workspace cannot be mechanically
+bound to the Controller-approved identities, no provenance is written and the
+workspace is intentionally retained so a later materialization fails closed.
+
+After successful provenance persistence the disposable workspace is removed so
+another execution request can receive a fresh Snapshot materialization.
+
+This slice still does not modify Phase B preflight.
+
+In particular:
+
+    controlled_execution_not_available
+
+remains a blanket rejection in `preflight_phase_b_turn()`.
+
+That gate cannot be removed merely because the standalone service exists:
+`PhaseBPreflightResult` currently does not carry resolved execution requests.
+The next integration slice must first make execution requests an explicit
+Controller-resolved preflight output and define their transaction/recovery
+boundary.
+
+No Evidence or executed Check Result is created yet.
 
 ## Immediate Next Step
 

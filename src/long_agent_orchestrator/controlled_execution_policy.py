@@ -26,10 +26,15 @@ import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-COMMAND_POLICY_VERSION = "system_runtime_v1"
+CommandPolicyVersion = Literal["system_runtime_v1",]
 
-DEPENDENCY_POLICY = "system_runtime_only"
+DependencyPolicy = Literal["system_runtime_only",]
+
+COMMAND_POLICY_VERSION: CommandPolicyVersion = "system_runtime_v1"
+
+DEPENDENCY_POLICY: DependencyPolicy = "system_runtime_only"
 
 SANDBOX_EXECUTABLE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -73,8 +78,8 @@ class ControlledExecutionPolicyError(ValueError):
 class ApprovedControlledExecutionCommand:
     """Mechanically approved command identity."""
 
-    policy_version: str
-    dependency_policy: str
+    policy_version: CommandPolicyVersion
+    dependency_policy: DependencyPolicy
     requested_argv: tuple[str, ...]
     approved_argv: tuple[str, ...]
     executable_path: str

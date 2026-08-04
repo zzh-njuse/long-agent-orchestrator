@@ -66,7 +66,7 @@ def _document(
             "pytest",
         ),
         executable_path=("/usr/bin/python3"),
-        project_fingerprint=("a" * 64),
+        project_fingerprint=("sha256:" + ("a" * 64)),
         workspace_file_count=12,
         sandbox_provider=("linux_namespace_v1"),
         filesystem_policy=("snapshot_workspace_chroot_v1"),
@@ -104,6 +104,17 @@ def test_document_rejects_invalid_candidate_digest() -> None:
     payload = _document().model_dump(mode="python")
 
     payload["candidate_digest"] = "not-a-digest"
+
+    with pytest.raises(
+        ValidationError,
+    ):
+        ControlledExecutionProvenanceDocument.model_validate(payload)
+
+
+def test_document_rejects_unprefixed_project_fingerprint() -> None:
+    payload = _document().model_dump(mode="python")
+
+    payload["project_fingerprint"] = "a" * 64
 
     with pytest.raises(
         ValidationError,
