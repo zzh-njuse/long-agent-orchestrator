@@ -366,6 +366,22 @@ def _next_evidence_id(
     )
 
 
+def next_evidence_id(
+    task_directory: Path,
+) -> str:
+    """Preview the next task-global Evidence identity without persisting it.
+
+    The value is not reserved merely by calling this function.
+
+    A caller that needs durable reservation must hold the task-level
+    Controller lock and persist its transaction intent before allowing any
+    other Evidence creation.
+    """
+    return _next_evidence_id(
+        task_directory
+    )
+
+
 def persist_evidence(
     *,
     task_directory: Path,

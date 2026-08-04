@@ -1,0 +1,1692 @@
+"""Durable transaction journal for Task Audit Phase B persistence.
+
+Phase B candidate output is preflighted before this module is entered.
+
+This journal then freezes the exact authoritative write set before any CHK,
+EVID, or Check Result artifact is created.
+
+The transaction model is intentionally recovery-oriented rather than rollback-
+oriented:
+
+    immutable intent
+        ->
+    authoritative writes
+        ->
+    immutable commit marker
+
+An intent without a commit marker is an incomplete transaction. Ordinary Phase
+B processing must fail closed until that transaction is reconciled.
+
+This module does not create Phase B Checks, Evidence, or Check Results.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
+
+from long_agent_orchestrator.audit_plan import (
+    AuditPlanDocument,
+    load_audit_plan,
+)
+from long_agent_orchestrator.audit_runtime import (
+    audit_cycle_directory,
+    load_audit_context,
+)
+from long_agent_orchestrator.audit_snapshot_guard import (
+    assert_audit_cycle_snapshot_current,
+)
+from long_agent_orchestrator.check_result import (
+    load_check_result,
+)
+from long_agent_orchestrator.evidence_store import (
+    load_evidence,
+    next_evidence_id,
+)
+from long_agent_orchestrator.phase_b_check_registry import (
+    list_phase_b_added_checks,
+    load_phase_b_added_check,
+)
+from long_agent_orchestrator.phase_b_ingestion import (
+    PhaseBPreflightResult,
+)
+from long_agent_orchestrator.phase_b_protocol import (
+    CandidatePhaseBTurn,
+)
+from long_agent_orchestrator.runtime_json import (
+    RuntimeJsonError,
+    atomic_write_json,
+    load_json_object,
+)
+
+SCHEMA_VERSION = 1
+
+_TRANSACTION_ID_RE = re.compile(
+    r"^PBTXN-(?P<number>[0-9]{6})$"
+)
+
+_DIGEST_RE = re.compile(
+    r"^[0-9a-f]{64}$"
+)
+
+_CHECK_ID_RE = re.compile(
+    r"^CHK-[0-9]{6}$"
+)
+
+_EVIDENCE_ID_RE = re.compile(
+    r"^EVID-[0-9]{6}$"
+)
+
+PhaseBPlannedWriteKind = Literal[
+    "phase_b_added_check",
+    "task_auditor_evidence",
+    "check_result",
+]
+
+PhaseBSourceActionKind = Literal[
+    "add_check_proposal",
+    "observation",
+    "check_result_proposal",
+]
+
+
+class PhaseBTransactionError(
+    ValueError
+):
+    """Base error for Phase B transaction journal operations."""
+
+
+class PhaseBTransactionSchemaError(
+    PhaseBTransactionError
+):
+    """Persisted transaction JSON violates its strict schema."""
+
+
+class PhaseBTransactionIntegrityError(
+    PhaseBTransactionError
+):
+    """Transaction state conflicts with authoritative audit runtime."""
+
+
+class PhaseBTransactionConflictError(
+    PhaseBTransactionError
+):
+    """An immutable transaction artifact already exists."""
+
+
+class PhaseBIncompleteTransactionError(
+    PhaseBTransactionError
+):
+    """A previous Phase B transaction has not reached its commit marker."""
+
+
+def _validate_timestamp(
+    value: str,
+    *,
+    field_name: str,
+) -> None:
+    try:
+        parsed = datetime.fromisoformat(
+            value
+        )
+    except ValueError as exc:
+        raise ValueError(
+            f"{field_name} must be a valid ISO-8601 datetime"
+        ) from exc
+
+    if parsed.tzinfo is None:
+        raise ValueError(
+            f"{field_name} must include timezone information"
+        )
+
+
+def _canonical_digest(
+    payload: object,
+) -> str:
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(
+            ",",
+            ":",
+        ),
+    ).encode(
+        "utf-8"
+    )
+
+    return hashlib.sha256(
+        encoded
+    ).hexdigest()
+
+
+def candidate_phase_b_turn_digest(
+    turn: CandidatePhaseBTurn,
+) -> str:
+    """Return the deterministic digest of one exact candidate Phase B turn."""
+    return _canonical_digest(
+        turn.model_dump(
+            mode="json"
+        )
+    )
+
+
+class PhaseBPlannedWrite(
+    BaseModel
+):
+    """One exact authoritative artifact reserved by a Phase B transaction."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    operation_index: int = Field(
+        ge=1,
+    )
+
+    kind: PhaseBPlannedWriteKind
+
+    artifact_id: str
+
+    requirement_id: str = Field(
+        pattern=(
+            r"^[A-Za-z0-9]"
+            r"[A-Za-z0-9._-]*$"
+        ),
+    )
+
+    check_id: str = Field(
+        pattern=r"^CHK-[0-9]{6}$",
+    )
+
+    source_action_kind: (
+        PhaseBSourceActionKind
+    )
+
+    source_action_index: int = Field(
+        ge=1,
+    )
+
+    candidate_payload_digest: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+    )
+
+    @model_validator(
+        mode="after",
+    )
+    def _binding_contract(
+        self,
+    ) -> PhaseBPlannedWrite:
+        expected_source = {
+            "phase_b_added_check": (
+                "add_check_proposal"
+            ),
+            "task_auditor_evidence": (
+                "observation"
+            ),
+            "check_result": (
+                "check_result_proposal"
+            ),
+        }[
+            self.kind
+        ]
+
+        if (
+            self.source_action_kind
+            != expected_source
+        ):
+            raise ValueError(
+                "source_action_kind does not "
+                f"match planned write kind {self.kind}"
+            )
+
+        if self.kind == "task_auditor_evidence":
+            if (
+                _EVIDENCE_ID_RE.fullmatch(
+                    self.artifact_id
+                )
+                is None
+            ):
+                raise ValueError(
+                    "Task-Auditor Evidence write "
+                    "requires EVID-000001 artifact_id"
+                )
+        else:
+            if (
+                _CHECK_ID_RE.fullmatch(
+                    self.artifact_id
+                )
+                is None
+            ):
+                raise ValueError(
+                    "Check write requires "
+                    "CHK-000001 artifact_id"
+                )
+
+            if (
+                self.artifact_id
+                != self.check_id
+            ):
+                raise ValueError(
+                    "Check artifact_id must "
+                    "match check_id"
+                )
+
+        return self
+
+
+class PhaseBTransactionIntent(
+    BaseModel
+):
+    """Immutable durable intent created before authoritative Phase B writes."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    schema_version: int = (
+        SCHEMA_VERSION
+    )
+
+    transaction_id: str = Field(
+        pattern=r"^PBTXN-[0-9]{6}$",
+    )
+
+    task_id: str = Field(
+        min_length=1,
+    )
+
+    audit_cycle: int = Field(
+        ge=1,
+    )
+
+    requirement_revision_id: str = Field(
+        pattern=r"^REQREV-[0-9]{6}$",
+    )
+
+    project_snapshot_id: str = Field(
+        pattern=r"^SNAP-[0-9]{6}$",
+    )
+
+    candidate_digest: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+    )
+
+    created_at: str = Field(
+        min_length=1,
+    )
+
+    planned_writes: tuple[
+        PhaseBPlannedWrite,
+        ...
+    ] = ()
+
+    @model_validator(
+        mode="after",
+    )
+    def _intent_contract(
+        self,
+    ) -> PhaseBTransactionIntent:
+        if (
+            self.schema_version
+            != SCHEMA_VERSION
+        ):
+            raise ValueError(
+                "schema_version must be "
+                f"{SCHEMA_VERSION}"
+            )
+
+        _validate_timestamp(
+            self.created_at,
+            field_name="created_at",
+        )
+
+        expected_indexes = tuple(
+            range(
+                1,
+                len(
+                    self.planned_writes
+                )
+                + 1,
+            )
+        )
+
+        actual_indexes = tuple(
+            write.operation_index
+            for write in (
+                self.planned_writes
+            )
+        )
+
+        if (
+            actual_indexes
+            != expected_indexes
+        ):
+            raise ValueError(
+                "planned_writes operation_index "
+                "must be contiguous from 1"
+            )
+
+        artifact_ids = tuple(
+            write.artifact_id
+            for write in (
+                self.planned_writes
+            )
+        )
+
+        if (
+            len(
+                artifact_ids
+            )
+            != len(
+                set(
+                    artifact_ids
+                )
+            )
+        ):
+            raise ValueError(
+                "planned_writes must not "
+                "reuse artifact_id"
+            )
+
+        action_bindings = tuple(
+            (
+                write.source_action_kind,
+                write.source_action_index,
+            )
+            for write in (
+                self.planned_writes
+            )
+        )
+
+        if (
+            len(
+                action_bindings
+            )
+            != len(
+                set(
+                    action_bindings
+                )
+            )
+        ):
+            raise ValueError(
+                "one candidate action may reserve "
+                "at most one authoritative artifact"
+            )
+
+        return self
+
+
+class PhaseBTransactionCommit(
+    BaseModel
+):
+    """Immutable marker proving all writes in one intent were reconciled."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    schema_version: int = (
+        SCHEMA_VERSION
+    )
+
+    transaction_id: str = Field(
+        pattern=r"^PBTXN-[0-9]{6}$",
+    )
+
+    task_id: str = Field(
+        min_length=1,
+    )
+
+    audit_cycle: int = Field(
+        ge=1,
+    )
+
+    requirement_revision_id: str = Field(
+        pattern=r"^REQREV-[0-9]{6}$",
+    )
+
+    project_snapshot_id: str = Field(
+        pattern=r"^SNAP-[0-9]{6}$",
+    )
+
+    candidate_digest: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+    )
+
+    committed_at: str = Field(
+        min_length=1,
+    )
+
+    @model_validator(
+        mode="after",
+    )
+    def _commit_contract(
+        self,
+    ) -> PhaseBTransactionCommit:
+        if (
+            self.schema_version
+            != SCHEMA_VERSION
+        ):
+            raise ValueError(
+                "schema_version must be "
+                f"{SCHEMA_VERSION}"
+            )
+
+        _validate_timestamp(
+            self.committed_at,
+            field_name="committed_at",
+        )
+
+        return self
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class PhaseBTransactionState:
+    """Loaded state for one durable Phase B transaction."""
+
+    intent: PhaseBTransactionIntent
+
+    commit: (
+        PhaseBTransactionCommit
+        | None
+    )
+
+    @property
+    def committed(
+        self,
+    ) -> bool:
+        return (
+            self.commit
+            is not None
+        )
+
+
+def phase_b_transactions_directory(
+    task_directory: Path,
+    audit_cycle: int,
+) -> Path:
+    """Return the transaction journal directory for one Audit Cycle."""
+    return (
+        audit_cycle_directory(
+            task_directory,
+            audit_cycle,
+        )
+        / "phase-b-transactions"
+    )
+
+
+def phase_b_transaction_directory(
+    task_directory: Path,
+    *,
+    audit_cycle: int,
+    transaction_id: str,
+) -> Path:
+    """Return one PBTXN directory."""
+    if (
+        _TRANSACTION_ID_RE.fullmatch(
+            transaction_id
+        )
+        is None
+    ):
+        raise ValueError(
+            "transaction_id must use "
+            "PBTXN-000001 format"
+        )
+
+    return (
+        phase_b_transactions_directory(
+            task_directory,
+            audit_cycle,
+        )
+        / transaction_id
+    )
+
+
+def phase_b_transaction_intent_path(
+    task_directory: Path,
+    *,
+    audit_cycle: int,
+    transaction_id: str,
+) -> Path:
+    return (
+        phase_b_transaction_directory(
+            task_directory,
+            audit_cycle=audit_cycle,
+            transaction_id=(
+                transaction_id
+            ),
+        )
+        / "intent.json"
+    )
+
+
+def phase_b_transaction_commit_path(
+    task_directory: Path,
+    *,
+    audit_cycle: int,
+    transaction_id: str,
+) -> Path:
+    return (
+        phase_b_transaction_directory(
+            task_directory,
+            audit_cycle=audit_cycle,
+            transaction_id=(
+                transaction_id
+            ),
+        )
+        / "commit.json"
+    )
+
+
+def _load_intent(
+    path: Path,
+) -> PhaseBTransactionIntent:
+    try:
+        payload = load_json_object(
+            path
+        )
+    except (
+        RuntimeJsonError,
+        FileNotFoundError,
+    ) as exc:
+        raise (
+            PhaseBTransactionSchemaError(
+                "cannot load Phase B "
+                f"transaction intent: {exc}"
+            )
+        ) from exc
+
+    try:
+        return (
+            PhaseBTransactionIntent
+            .model_validate(
+                payload
+            )
+        )
+    except ValidationError as exc:
+        raise (
+            PhaseBTransactionSchemaError(
+                str(
+                    exc
+                )
+            )
+        ) from exc
+
+
+def _load_commit(
+    path: Path,
+) -> (
+    PhaseBTransactionCommit
+    | None
+):
+    if not path.exists():
+        return None
+
+    try:
+        payload = load_json_object(
+            path
+        )
+    except RuntimeJsonError as exc:
+        raise (
+            PhaseBTransactionSchemaError(
+                "cannot load Phase B "
+                f"transaction commit: {exc}"
+            )
+        ) from exc
+
+    try:
+        return (
+            PhaseBTransactionCommit
+            .model_validate(
+                payload
+            )
+        )
+    except ValidationError as exc:
+        raise (
+            PhaseBTransactionSchemaError(
+                str(
+                    exc
+                )
+            )
+        ) from exc
+
+
+def _validate_intent_runtime_context(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    intent: PhaseBTransactionIntent,
+) -> AuditPlanDocument:
+    context = load_audit_context(
+        task_directory=task_directory,
+        audit_cycle=audit_cycle,
+    )
+
+    plan = load_audit_plan(
+        task_directory=task_directory,
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+    )
+
+    if (
+        intent.task_id
+        != plan.task_id
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "transaction task_id does not "
+            "match audit plan"
+        )
+
+    if (
+        intent.audit_cycle
+        != audit_cycle
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "transaction audit_cycle does "
+            "not match storage cycle"
+        )
+
+    if (
+        intent.requirement_revision_id
+        != context.requirement_revision_id
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "transaction Requirement Revision "
+            "does not match audit context"
+        )
+
+    if (
+        intent.project_snapshot_id
+        != context.project_snapshot_id
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "transaction Project Snapshot "
+            "does not match audit context"
+        )
+
+    return plan
+
+
+def load_phase_b_transaction(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    transaction_id: str,
+) -> PhaseBTransactionState:
+    """Load and strictly revalidate one transaction journal entry."""
+    intent_path = (
+        phase_b_transaction_intent_path(
+            task_directory,
+            audit_cycle=(
+                audit_cycle
+            ),
+            transaction_id=(
+                transaction_id
+            ),
+        )
+    )
+
+    intent = _load_intent(
+        intent_path
+    )
+
+    if (
+        intent.transaction_id
+        != transaction_id
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "intent transaction_id does not "
+            "match directory identity"
+        )
+
+    _validate_intent_runtime_context(
+        task_directory=task_directory,
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+        intent=intent,
+    )
+
+    commit = _load_commit(
+        phase_b_transaction_commit_path(
+            task_directory,
+            audit_cycle=audit_cycle,
+            transaction_id=(
+                transaction_id
+            ),
+        )
+    )
+
+    if commit is not None:
+        expected = (
+            intent.transaction_id,
+            intent.task_id,
+            intent.audit_cycle,
+            intent.requirement_revision_id,
+            intent.project_snapshot_id,
+            intent.candidate_digest,
+        )
+
+        actual = (
+            commit.transaction_id,
+            commit.task_id,
+            commit.audit_cycle,
+            commit.requirement_revision_id,
+            commit.project_snapshot_id,
+            commit.candidate_digest,
+        )
+
+        if actual != expected:
+            raise PhaseBTransactionIntegrityError(
+                "commit marker does not "
+                "match transaction intent"
+            )
+
+    return PhaseBTransactionState(
+        intent=intent,
+        commit=commit,
+    )
+
+
+def list_phase_b_transactions(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+) -> tuple[
+    PhaseBTransactionState,
+    ...
+]:
+    """Load the contiguous PBTXN sequence for one Audit Cycle."""
+    root = (
+        phase_b_transactions_directory(
+            task_directory,
+            audit_cycle,
+        )
+    )
+
+    if not root.exists():
+        return ()
+
+    candidates: list[
+        tuple[
+            int,
+            str,
+        ]
+    ] = []
+
+    for path in root.iterdir():
+        if not path.is_dir():
+            continue
+
+        match = (
+            _TRANSACTION_ID_RE
+            .fullmatch(
+                path.name
+            )
+        )
+
+        if match is None:
+            continue
+
+        candidates.append(
+            (
+                int(
+                    match.group(
+                        "number"
+                    )
+                ),
+                path.name,
+            )
+        )
+
+    candidates.sort()
+
+    states: list[
+        PhaseBTransactionState
+    ] = []
+
+    for offset, (
+        number,
+        transaction_id,
+    ) in enumerate(
+        candidates,
+        start=1,
+    ):
+        if number != offset:
+            raise PhaseBTransactionIntegrityError(
+                "Phase B transaction IDs must "
+                "form one contiguous sequence: "
+                f"expected PBTXN-{offset:06d}, "
+                f"found {transaction_id}"
+            )
+
+        states.append(
+            load_phase_b_transaction(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                expected_task_id=(
+                    expected_task_id
+                ),
+                transaction_id=(
+                    transaction_id
+                ),
+            )
+        )
+
+    return tuple(
+        states
+    )
+
+
+def find_incomplete_phase_b_transaction(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+) -> (
+    PhaseBTransactionState
+    | None
+):
+    """Return the sole incomplete transaction, failing on corrupted multiplicity."""
+    states = (
+        list_phase_b_transactions(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
+    )
+
+    incomplete = tuple(
+        state
+        for state in states
+        if not state.committed
+    )
+
+    if len(
+        incomplete
+    ) > 1:
+        raise PhaseBTransactionIntegrityError(
+            "multiple incomplete Phase B "
+            "transactions exist"
+        )
+
+    if not incomplete:
+        return None
+
+    return incomplete[0]
+
+
+def _assert_preflight_matches_turn(
+    *,
+    turn: CandidatePhaseBTurn,
+    preflight: PhaseBPreflightResult,
+) -> None:
+    if (
+        preflight.add_check_proposals
+        != turn.add_check_proposals
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "preflight added Checks do not "
+            "match candidate turn"
+        )
+
+    if (
+        tuple(
+            item.candidate
+            for item in (
+                preflight.observations
+            )
+        )
+        != turn.observations
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "preflight observations do not "
+            "match candidate turn"
+        )
+
+    if (
+        tuple(
+            item.candidate
+            for item in (
+                preflight
+                .check_result_proposals
+            )
+        )
+        != turn.check_result_proposals
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "preflight Check Results do not "
+            "match candidate turn"
+        )
+
+    if (
+        preflight.phase_complete_requested
+        != turn.phase_complete
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "preflight terminal claim does "
+            "not match candidate turn"
+        )
+
+
+def _phase_a_check_count(
+    plan: AuditPlanDocument,
+) -> int:
+    return sum(
+        len(
+            requirement_plan.checks
+        )
+        for requirement_plan in (
+            plan.requirements.values()
+        )
+    )
+
+
+def _build_planned_writes(
+    *,
+    task_directory: Path,
+    plan: AuditPlanDocument,
+    audit_cycle: int,
+    expected_task_id: str,
+    turn: CandidatePhaseBTurn,
+    preflight: PhaseBPreflightResult,
+) -> tuple[
+    PhaseBPlannedWrite,
+    ...
+]:
+    existing_added = (
+        list_phase_b_added_checks(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
+    )
+
+    next_check_number = (
+        _phase_a_check_count(
+            plan
+        )
+        + len(
+            existing_added
+        )
+        + 1
+    )
+
+    added_count = len(
+        turn.add_check_proposals
+    )
+
+    if (
+        next_check_number
+        + added_count
+        - 1
+        > 999999
+    ):
+        raise PhaseBTransactionError(
+            "Check ID space exhausted"
+        )
+
+    next_evidence = (
+        next_evidence_id(
+            task_directory
+        )
+    )
+
+    evidence_number = int(
+        next_evidence.split(
+            "-",
+            maxsplit=1,
+        )[1]
+    )
+
+    observation_count = len(
+        turn.observations
+    )
+
+    if (
+        evidence_number
+        + observation_count
+        - 1
+        > 999999
+    ):
+        raise PhaseBTransactionError(
+            "Evidence ID space exhausted"
+        )
+
+    writes: list[
+        PhaseBPlannedWrite
+    ] = []
+
+    operation_index = 1
+
+    for source_index, proposal in enumerate(
+        turn.add_check_proposals,
+        start=1,
+    ):
+        check_id = (
+            f"CHK-{next_check_number:06d}"
+        )
+
+        writes.append(
+            PhaseBPlannedWrite(
+                operation_index=(
+                    operation_index
+                ),
+                kind=(
+                    "phase_b_added_check"
+                ),
+                artifact_id=check_id,
+                requirement_id=(
+                    proposal.requirement_id
+                ),
+                check_id=check_id,
+                source_action_kind=(
+                    "add_check_proposal"
+                ),
+                source_action_index=(
+                    source_index
+                ),
+                candidate_payload_digest=(
+                    _canonical_digest(
+                        proposal.model_dump(
+                            mode="json"
+                        )
+                    )
+                ),
+            )
+        )
+
+        next_check_number += 1
+        operation_index += 1
+
+    for source_index, resolved_observation in enumerate(
+        preflight.observations,
+        start=1,
+    ):
+        observation = (
+            resolved_observation.candidate
+        )
+
+        evidence_id = (
+            f"EVID-{evidence_number:06d}"
+        )
+
+        writes.append(
+            PhaseBPlannedWrite(
+                operation_index=(
+                    operation_index
+                ),
+                kind=(
+                    "task_auditor_evidence"
+                ),
+                artifact_id=(
+                    evidence_id
+                ),
+                requirement_id=(
+                    resolved_observation.requirement_id
+                ),
+                check_id=(
+                    observation.check_id
+                ),
+                source_action_kind=(
+                    "observation"
+                ),
+                source_action_index=(
+                    source_index
+                ),
+                candidate_payload_digest=(
+                    _canonical_digest(
+                        observation.model_dump(
+                            mode="json"
+                        )
+                    )
+                ),
+            )
+        )
+
+        evidence_number += 1
+        operation_index += 1
+
+    for source_index, resolved_result in enumerate(
+        preflight.check_result_proposals,
+        start=1,
+    ):
+        result_proposal = (
+            resolved_result.candidate
+        )
+
+        writes.append(
+            PhaseBPlannedWrite(
+                operation_index=(
+                    operation_index
+                ),
+                kind=(
+                    "check_result"
+                ),
+                artifact_id=(
+                    result_proposal.check_id
+                ),
+                requirement_id=(
+                    resolved_result.requirement_id
+                ),
+                check_id=(
+                    result_proposal.check_id
+                ),
+                source_action_kind=(
+                    "check_result_proposal"
+                ),
+                source_action_index=(
+                    source_index
+                ),
+                candidate_payload_digest=(
+                    _canonical_digest(
+                        result_proposal.model_dump(
+                            mode="json"
+                        )
+                    )
+                ),
+            )
+        )
+
+        operation_index += 1
+
+    return tuple(
+        writes
+    )
+
+
+def create_phase_b_transaction_intent(
+    *,
+    repository_path: Path,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    turn: CandidatePhaseBTurn,
+    preflight: PhaseBPreflightResult,
+    created_at: str | None = None,
+) -> PhaseBTransactionIntent:
+    """Durably reserve one exact Phase B write set.
+
+    The surrounding task-level Controller lock is expected to remain held from
+    preflight through intent creation and later reconciliation.
+    """
+    existing_incomplete = (
+        find_incomplete_phase_b_transaction(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
+    )
+
+    if (
+        existing_incomplete
+        is not None
+    ):
+        raise PhaseBIncompleteTransactionError(
+            "cannot create a new Phase B "
+            "transaction while "
+            f"{existing_incomplete.intent.transaction_id} "
+            "is incomplete"
+        )
+
+    _assert_preflight_matches_turn(
+        turn=turn,
+        preflight=preflight,
+    )
+
+    snapshot = (
+        assert_audit_cycle_snapshot_current(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+        )
+    )
+
+    context = load_audit_context(
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+    )
+
+    plan = load_audit_plan(
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+    )
+
+    if (
+        snapshot.project_snapshot_id
+        != context.project_snapshot_id
+        or preflight.project_snapshot_id
+        != context.project_snapshot_id
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "preflight, current Project Snapshot, "
+            "and audit context must match"
+        )
+
+    existing = (
+        list_phase_b_transactions(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
+    )
+
+    next_number = (
+        len(
+            existing
+        )
+        + 1
+    )
+
+    if next_number > 999999:
+        raise PhaseBTransactionError(
+            "Phase B transaction ID "
+            "space exhausted"
+        )
+
+    transaction_id = (
+        f"PBTXN-{next_number:06d}"
+    )
+
+    intent = (
+        PhaseBTransactionIntent(
+            schema_version=(
+                SCHEMA_VERSION
+            ),
+            transaction_id=(
+                transaction_id
+            ),
+            task_id=(
+                plan.task_id
+            ),
+            audit_cycle=(
+                audit_cycle
+            ),
+            requirement_revision_id=(
+                context
+                .requirement_revision_id
+            ),
+            project_snapshot_id=(
+                context
+                .project_snapshot_id
+            ),
+            candidate_digest=(
+                candidate_phase_b_turn_digest(
+                    turn
+                )
+            ),
+            created_at=(
+                created_at
+                if created_at is not None
+                else datetime.now(
+                    UTC
+                ).isoformat()
+            ),
+            planned_writes=(
+                _build_planned_writes(
+                    task_directory=(
+                        task_directory
+                    ),
+                    plan=plan,
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    expected_task_id=(
+                        expected_task_id
+                    ),
+                    turn=turn,
+                    preflight=preflight,
+                )
+            ),
+        )
+    )
+
+    target = (
+        phase_b_transaction_intent_path(
+            task_directory,
+            audit_cycle=(
+                audit_cycle
+            ),
+            transaction_id=(
+                transaction_id
+            ),
+        )
+    )
+
+    if target.exists():
+        raise PhaseBTransactionConflictError(
+            "Phase B transaction intent "
+            "is immutable and already exists: "
+            f"{target}"
+        )
+
+    atomic_write_json(
+        target,
+        intent.model_dump(
+            mode="json"
+        ),
+    )
+
+    return intent
+
+
+def _validate_planned_artifact(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    intent: PhaseBTransactionIntent,
+    write: PhaseBPlannedWrite,
+) -> None:
+    payload: dict[str, object]
+
+    if (
+        write.kind
+        == "phase_b_added_check"
+    ):
+        document = (
+            load_phase_b_added_check(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                expected_task_id=(
+                    expected_task_id
+                ),
+                check_id=(
+                    write.artifact_id
+                ),
+            )
+        )
+
+        if (
+            document.requirement_id
+            != write.requirement_id
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "persisted added Check "
+                "Requirement does not match intent"
+            )
+
+        payload = {
+            "requirement_id": (
+                document.requirement_id
+            ),
+            "check_spec": (
+                document.check_spec
+                .model_dump(
+                    mode="json"
+                )
+            ),
+        }
+
+    elif (
+        write.kind
+        == "task_auditor_evidence"
+    ):
+        evidence = load_evidence(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            evidence_id=(
+                write.artifact_id
+            ),
+        )
+
+        if (
+            evidence.requirement_id
+            != write.requirement_id
+            or evidence.requirement_revision_id
+            != intent.requirement_revision_id
+            or evidence.project_snapshot_id
+            != intent.project_snapshot_id
+            or evidence.producer
+            != "task_auditor"
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "persisted Task-Auditor Evidence "
+                "does not match transaction context"
+            )
+
+        payload = {
+            "check_id": (
+                write.check_id
+            ),
+            "evidence_type": (
+                evidence.type
+            ),
+            "result": (
+                evidence.result
+            ),
+            "summary": (
+                evidence.summary
+            ),
+            "details": (
+                evidence.details
+            ),
+            "artifacts": list(
+                evidence.artifacts
+            ),
+        }
+
+    else:
+        result = load_check_result(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            check_id=(
+                write.check_id
+            ),
+        )
+
+        if (
+            result.requirement_id
+            != write.requirement_id
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "persisted Check Result "
+                "Requirement does not match intent"
+            )
+
+        payload = {
+            "check_id": (
+                result.check_id
+            ),
+            "disposition": (
+                result.disposition
+            ),
+            "disposition_reason": (
+                result.disposition_reason
+            ),
+            "related_check_ids": list(
+                result.related_check_ids
+            ),
+            "outcome": (
+                result.outcome
+            ),
+            "evidence_ids": list(
+                result.evidence_ids
+            ),
+        }
+
+    actual_digest = (
+        _canonical_digest(
+            payload
+        )
+    )
+
+    if (
+        actual_digest
+        != write.candidate_payload_digest
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "persisted artifact semantic "
+            "payload does not match "
+            f"transaction intent operation "
+            f"{write.operation_index}"
+        )
+
+
+def commit_phase_b_transaction(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    transaction_id: str,
+    committed_at: str | None = None,
+) -> PhaseBTransactionCommit:
+    """Create the final marker only after every planned artifact revalidates."""
+    state = load_phase_b_transaction(
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+        transaction_id=(
+            transaction_id
+        ),
+    )
+
+    for write in (
+        state.intent.planned_writes
+    ):
+        _validate_planned_artifact(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            intent=state.intent,
+            write=write,
+        )
+
+    if state.commit is not None:
+        return state.commit
+
+    commit = (
+        PhaseBTransactionCommit(
+            schema_version=(
+                SCHEMA_VERSION
+            ),
+            transaction_id=(
+                state.intent.transaction_id
+            ),
+            task_id=(
+                state.intent.task_id
+            ),
+            audit_cycle=(
+                state.intent.audit_cycle
+            ),
+            requirement_revision_id=(
+                state.intent
+                .requirement_revision_id
+            ),
+            project_snapshot_id=(
+                state.intent
+                .project_snapshot_id
+            ),
+            candidate_digest=(
+                state.intent
+                .candidate_digest
+            ),
+            committed_at=(
+                committed_at
+                if committed_at is not None
+                else datetime.now(
+                    UTC
+                ).isoformat()
+            ),
+        )
+    )
+
+    target = (
+        phase_b_transaction_commit_path(
+            task_directory,
+            audit_cycle=(
+                audit_cycle
+            ),
+            transaction_id=(
+                transaction_id
+            ),
+        )
+    )
+
+    if target.exists():
+        raise PhaseBTransactionConflictError(
+            "Phase B transaction commit "
+            "is immutable and already exists: "
+            f"{target}"
+        )
+
+    atomic_write_json(
+        target,
+        commit.model_dump(
+            mode="json"
+        ),
+    )
+
+    return commit

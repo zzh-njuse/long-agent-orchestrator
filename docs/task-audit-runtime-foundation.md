@@ -1719,43 +1719,116 @@ legacy Completion Audit as the authority for final task completion.
 
 ---
 
+### Phase 3D-1b-2a — Durable Phase B transaction journal
+
+Authoritative Phase B persistence is multi-file. Individual JSON writes are
+atomic, but a candidate turn may reserve several immutable artifacts.
+
+The Controller therefore records an immutable transaction intent before any
+CHK, EVID, or Check Result write.
+
+Layout:
+
+    audit/cycle-NNN/
+        phase-b-transactions/
+            PBTXN-000001/
+                intent.json
+                commit.json
+
+`intent.json` freezes:
+
+    task_id
+    audit_cycle
+    Requirement Revision
+    Project Snapshot
+    exact candidate-turn digest
+    creation timestamp
+    ordered planned authoritative writes
+
+Every planned write records:
+
+    operation index
+    artifact kind
+    reserved CHK or EVID identity
+    authoritative Requirement
+    target Check
+    source candidate-action kind/index
+    semantic candidate-payload digest
+
+CHK and EVID identities are reserved in the intent before authoritative
+persistence begins.
+
+The task-level Controller lock is required across:
+
+    successful preflight
+        ->
+    transaction intent creation
+        ->
+    authoritative reconciliation
+        ->
+    commit marker
+
+An existing intent without `commit.json` blocks creation of another Phase B
+transaction.
+
+The Controller must recover/reconcile that transaction first.
+
+`commit.json` may be created only after every planned authoritative artifact
+exists, reloads successfully, matches the transaction context, and reproduces
+the semantic digest of the candidate action that reserved it.
+
+This makes interrupted writes fail closed:
+
+    intent exists
+    commit missing
+        ->
+    incomplete transaction
+        ->
+    ordinary Phase B progression forbidden
+
+Already persisted immutable audit records are not deleted merely to simulate a
+cross-file rollback.
+
+Recovery instead converges the filesystem toward the immutable transaction
+intent, following the same general recovery principle used by PLAN revision
+handling.
+
 ## Immediate Next Step
 
-Phase 3A through Phase 3C are complete.
+Phase 3D-1b-2a defines the durable transaction journal.
 
-Phase 3D now has:
+The next bounded goal is Phase 3D-1b-2b:
 
-    snapshot drift guard
-        +
-    isolated safe-mode Phase B access boundary
-        +
-    strict candidate Phase B action schema
-        +
-    whole-turn Controller preflight
-
-No candidate Phase B action can yet write authoritative runtime state.
-
-The next bounded goal is Phase 3D-1b-2:
-
-    successful whole-turn preflight
+    successful Phase B preflight
         ↓
-    controlled persistence transaction/order
+    create immutable PBTXN intent
         ↓
-    register Phase B-added Checks
+    reconcile each reserved authoritative write
         ↓
-    persist static Task-Auditor Evidence
+    verify each persisted artifact against intent
         ↓
-    persist eligible non-executed Check Results
+    create commit marker
 
-The persistence layer must preserve the preflight all-or-nothing guarantee as
-far as practical. In particular, it must not allow later actions to depend on
-Controller identities that were not present during preflight.
+The reconciler must be idempotent.
+
+For each planned write:
+
+    artifact absent
+        -> create exactly the reserved artifact
+
+    artifact exists and exactly matches intent
+        -> reuse it
+
+    artifact exists but conflicts with intent
+        -> fail closed
+
+A crash at any point leaves the PBTXN incomplete and recoverable.
 
 Execution requests and executed Check Results remain outside this step.
 
 Do not invoke the Phase B model yet.
 Do not begin the repair loop yet.
-Do not modify `task_complete` yet.
+Do not modify task completion authority yet.
 
 ---
 

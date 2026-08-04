@@ -12,6 +12,7 @@ from long_agent_orchestrator.evidence_store import (
     evidence_path,
     list_evidence,
     load_evidence,
+    next_evidence_id,
     persist_evidence,
 )
 
@@ -628,3 +629,22 @@ def test_missing_evidence_preserves_file_not_found(
             audit_cycle=1,
             evidence_id="EVID-000001",
         )
+
+
+
+def test_next_evidence_id_preview_does_not_persist(
+    tmp_path: Path,
+) -> None:
+    task = tmp_path / "task"
+
+    assert (
+        next_evidence_id(
+            task
+        )
+        == "EVID-000001"
+    )
+
+    assert list_evidence(
+        task_directory=task,
+        audit_cycle=1,
+    ) == ()
