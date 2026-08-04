@@ -1945,31 +1945,152 @@ This preserves the authority split:
     Auditor judges semantic meaning
     Controller enforces final state transitions
 
+### Phase 3D-1c-2 — Disposable Audit Execution Workspace
+
+Controlled execution must not use the authoritative product repository as its
+working tree.
+
+The Project Snapshot is a structural fingerprint manifest rather than a stored
+copy of product bytes. Therefore an execution workspace is materialized from
+the live repository only while the Controller can prove that repository still
+matches the Audit Cycle's frozen Snapshot.
+
+The v0.1 materialization flow is:
+
+    assert authoritative repository == bound Snapshot
+        ->
+    create empty Controller-owned execution workspace
+        ->
+    copy exactly Snapshot-manifest entries
+        ->
+    verify every copied entry against Snapshot size/fingerprint
+        ->
+    verify exact copied leaf-path set
+        ->
+    assert authoritative repository == bound Snapshot again
+
+Regular files are byte-copied into new filesystem objects.
+
+Hard links to authoritative product files are not used. The Controller verifies
+that the copied regular file does not share the source file's device/inode
+identity.
+
+Mutation inside the execution copy therefore does not mutate the corresponding
+ordinary product file.
+
+Git metadata is not copied.
+
+Ignored untracked files are not copied.
+
+Controller-owned `.agent` content is not copied.
+
+This follows the existing Project Snapshot scope rather than silently expanding
+the audited product state.
+
+### Symlink execution safety
+
+Project Snapshot identity records symlink target text without following the
+target.
+
+That is sufficient for snapshot change detection but is not automatically safe
+for execution materialization.
+
+For example:
+
+    external-link -> ../outside.txt
+
+or an absolute symlink could cause code executing in the disposable workspace
+to access a file outside that workspace.
+
+Phase 3D-1c-2 therefore fails closed for any Snapshot symlink whose unchanged
+target text cannot resolve within the disposable execution workspace.
+
+Safe repository-internal relative symlinks are preserved with the exact target
+text.
+
+Unsafe escaping or absolute symlinks make controlled execution unavailable for
+that materialization. They are not rewritten, because rewriting target text
+would no longer faithfully represent the frozen Snapshot.
+
+### Dependency and Git environment boundary
+
+The materialized workspace is the audited product-file substrate.
+
+It is not yet a complete execution environment.
+
+In particular, Snapshot-excluded material such as:
+
+    .venv
+    node_modules
+    build caches
+    other ignored dependency caches
+
+is not silently copied into the workspace.
+
+Likewise, `.git` metadata is not synthesized in this phase.
+
+A later controlled-execution layer may provision required runtime dependencies
+or Git behavior through a separately defined execution-environment policy.
+
+Failure to provide such an environment is an execution-environment problem, not
+permission to execute against the authoritative product worktree.
+
+### Important isolation limit
+
+A byte-independent disposable workspace prevents ordinary cwd-relative writes
+from aliasing the authoritative product files.
+
+It is not by itself an operating-system sandbox.
+
+A child process with ordinary user permissions may still be capable of
+intentionally addressing arbitrary filesystem paths outside its cwd.
+
+Therefore Phase 3D-1c-2 does not yet authorize Auditor-proposed commands to run.
+
+The later executor must define the process-level execution policy and must not
+treat workspace materialization alone as proof of filesystem confinement.
+
+### POSIX mode note
+
+Project Snapshot v0.1 fingerprints file bytes, paths, kinds, sizes, symlink
+targets, and HEAD, but does not fingerprint POSIX executable mode bits.
+
+The execution copy currently preserves the source file mode for practical
+execution fidelity while both pre- and post-materialization Snapshot guards are
+held.
+
+Executable-mode identity remains a known Project Snapshot v0.1 limitation and
+must not be silently treated as stronger evidence than the Snapshot contract
+actually provides.
+
 ## Immediate Next Step
 
-Phase 3D-1c-1 defines the candidate execution boundary.
+Phase 3D-1c-2 establishes a byte-independent disposable execution copy of the
+current Project Snapshot.
 
-The next bounded goal is Phase 3D-1c-2:
+The next bounded goal is Phase 3D-1c-3:
 
-    materialize disposable Audit Execution Workspace
+    validate candidate argv mechanically
         ->
-    prove it represents the current Project Snapshot
+    define supported executable policy
         ->
-    ensure it cannot alias authoritative product files
+    define process-level isolation / filesystem-access boundary
         ->
-    execute only inside that workspace
+    execute only against a fresh disposable Snapshot copy
+        ->
+    capture immutable execution provenance
 
-Only after that isolation boundary exists should Phase B preflight stop
-returning:
+The Controller must not infer a command from the Auditor's natural-language
+`request`.
+
+The disposable workspace must not be confused with an operating-system sandbox.
+
+Until the process execution boundary and provenance record exist, Phase B
+preflight continues returning:
 
     controlled_execution_not_available
 
-The existing verification runner may supply command execution mechanics, but
-must not receive the authoritative product repository as cwd for
-Auditor-proposed execution.
-
-Executed Check Result ingestion remains disabled until execution provenance is
-persisted and mechanically bindable to the Check.
+and executed Check Results remain unsupported.
 
 Do not invoke the full Phase B model loop yet.
 Do not begin audit-result verdict aggregation yet.
