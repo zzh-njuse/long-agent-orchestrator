@@ -4177,3 +4177,123 @@ The completed repair control plane is now:
 The next layer is runtime routing: after a committed repair PLAN exists, the
 Controller must place autonomous execution back into a Development-ready state
 so the newly appended repair stages can execute before the next full Task Audit.
+
+### Phase 3D-5b2c5 — Repair runtime routing
+
+A committed repair PLAN can now be handed back to the ordinary autonomous
+Development runtime without granting the repair transaction graph authority.
+
+The routing boundary is:
+
+    committed repair PLAN application
+                ↓
+    authoritative PLAN/runtime validation
+                ↓
+    Development-ready AutonomousState
+                ↓
+    existing ordinary Development routing
+
+For a newly committed repair PLAN, the state is converted from the exhausted
+PLAN position into the runtime shape already used for advancing to another
+persistent PLAN stage:
+
+    status = paused
+    handoff_ready = true
+    last_stage_result = stage_complete
+    current_plan_stage_id = null
+    current_plan_stage_title = null
+    pending_input_type = stage_decision
+    failure_kind = null
+    last_error = null
+    last_plan_error = null
+
+No new autonomous status or repair-specific graph state is introduced.
+
+This allows the existing routing and DevelopmentStageService path to select the
+next dependency-ready pending stage from the authoritative repaired PLAN.
+
+The routing operation is idempotent.
+
+If the exact committed repair PLAN remains authoritative and the state is
+already Development-ready, routing returns `already_routed` without rewriting
+the state.
+
+A committed repair application may also be observed after Development has
+already begun executing the appended repair stages. This is a normal replay
+condition, not a reason to reset execution.
+
+The routing layer therefore distinguishes PLAN semantic identity from PLAN
+runtime progress.
+
+If the authoritative PLAN has the same task, revision, objective, stage
+semantics, dependencies, repair coverage, acceptance criteria, verification
+commands, and maximum-attempt policy as the committed repair PLAN, but runtime
+fields have progressed, routing returns:
+
+    development_progressed
+
+and leaves AutonomousState unchanged.
+
+This prevents a durable repair commit from becoming a permanent reset point
+that could move an in-progress or later repair stage back to the pre-execution
+`stage_complete` routing position.
+
+Runtime changes to historically completed stages are rejected. Semantic PLAN
+drift is rejected. PLAN/state progress regression is rejected.
+
+Fresh routing also requires:
+
+- persistent PLAN mode;
+- no active model invocation;
+- no active PLAN stage;
+- paused AutonomousState;
+- stage-decision input mode;
+- a pre-route `plan_exhausted` state or an already-routed `stage_complete`
+  state;
+- at least one dependency-ready pending stage.
+
+AutonomousState persistence preserves in-memory atomicity:
+
+    copy caller state
+        ↓
+    modify copy
+        ↓
+    durably save autonomous-state.json
+        ↓
+    only then copy routing fields back to caller
+
+A failed durable state write therefore does not leave the caller object ahead of
+the persisted autonomous state.
+
+The routing layer may write autonomous-state.json only. It does not:
+
+- modify PLAN.json;
+- create or reconcile repair application transactions;
+- invoke Development;
+- execute repair stages;
+- create human input;
+- enforce repair-round limits;
+- invoke Task Audit;
+- grant TASK_COMPLETE.
+
+The repair control path is now:
+
+    Task Audit blockers
+        ↓
+    immutable Repair Request
+        ↓
+    Development repair planning
+        ↓
+    validated RepairPlanProposal
+        ↓
+    crash-recoverable PLAN application
+        ↓
+    immutable application commit
+        ↓
+    repair runtime routing
+        ↓
+    ordinary Development-ready state
+
+The remaining integration work is to invoke this routing after repair
+orchestration and allow the autonomous graph to continue immediately into the
+ordinary Development stage path instead of ending the current continuous loop.
