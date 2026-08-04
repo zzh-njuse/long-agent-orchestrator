@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -47,6 +48,11 @@ class AutonomousPlanStage(BaseModel):
     acceptance_criteria: list[str] = Field(min_length=1)
     verification_commands: list[str] = Field(min_length=1)
 
+    # Structural repair coverage metadata. Ordinary Development stages leave
+    # this empty. Supplemental Task Audit repair stages identify the blocking
+    # Requirements they are intended to address.
+    repair_for: list[str] = Field(default_factory=list)
+
     # Runtime fields are orchestrator-owned. They may be omitted when Claude
     # first creates the file; save_autonomous_plan writes the normalized form.
     status: PlanStageStatus = "pending"
@@ -67,6 +73,25 @@ class AutonomousPlanStage(BaseModel):
             )
         if self.last_summary is not None and not self.last_summary.strip():
             raise ValueError("last_summary must be non-empty when present")
+
+        if len(self.repair_for) != len(set(self.repair_for)):
+            raise ValueError(
+                "repair_for must not contain duplicate Requirement IDs"
+            )
+
+        for requirement_id in self.repair_for:
+            if (
+                re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9._-]*",
+                    requirement_id,
+                )
+                is None
+            ):
+                raise ValueError(
+                    "repair_for Requirement IDs must use the authoritative "
+                    "Requirement ID format"
+                )
+
         return self
 
 
@@ -428,6 +453,20 @@ def all_plan_stages_completed(plan: AutonomousPlanDocument) -> bool:
 def plan_stage_context(stage: AutonomousPlanStage) -> str:
     """Render a concise, authoritative stage assignment for a prompt."""
 
+    repair_context = ""
+
+    if stage.repair_for:
+        repair_context = (
+            "\nRepair coverage:\n"
+            + "\n".join(
+                f"- {requirement_id}"
+                for requirement_id in stage.repair_for
+            )
+            + "\n"
+            "These IDs describe intended repair coverage only. "
+            "They do not claim that any Requirement is satisfied.\n"
+        )
+
     return (
         "## Authoritative Planned Stage\n\n"
         f"Stage ID: {stage.stage_id}\n"
@@ -437,7 +476,8 @@ def plan_stage_context(stage: AutonomousPlanStage) -> str:
         + "\n".join(f"- {item}" for item in stage.acceptance_criteria)
         + "\nVerification commands:\n"
         + "\n".join(f"- {item}" for item in stage.verification_commands)
-        + "\n\nWork only on this planned stage. Do not implement later stages.\n"
+        + repair_context
+        + "\nWork only on this planned stage. Do not implement later stages.\n"
     )
 
 

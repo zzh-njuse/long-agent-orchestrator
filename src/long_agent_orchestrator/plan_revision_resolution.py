@@ -85,6 +85,7 @@ def _same_stage_semantics(
         current.title == proposed.title
         and current.objective == proposed.objective
         and current.dependencies == proposed.dependencies
+        and current.repair_for == proposed.repair_for
         and current.acceptance_criteria == proposed.acceptance_criteria
         and current.verification_commands == proposed.verification_commands
     )

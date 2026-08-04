@@ -236,6 +236,9 @@ def _detect_plan_change_types(
         if current.dependencies != proposed.dependencies:
             detected.add("dependencies")
 
+        if current.repair_for != proposed.repair_for:
+            detected.add("stage_structure")
+
     return detected
 
 

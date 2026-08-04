@@ -3755,3 +3755,52 @@ The resulting control flow is:
     fresh Project Snapshot
         ↓
     fresh full Task Audit
+
+### Phase 3D-5b2c0 — PLAN repair coverage metadata
+
+`AutonomousPlanStage` now has explicit structural repair metadata:
+
+    repair_for: list[str]
+
+Ordinary Development stages use:
+
+    repair_for = []
+
+Supplemental repair stages may reference one or more authoritative Requirement
+IDs:
+
+    stage-009
+        repair_for:
+            REQ-017
+            REQ-020
+
+`repair_for` is coverage metadata only. It expresses which Task Audit blockers
+a Development stage intends to address. It does not claim that any Requirement
+has been repaired or verified.
+
+Requirement IDs in `repair_for` are strictly validated and duplicates are
+rejected.
+
+The metadata participates in PLAN semantics:
+
+- changing `repair_for` is a `stage_structure` change;
+- a stage whose `repair_for` changes is not treated as semantically unchanged
+  during PLAN revision runtime-state merging;
+- existing ordinary PLAN revision behavior remains unchanged and continues to
+  require its normal human-review path.
+
+Development stage prompts now expose repair coverage when present so a repair
+stage can see the blocking Requirement IDs assigned to it. The prompt explicitly
+states that coverage does not constitute Requirement satisfaction.
+
+This phase adds only the structural metadata foundation. It does not:
+
+- create repair PLAN proposals;
+- validate repair-request coverage;
+- automatically apply PLAN revisions;
+- route Development into repair;
+- modify autonomous completion authority.
+
+A later repair PLAN bridge will use this metadata to mechanically require that
+every blocking Requirement in an immutable repair request is covered by at
+least one newly appended repair stage.
