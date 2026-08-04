@@ -3154,3 +3154,87 @@ committed transactions.
 `phase_complete=true` remains only the end of the Phase B interaction. This
 service does not create `audit-result.json`, aggregate Requirement verdicts,
 implement the Verified Gate, repair the product, or decide `TASK_COMPLETE`.
+
+### Phase 3D-4a — Audit Result schema and mechanical verdict validation
+
+The runtime now defines the candidate and authoritative in-memory schema for a
+whole Audit Cycle result.
+
+The semantic automated Requirement verdict remains Task-Auditor-owned.
+
+The Controller validates the proposal mechanically against the current
+authoritative audit context rather than deriving Requirement meaning from
+individual Check outcomes.
+
+The candidate protocol contains no Controller-owned task, Audit Cycle,
+Requirement Revision, Project Snapshot, or fingerprint identities. Those are
+injected only after successful validation.
+
+For each tracked Requirement the candidate records:
+
+- `automated_verdict`;
+- materially considered `check_ids`;
+- materially considered `evidence_ids`;
+- normative `clause_coverage`;
+- `precondition_usage`;
+- explicit Verification Constraint results;
+- executed `challenge_check_ids`;
+- explicit contradictory-Evidence exclusions;
+- `material_uncertainties`;
+- rationale.
+
+The automated verdict values are:
+
+    verified
+    confirmed_gap
+    insufficient_evidence
+    not_required
+
+Pure manual Requirements must use `not_required`.
+
+Auto and hybrid Requirements must not use `not_required`.
+
+For a proposed `verified` automated verdict the Controller mechanically
+requires:
+
+1. every current-cycle Check has an authoritative final Check Result;
+2. every referenced Check and Evidence belongs to the same Requirement and
+   current audit identity;
+3. every authoritative `REQ`, `ACC-*`, and `FAIL-*` clause has explicit
+   Evidence coverage;
+4. Evidence used as verified clause coverage is supporting Evidence;
+5. Preconditions used by materially considered Checks are explicitly traced;
+6. every authoritative `VC-*` has a satisfied result backed by Evidence;
+7. at least one declared challenge Check is actually `role=challenge` and
+   `disposition=executed`;
+8. verification Evidence includes independent `producer=task_auditor`
+   Evidence;
+9. current contradictory Evidence is absent or explicitly excluded through the
+   narrow supported exclusion protocol;
+10. no material uncertainty remains.
+
+A `confirmed_gap` proposal must identify current non-excluded contradictory
+Evidence.
+
+`insufficient_evidence` remains a semantic Auditor verdict for cases where a
+confirmed implementation violation was not established but the Verified Gate
+cannot be satisfied.
+
+The Controller still does not infer semantic Requirement satisfaction from
+`EXEC` exit codes, individual Evidence outcomes, or vote-counting across Check
+Results.
+
+Two deterministic fingerprints are attached to the authoritative in-memory
+Audit Result:
+
+    audit_input_fingerprint
+        canonical SHA-256 over Controller audit identity, exact frozen
+        Requirement sources, and the complete Project Snapshot manifest
+
+    audit_plan_fingerprint
+        canonical SHA-256 over the authoritative Audit Plan document
+
+This phase does not yet persist `audit-result.json` or update
+`requirement-state.json`. Those state transitions remain a separate integration
+step so immutable audit verdict persistence and mutable Requirement State
+updates can be tested independently.
