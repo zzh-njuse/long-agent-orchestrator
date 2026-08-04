@@ -2333,6 +2333,63 @@ Snapshot-excluded dependency environments such as project `.venv` or
 A command requiring such dependencies may therefore require later explicit
 execution-environment provisioning.
 
+### Phase 3D-1c-3c-1 — Controller mechanical command policy
+
+Phase 3D-1c-3c begins with a Controller-owned argv approval boundary.
+
+The Task Auditor still supplies only a non-authoritative structured argv.
+Before any candidate execution, the Controller mechanically converts that
+proposal into an approved command identity.
+
+Policy v1 is deliberately narrow:
+
+    structured Auditor argv
+        ->
+    fixed sandbox PATH resolution
+        ->
+    read-only system-runtime executable
+        ->
+    explicit executable deny policy
+        ->
+    absolute Controller-approved argv
+
+The resolved executable must belong to the system runtime already exposed
+read-only by `linux_namespace_v1`.
+
+Shell executables, environment wrappers, mount/namespace tools, and privilege
+control executables are rejected mechanically.
+
+The policy does not infer command safety from Requirement semantics.
+
+It also deliberately does not expose workspace-local executables directly in
+v1.
+
+Snapshot-excluded dependency environments remain unavailable:
+
+    .venv
+    node_modules
+    ignored build/dependency caches
+
+The explicit v1 dependency policy is therefore:
+
+    system_runtime_only
+
+This is a fail-closed limitation rather than permission to mount or execute
+against the authoritative repository.
+
+The approved command records both:
+
+    requested argv
+    Controller-approved argv
+
+The approved argv replaces argv[0] with the resolved absolute runtime
+executable path. This gives the later immutable execution-provenance record a
+mechanical distinction between what the Auditor proposed and what the
+Controller actually authorized.
+
+This phase does not yet execute the command and does not yet persist execution
+provenance.
+
 ## Immediate Next Step
 
 Phase 3D-1c-3b establishes the real linux_namespace_v1 process-isolation
