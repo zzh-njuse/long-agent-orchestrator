@@ -23,8 +23,8 @@ Controlled execution is split across Controller boundaries. Therefore:
 - static-inspection observations are eligible for preflight;
 - execution requests are resolved to authoritative current-cycle Checks but
   are not executed by this module;
-- executed Check Result proposals remain rejected until execution records can
-  be consumed by the Check Result path.
+- execution-backed observations and executed Check Result proposals must name
+  immutable controlled-execution provenance already persisted by Controller.
 
 A later persistence layer may consume only a successfully returned preflight
 result.
@@ -99,12 +99,12 @@ PhaseBPreflightIssueType = Literal[
     "execution_method_mismatch",
     "duplicate_check_result_proposal",
     "observation_result_same_turn",
-    "executed_result_not_available",
     "unknown_related_check",
     "invalid_evidence",
     "evidence_requirement_mismatch",
     "evidence_revision_mismatch",
     "evidence_snapshot_mismatch",
+    "evidence_execution_mismatch",
 ]
 
 
@@ -568,6 +568,184 @@ def _preflight_observation_execution(
     return issues
 
 
+def _preflight_result_execution(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    check_id: str,
+    requirement_id: str,
+    requirement_revision_id: str,
+    project_snapshot_id: str,
+    execution_id: str,
+    action_index: int,
+) -> list[
+    PhaseBPreflightIssue
+]:
+    """Validate an executed Result proposal against immutable EXEC facts."""
+
+    try:
+        execution = (
+            load_execution_provenance(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                execution_id=(
+                    execution_id
+                ),
+            )
+        )
+    except (
+        ControlledExecutionProvenanceError,
+        FileNotFoundError,
+    ) as exc:
+        return [
+            PhaseBPreflightIssue(
+                action_kind=(
+                    "check_result_proposal"
+                ),
+                action_index=action_index,
+                type="invalid_execution",
+                check_id=check_id,
+                requirement_id=(
+                    requirement_id
+                ),
+                detail=(
+                    f"{execution_id}: "
+                    f"{exc}"
+                ),
+            )
+        ]
+
+    issues: list[
+        PhaseBPreflightIssue
+    ] = []
+
+    def mismatch(
+        *,
+        issue_type: PhaseBPreflightIssueType,
+        expected: object,
+        actual: object,
+    ) -> None:
+        issues.append(
+            PhaseBPreflightIssue(
+                action_kind=(
+                    "check_result_proposal"
+                ),
+                action_index=(
+                    action_index
+                ),
+                type=issue_type,
+                check_id=check_id,
+                requirement_id=(
+                    requirement_id
+                ),
+                detail=(
+                    f"{execution_id}: "
+                    f"expected {expected}, "
+                    f"got {actual}"
+                ),
+            )
+        )
+
+    if (
+        execution.execution_id
+        != execution_id
+    ):
+        mismatch(
+            issue_type=(
+                "execution_identity_mismatch"
+            ),
+            expected=execution_id,
+            actual=execution.execution_id,
+        )
+
+    if (
+        execution.task_id
+        != expected_task_id
+    ):
+        mismatch(
+            issue_type=(
+                "execution_task_mismatch"
+            ),
+            expected=expected_task_id,
+            actual=execution.task_id,
+        )
+
+    if (
+        execution.audit_cycle
+        != audit_cycle
+    ):
+        mismatch(
+            issue_type=(
+                "execution_cycle_mismatch"
+            ),
+            expected=audit_cycle,
+            actual=execution.audit_cycle,
+        )
+
+    if (
+        execution.requirement_id
+        != requirement_id
+    ):
+        mismatch(
+            issue_type=(
+                "execution_requirement_mismatch"
+            ),
+            expected=requirement_id,
+            actual=(
+                execution.requirement_id
+            ),
+        )
+
+    if (
+        execution.requirement_revision_id
+        != requirement_revision_id
+    ):
+        mismatch(
+            issue_type=(
+                "execution_revision_mismatch"
+            ),
+            expected=(
+                requirement_revision_id
+            ),
+            actual=(
+                execution
+                .requirement_revision_id
+            ),
+        )
+
+    if (
+        execution.project_snapshot_id
+        != project_snapshot_id
+    ):
+        mismatch(
+            issue_type=(
+                "execution_snapshot_mismatch"
+            ),
+            expected=project_snapshot_id,
+            actual=(
+                execution
+                .project_snapshot_id
+            ),
+        )
+
+    if (
+        execution.check_id
+        != check_id
+    ):
+        mismatch(
+            issue_type=(
+                "execution_check_mismatch"
+            ),
+            expected=check_id,
+            actual=execution.check_id,
+        )
+
+    return issues
+
+
 def _preflight_existing_evidence(
     *,
     task_directory: Path,
@@ -576,6 +754,9 @@ def _preflight_existing_evidence(
     requirement_id: str,
     requirement_revision_id: str,
     project_snapshot_id: str,
+    expected_execution_id: (
+        str | None
+    ) = None,
     evidence_ids: tuple[
         str,
         ...
@@ -696,6 +877,36 @@ def _preflight_existing_evidence(
                         requirement_id
                     ),
                     detail=evidence_id,
+                )
+            )
+
+        if (
+            expected_execution_id
+            is not None
+            and evidence.source_execution_id
+            != expected_execution_id
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=(
+                        action_index
+                    ),
+                    type=(
+                        "evidence_execution_mismatch"
+                    ),
+                    check_id=check_id,
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    detail=(
+                        f"{evidence_id}: expected "
+                        f"{expected_execution_id}, "
+                        "got "
+                        f"{evidence.source_execution_id}"
+                    ),
                 )
             )
 
@@ -1265,14 +1476,24 @@ def preflight_phase_b_turn(
             result_proposal.disposition
             == "executed"
         ):
-            issues.append(
-                PhaseBPreflightIssue(
-                    action_kind=(
-                        "check_result_proposal"
+            if (
+                result_proposal.execution_id
+                is None
+            ):
+                raise PhaseBPreflightError(
+                    "executed Result passed "
+                    "protocol validation without "
+                    "execution_id"
+                )
+
+            issues.extend(
+                _preflight_result_execution(
+                    task_directory=(
+                        task_directory
                     ),
-                    action_index=index,
-                    type=(
-                        "executed_result_not_available"
+                    audit_cycle=audit_cycle,
+                    expected_task_id=(
+                        expected_task_id
                     ),
                     check_id=(
                         result_proposal.check_id
@@ -1280,6 +1501,53 @@ def preflight_phase_b_turn(
                     requirement_id=(
                         requirement_id
                     ),
+                    requirement_revision_id=(
+                        context
+                        .requirement_revision_id
+                    ),
+                    project_snapshot_id=(
+                        context
+                        .project_snapshot_id
+                    ),
+                    execution_id=(
+                        result_proposal
+                        .execution_id
+                    ),
+                    action_index=index,
+                )
+            )
+
+            issues.extend(
+                _preflight_existing_evidence(
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    check_id=(
+                        result_proposal.check_id
+                    ),
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    requirement_revision_id=(
+                        context
+                        .requirement_revision_id
+                    ),
+                    project_snapshot_id=(
+                        context
+                        .project_snapshot_id
+                    ),
+                    expected_execution_id=(
+                        result_proposal
+                        .execution_id
+                    ),
+                    evidence_ids=(
+                        result_proposal
+                        .evidence_ids
+                    ),
+                    action_index=index,
                 )
             )
         else:

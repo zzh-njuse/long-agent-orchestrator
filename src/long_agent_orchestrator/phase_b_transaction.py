@@ -53,6 +53,7 @@ from long_agent_orchestrator.audit_snapshot_guard import (
     assert_audit_cycle_snapshot_current,
 )
 from long_agent_orchestrator.check_result import (
+    CheckExecution,
     check_result_path,
     load_check_result,
     persist_check_result,
@@ -2169,6 +2170,38 @@ def _validate_planned_artifact(
             ),
         }
 
+        result_proposal = (
+            intent
+            .candidate_turn
+            .check_result_proposals[
+                write.source_action_index
+                - 1
+            ]
+        )
+
+        if (
+            result_proposal.execution_id
+            is not None
+        ):
+            if (
+                result.execution
+                is None
+                or result.execution.execution_id
+                != result_proposal.execution_id
+            ):
+                raise PhaseBTransactionIntegrityError(
+                    "persisted Check Result "
+                    "controlled execution does "
+                    "not match transaction intent"
+                )
+
+            payload[
+                "execution_id"
+            ] = (
+                result.execution
+                .execution_id
+            )
+
     actual_digest = (
         _canonical_digest(
             payload
@@ -2902,6 +2935,47 @@ def _persist_missing_planned_write(
         ]
     )
 
+    check_execution: (
+        CheckExecution | None
+    ) = None
+
+    if (
+        result_proposal.execution_id
+        is not None
+    ):
+        provenance = (
+            load_execution_provenance(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                execution_id=(
+                    result_proposal
+                    .execution_id
+                ),
+            )
+        )
+
+        check_execution = (
+            CheckExecution(
+                execution_id=(
+                    provenance.execution_id
+                ),
+                actual_method=(
+                    provenance.requested_method
+                ),
+                tools=(
+                    provenance.executable_path,
+                ),
+                started_at=(
+                    provenance.started_at
+                ),
+                completed_at=(
+                    provenance.completed_at
+                ),
+            )
+        )
+
     persist_check_result(
         task_directory=(
             task_directory
@@ -2924,7 +2998,7 @@ def _persist_missing_planned_write(
             result_proposal
             .related_check_ids
         ),
-        execution=None,
+        execution=check_execution,
         outcome=(
             result_proposal.outcome
         ),

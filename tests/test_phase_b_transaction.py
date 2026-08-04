@@ -2727,3 +2727,320 @@ def test_execution_backed_observation_persists_exec_provenance_to_evidence(
         ]
         == "EXEC-000001"
     )
+
+def test_executed_result_persistence_derives_check_execution_from_exec(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "disposition": (
+                        "executed"
+                    ),
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "execution_id": (
+                        "EXEC-000001"
+                    ),
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001"
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    preflight = PhaseBPreflightResult(
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        add_check_proposals=(),
+        observations=(),
+        check_result_proposals=(
+            ResolvedPhaseBCheckResultProposal(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                candidate=(
+                    turn
+                    .check_result_proposals[
+                        0
+                    ]
+                ),
+            ),
+        ),
+        phase_complete_requested=False,
+        execution_requests=(),
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    monkeypatch.setattr(
+        transaction,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            SimpleNamespace(
+                execution_id=(
+                    kwargs[
+                        "execution_id"
+                    ]
+                ),
+                requested_method=(
+                    "runtime_interaction"
+                ),
+                executable_path=(
+                    "/usr/bin/python3"
+                ),
+                started_at=(
+                    "2026-08-04T10:00:00+00:00"
+                ),
+                completed_at=(
+                    "2026-08-04T10:01:00+00:00"
+                ),
+            )
+        ),
+    )
+
+    captured: dict[
+        str,
+        object,
+    ] = {}
+
+    def capture_result(
+        **kwargs: object,
+    ) -> object:
+        captured.update(
+            kwargs
+        )
+
+        return SimpleNamespace()
+
+    monkeypatch.setattr(
+        transaction,
+        "persist_check_result",
+        capture_result,
+    )
+
+    transaction._persist_missing_planned_write(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        intent=intent,
+        write=(
+            intent.planned_writes[
+                0
+            ]
+        ),
+    )
+
+    execution = captured[
+        "execution"
+    ]
+
+    assert execution is not None
+
+    assert (
+        execution.execution_id
+        == "EXEC-000001"
+    )
+
+    assert (
+        execution.actual_method
+        == "runtime_interaction"
+    )
+
+    assert execution.tools == (
+        "/usr/bin/python3",
+    )
+
+    assert (
+        execution.started_at
+        == "2026-08-04T10:00:00+00:00"
+    )
+
+    assert (
+        execution.completed_at
+        == "2026-08-04T10:01:00+00:00"
+    )
+
+
+def test_executed_result_semantic_recovery_requires_same_exec_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "disposition": (
+                        "executed"
+                    ),
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "execution_id": (
+                        "EXEC-000001"
+                    ),
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001"
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    preflight = PhaseBPreflightResult(
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        add_check_proposals=(),
+        observations=(),
+        check_result_proposals=(
+            ResolvedPhaseBCheckResultProposal(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                candidate=(
+                    turn
+                    .check_result_proposals[
+                        0
+                    ]
+                ),
+            ),
+        ),
+        phase_complete_requested=False,
+        execution_requests=(),
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    monkeypatch.setattr(
+        transaction,
+        "load_check_result",
+        lambda **kwargs: (
+            SimpleNamespace(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                check_id=(
+                    "CHK-000001"
+                ),
+                disposition="executed",
+                disposition_reason=None,
+                related_check_ids=(),
+                execution=(
+                    SimpleNamespace(
+                        execution_id=(
+                            "EXEC-000001"
+                        )
+                    )
+                ),
+                outcome="supports",
+                evidence_ids=(
+                    "EVID-000001",
+                ),
+            )
+        ),
+    )
+
+    transaction._validate_planned_artifact(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        intent=intent,
+        write=(
+            intent.planned_writes[
+                0
+            ]
+        ),
+    )
+
+    monkeypatch.setattr(
+        transaction,
+        "load_check_result",
+        lambda **kwargs: (
+            SimpleNamespace(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                check_id=(
+                    "CHK-000001"
+                ),
+                disposition="executed",
+                disposition_reason=None,
+                related_check_ids=(),
+                execution=(
+                    SimpleNamespace(
+                        execution_id=(
+                            "EXEC-000002"
+                        )
+                    )
+                ),
+                outcome="supports",
+                evidence_ids=(
+                    "EVID-000001",
+                ),
+            )
+        ),
+    )
+
+    with pytest.raises(
+        PhaseBTransactionIntegrityError,
+        match="controlled execution",
+    ):
+        transaction._validate_planned_artifact(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            intent=intent,
+            write=(
+                intent.planned_writes[
+                    0
+                ]
+            ),
+        )

@@ -432,8 +432,8 @@ class CandidateCheckResultProposal(
     The authoritative Requirement ID, origin, and check_spec are not accepted
     here. The Controller resolves them from the current Check universe.
 
-    Execution metadata is also omitted. For executed Checks it must come from
-    the actual Phase B invocation or a later Controller-owned execution record.
+    The candidate may name only the immutable controlled-execution identity.
+    All execution metadata is resolved mechanically by the Controller.
     """
 
     model_config = ConfigDict(
@@ -453,6 +453,15 @@ class CandidateCheckResultProposal(
         str,
         ...
     ] = ()
+
+    execution_id: (
+        str | None
+    ) = Field(
+        default=None,
+        exclude_if=(
+            lambda value: value is None
+        ),
+    )
 
     outcome: EvidenceResult | None = None
 
@@ -521,6 +530,21 @@ class CandidateCheckResultProposal(
         return value
 
     @field_validator(
+        "execution_id",
+    )
+    @classmethod
+    def _execution_id_valid(
+        cls,
+        value: str | None,
+    ) -> str | None:
+        if value is None:
+            return None
+
+        return _validate_execution_id(
+            value
+        )
+
+    @field_validator(
         "evidence_ids",
     )
     @classmethod
@@ -564,6 +588,12 @@ class CandidateCheckResultProposal(
             )
 
         if self.disposition == "executed":
+            if self.execution_id is None:
+                raise ValueError(
+                    "executed Check proposal "
+                    "requires execution_id"
+                )
+
             if self.outcome is None:
                 raise ValueError(
                     "executed Check proposal "
@@ -595,6 +625,12 @@ class CandidateCheckResultProposal(
             raise ValueError(
                 "non-executed Check proposal "
                 "requires disposition_reason"
+            )
+
+        if self.execution_id is not None:
+            raise ValueError(
+                "non-executed Check proposal "
+                "must use execution_id=null"
             )
 
         if self.outcome is not None:

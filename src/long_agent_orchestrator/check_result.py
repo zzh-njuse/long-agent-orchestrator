@@ -36,6 +36,10 @@ from long_agent_orchestrator.audit_runtime import (
     audit_cycle_directory,
     load_audit_context,
 )
+from long_agent_orchestrator.controlled_execution_provenance import (
+    ControlledExecutionProvenanceError,
+    load_execution_provenance,
+)
 from long_agent_orchestrator.evidence_store import (
     EvidenceResult,
     EvidenceStoreError,
@@ -149,6 +153,11 @@ class CheckExecution(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
+    )
+
+    execution_id: str | None = Field(
+        default=None,
+        pattern=r"^EXEC-[0-9]{6}$",
     )
 
     actual_method: ActualMethod
@@ -583,6 +592,132 @@ def _current_check_index(
     return result
 
 
+def _validate_execution_binding(
+    *,
+    task_directory: Path,
+    document: CheckResultDocument,
+) -> None:
+    """Revalidate strong controlled-execution provenance when present."""
+
+    execution = document.execution
+
+    if (
+        execution is None
+        or execution.execution_id
+        is None
+    ):
+        return
+
+    execution_id = (
+        execution.execution_id
+    )
+
+    try:
+        provenance = (
+            load_execution_provenance(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=(
+                    document.audit_cycle
+                ),
+                execution_id=(
+                    execution_id
+                ),
+            )
+        )
+    except (
+        ControlledExecutionProvenanceError,
+        FileNotFoundError,
+    ) as exc:
+        raise CheckResultValidationError(
+            "Check Result references invalid "
+            "controlled execution "
+            f"{execution_id}"
+        ) from exc
+
+    comparisons = (
+        (
+            "execution_id",
+            provenance.execution_id,
+            execution_id,
+        ),
+        (
+            "task_id",
+            provenance.task_id,
+            document.task_id,
+        ),
+        (
+            "audit_cycle",
+            provenance.audit_cycle,
+            document.audit_cycle,
+        ),
+        (
+            "requirement_revision_id",
+            provenance.requirement_revision_id,
+            document.requirement_revision_id,
+        ),
+        (
+            "project_snapshot_id",
+            provenance.project_snapshot_id,
+            document.project_snapshot_id,
+        ),
+        (
+            "requirement_id",
+            provenance.requirement_id,
+            document.requirement_id,
+        ),
+        (
+            "check_id",
+            provenance.check_id,
+            document.check_id,
+        ),
+        (
+            "actual_method",
+            provenance.requested_method,
+            execution.actual_method,
+        ),
+        (
+            "started_at",
+            provenance.started_at,
+            execution.started_at,
+        ),
+        (
+            "completed_at",
+            provenance.completed_at,
+            execution.completed_at,
+        ),
+    )
+
+    for (
+        field_name,
+        actual,
+        expected,
+    ) in comparisons:
+        if actual == expected:
+            continue
+
+        raise CheckResultValidationError(
+            "controlled execution "
+            f"{field_name} does not match "
+            f"Check Result: {execution_id}"
+        )
+
+    expected_tools = (
+        provenance.executable_path,
+    )
+
+    if (
+        execution.tools
+        != expected_tools
+    ):
+        raise CheckResultValidationError(
+            "controlled execution tools do "
+            "not match Check Result: "
+            f"{execution_id}"
+        )
+
+
 def _validate_evidence_bindings(
     *,
     task_directory: Path,
@@ -635,6 +770,21 @@ def _validate_evidence_bindings(
             raise CheckResultValidationError(
                 "Evidence project_snapshot_id does "
                 "not match Check Result: "
+                f"{evidence_id}"
+            )
+
+        if (
+            document.execution
+            is not None
+            and document.execution.execution_id
+            is not None
+            and evidence.source_execution_id
+            != document.execution.execution_id
+        ):
+            raise CheckResultValidationError(
+                "Evidence source_execution_id "
+                "does not match Check Result "
+                "controlled execution: "
                 f"{evidence_id}"
             )
 
@@ -754,6 +904,11 @@ def _validate_document(
                 "unknown current-cycle Check: "
                 f"{related_id}"
             )
+
+    _validate_execution_binding(
+        task_directory=task_directory,
+        document=document,
+    )
 
     _validate_evidence_bindings(
         task_directory=task_directory,

@@ -903,7 +903,7 @@ def test_execution_request_preflight_resolves_requirement_without_execution(
     ]
 
 
-def test_executed_result_is_not_available_before_execution_records(
+def test_executed_result_accepts_matching_execution_backed_evidence(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -912,6 +912,34 @@ def test_executed_result_is_not_available_before_execution_records(
             monkeypatch,
             tmp_path,
         )
+    )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            SimpleNamespace(
+                execution_id=(
+                    kwargs[
+                        "execution_id"
+                    ]
+                ),
+                task_id="task-1",
+                audit_cycle=1,
+                requirement_revision_id=(
+                    "REQREV-000001"
+                ),
+                project_snapshot_id=(
+                    "SNAP-000001"
+                ),
+                requirement_id=(
+                    "REQ-001"
+                ),
+                check_id=(
+                    "CHK-000001"
+                ),
+            )
+        ),
     )
 
     monkeypatch.setattr(
@@ -927,6 +955,9 @@ def test_executed_result_is_not_available_before_execution_records(
                 ),
                 project_snapshot_id=(
                     "SNAP-000001"
+                ),
+                source_execution_id=(
+                    "EXEC-000001"
                 ),
             )
         ),
@@ -945,6 +976,114 @@ def test_executed_result_is_not_available_before_execution_records(
                     ),
                     "disposition_reason": None,
                     "related_check_ids": [],
+                    "execution_id": (
+                        "EXEC-000001"
+                    ),
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001"
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    result = preflight_phase_b_turn(
+        repository_path=repository,
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        turn=turn,
+    )
+
+    assert (
+        result
+        .check_result_proposals[
+            0
+        ]
+        .candidate
+        .execution_id
+        == "EXEC-000001"
+    )
+
+
+def test_executed_result_rejects_evidence_from_other_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            SimpleNamespace(
+                execution_id=(
+                    kwargs[
+                        "execution_id"
+                    ]
+                ),
+                task_id="task-1",
+                audit_cycle=1,
+                requirement_revision_id=(
+                    "REQREV-000001"
+                ),
+                project_snapshot_id=(
+                    "SNAP-000001"
+                ),
+                requirement_id=(
+                    "REQ-001"
+                ),
+                check_id=(
+                    "CHK-000001"
+                ),
+            )
+        ),
+    )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_evidence",
+        lambda **kwargs: (
+            SimpleNamespace(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                requirement_revision_id=(
+                    "REQREV-000001"
+                ),
+                project_snapshot_id=(
+                    "SNAP-000001"
+                ),
+                source_execution_id=(
+                    "EXEC-000002"
+                ),
+            )
+        ),
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "disposition": (
+                        "executed"
+                    ),
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "execution_id": (
+                        "EXEC-000001"
+                    ),
                     "outcome": "supports",
                     "evidence_ids": [
                         "EVID-000001"
@@ -967,10 +1106,121 @@ def test_executed_result_is_not_available_before_execution_records(
         )
 
     assert (
-        exc_info.value.issues[0].type
-        == (
-            "executed_result_not_available"
+        "evidence_execution_mismatch"
+        in {
+            issue.type
+            for issue in (
+                exc_info.value.issues
+            )
+        }
+    )
+
+
+def test_executed_result_rejects_wrong_execution_check_binding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
         )
+    )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            SimpleNamespace(
+                execution_id=(
+                    kwargs[
+                        "execution_id"
+                    ]
+                ),
+                task_id="task-1",
+                audit_cycle=1,
+                requirement_revision_id=(
+                    "REQREV-000001"
+                ),
+                project_snapshot_id=(
+                    "SNAP-000001"
+                ),
+                requirement_id=(
+                    "REQ-001"
+                ),
+                check_id=(
+                    "CHK-000002"
+                ),
+            )
+        ),
+    )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_evidence",
+        lambda **kwargs: (
+            SimpleNamespace(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                requirement_revision_id=(
+                    "REQREV-000001"
+                ),
+                project_snapshot_id=(
+                    "SNAP-000001"
+                ),
+                source_execution_id=(
+                    "EXEC-000001"
+                ),
+            )
+        ),
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "disposition": (
+                        "executed"
+                    ),
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "execution_id": (
+                        "EXEC-000001"
+                    ),
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001"
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    assert (
+        "execution_check_mismatch"
+        in {
+            issue.type
+            for issue in (
+                exc_info.value.issues
+            )
+        }
     )
 
 

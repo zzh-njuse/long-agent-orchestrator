@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import long_agent_orchestrator.check_result as check_result_module
 from long_agent_orchestrator.audit_plan import (
     CandidateCheckSpec,
     create_audit_plan,
@@ -224,6 +226,7 @@ def _evidence(
     *,
     requirement_id: str = "REQ-001",
     result: str = "supports",
+    source_execution_id: str | None = None,
 ):
     return persist_evidence(
         task_directory=task,
@@ -245,6 +248,9 @@ def _evidence(
         ),
         summary=(
             "Observed the audited behavior."
+        ),
+        source_execution_id=(
+            source_execution_id
         ),
     )
 
@@ -999,3 +1005,300 @@ def test_load_rejects_tampered_phase_b_check_spec(
             expected_task_id="task-1",
             check_id=added.check_id,
         )
+
+def _bound_execution(
+    execution_id: str = "EXEC-000001",
+) -> CheckExecution:
+    return CheckExecution(
+        execution_id=execution_id,
+        actual_method=(
+            "runtime_interaction"
+        ),
+        tools=(
+            "/usr/bin/python3",
+        ),
+        started_at=(
+            "2026-08-03T10:30:00+00:00"
+        ),
+        completed_at=(
+            "2026-08-03T10:31:00+00:00"
+        ),
+    )
+
+
+def _matching_execution_provenance(
+    execution_id: str = "EXEC-000001",
+    **overrides: object,
+) -> object:
+    values: dict[str, object] = {
+        "execution_id": execution_id,
+        "task_id": "task-1",
+        "audit_cycle": 1,
+        "requirement_revision_id": (
+            "REQREV-000001"
+        ),
+        "project_snapshot_id": (
+            "SNAP-000001"
+        ),
+        "requirement_id": "REQ-001",
+        "check_id": "CHK-000001",
+        "requested_method": (
+            "runtime_interaction"
+        ),
+        "executable_path": (
+            "/usr/bin/python3"
+        ),
+        "started_at": (
+            "2026-08-03T10:30:00+00:00"
+        ),
+        "completed_at": (
+            "2026-08-03T10:31:00+00:00"
+        ),
+    }
+
+    values.update(
+        overrides
+    )
+
+    return SimpleNamespace(
+        **values
+    )
+
+
+def test_execution_bound_check_result_revalidates_controlled_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    monkeypatch.setattr(
+        check_result_module,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            _matching_execution_provenance(
+                str(
+                    kwargs[
+                        "execution_id"
+                    ]
+                )
+            )
+        ),
+    )
+
+    evidence = _evidence(
+        task,
+        source_execution_id=(
+            "EXEC-000001"
+        ),
+    )
+
+    result = persist_phase_a_check_result(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        check_id="CHK-000001",
+        disposition="executed",
+        execution=(
+            _bound_execution()
+        ),
+        outcome="supports",
+        evidence_ids=(
+            evidence.evidence_id,
+        ),
+    )
+
+    assert (
+        result.execution
+        is not None
+    )
+
+    assert (
+        result.execution.execution_id
+        == "EXEC-000001"
+    )
+
+    loaded = load_check_result(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        check_id="CHK-000001",
+    )
+
+    assert loaded == result
+
+
+@pytest.mark.parametrize(
+    (
+        "field",
+        "wrong_value",
+        "match",
+    ),
+    [
+        (
+            "task_id",
+            "other-task",
+            "task_id",
+        ),
+        (
+            "check_id",
+            "CHK-000002",
+            "check_id",
+        ),
+        (
+            "requested_method",
+            "test_execution",
+            "actual_method",
+        ),
+        (
+            "started_at",
+            "2026-08-03T10:29:00+00:00",
+            "started_at",
+        ),
+        (
+            "executable_path",
+            "/usr/bin/other",
+            "tools",
+        ),
+    ],
+)
+def test_execution_bound_result_rejects_wrong_exec_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    field: str,
+    wrong_value: object,
+    match: str,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    monkeypatch.setattr(
+        check_result_module,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            _matching_execution_provenance(
+                str(
+                    kwargs[
+                        "execution_id"
+                    ]
+                ),
+                **{
+                    field: wrong_value,
+                },
+            )
+        ),
+    )
+
+    evidence = _evidence(
+        task,
+        source_execution_id=(
+            "EXEC-000001"
+        ),
+    )
+
+    with pytest.raises(
+        CheckResultValidationError,
+        match=match,
+    ):
+        persist_phase_a_check_result(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-000001",
+            disposition="executed",
+            execution=(
+                _bound_execution()
+            ),
+            outcome="supports",
+            evidence_ids=(
+                evidence.evidence_id,
+            ),
+        )
+
+
+def test_execution_bound_result_rejects_evidence_from_other_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    monkeypatch.setattr(
+        check_result_module,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            _matching_execution_provenance(
+                str(
+                    kwargs[
+                        "execution_id"
+                    ]
+                )
+            )
+        ),
+    )
+
+    evidence = _evidence(
+        task,
+        source_execution_id=(
+            "EXEC-000002"
+        ),
+    )
+
+    with pytest.raises(
+        CheckResultValidationError,
+        match="source_execution_id",
+    ):
+        persist_phase_a_check_result(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-000001",
+            disposition="executed",
+            execution=(
+                _bound_execution(
+                    "EXEC-000001"
+                )
+            ),
+            outcome="supports",
+            evidence_ids=(
+                evidence.evidence_id,
+            ),
+        )
+
+
+def test_legacy_execution_metadata_without_exec_identity_remains_supported(
+    tmp_path: Path,
+) -> None:
+    _, task = _setup_cycle(
+        tmp_path
+    )
+
+    evidence = _evidence(
+        task
+    )
+
+    result = persist_phase_a_check_result(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        check_id="CHK-000001",
+        disposition="executed",
+        execution=_execution(),
+        outcome="supports",
+        evidence_ids=(
+            evidence.evidence_id,
+        ),
+    )
+
+    assert (
+        result.execution
+        is not None
+    )
+
+    assert (
+        result.execution.execution_id
+        is None
+    )

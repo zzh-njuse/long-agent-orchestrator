@@ -405,6 +405,9 @@ def test_executed_result_requires_controller_assigned_evidence(
                         ),
                         "disposition_reason": None,
                         "related_check_ids": [],
+                "execution_id": (
+                    "EXEC-000001"
+                ),
                         "outcome": "supports",
                         "evidence_ids": [],
                     }
@@ -429,6 +432,9 @@ def test_executed_result_accepts_existing_evidence_ids(
                     ),
                     "disposition_reason": None,
                     "related_check_ids": [],
+                "execution_id": (
+                    "EXEC-000001"
+                ),
                     "outcome": (
                         "contradicts"
                     ),

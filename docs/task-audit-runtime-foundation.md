@@ -2906,3 +2906,34 @@ the semantic Evidence payload when present.
 This slice still does not enable executed Check Result proposals.
 `executed_result_not_available` remains the deliberate gate until Check Results
 are explicitly bound to execution-backed Evidence and immutable EXEC provenance.
+
+### Phase 3D-1c-3c-3c-2 — Executed Check Result provenance
+
+Executed Phase B Check Result proposals now name one immutable
+`execution_id=EXEC-NNNNNN`.
+
+The candidate does not provide factual execution metadata. Controller preflight
+reloads the referenced EXEC and mechanically verifies its task, Audit Cycle,
+Requirement Revision, Project Snapshot, Requirement, and Check identities.
+
+Every Evidence record referenced by that executed Result must also carry the
+same `source_execution_id`.
+
+During transaction reconciliation, the Controller reloads immutable EXEC
+provenance and derives `CheckExecution` metadata from it:
+
+- `execution_id`;
+- requested method as the actual Check method;
+- resolved executable path as the factual tool;
+- execution start timestamp;
+- execution completion timestamp.
+
+The authoritative Check Result revalidates this provenance on persistence and
+load.
+
+Execution status, exit code, stdout, and stderr do not determine the semantic
+Check outcome. The Task Auditor remains responsible for proposing the semantic
+outcome from execution-backed Evidence; the Controller verifies provenance and
+identity only.
+
+The temporary `executed_result_not_available` gate is removed by this slice.
