@@ -2063,34 +2063,180 @@ Executable-mode identity remains a known Project Snapshot v0.1 limitation and
 must not be silently treated as stronger evidence than the Snapshot contract
 actually provides.
 
+### Phase 3D-1c-3a — Controlled executor provider contract
+
+The disposable Project Snapshot copy is not itself an operating-system
+sandbox.
+
+Phase B controlled execution therefore uses an explicit sandbox-provider
+boundary.
+
+The first provider is:
+
+    linux_namespace_v1
+
+It is selected because the target Linux/WSL environment exposes working
+unprivileged user and mount namespaces without requiring Docker or Bubblewrap.
+
+The initial provider requires:
+
+    Linux
+    unshare
+    mount
+    chroot
+    user namespace
+    mount namespace
+    PID namespace
+    IPC namespace
+    UTS namespace
+    network namespace
+    private mount propagation
+
+Provider availability is established mechanically by the Controller.
+
+A failed capability probe is not permission to weaken isolation.
+
+The forbidden fallback is:
+
+    sandbox unavailable
+        ->
+    subprocess.run(candidate_argv, cwd=workspace)
+
+Instead:
+
+    sandbox unavailable
+        ->
+    controlled execution unavailable
+
+A later task-level transition may classify an irrecoverable version of that
+condition as:
+
+    verification_environment_unavailable
+
+### Target namespace structure
+
+The intended linux_namespace_v1 process boundary is:
+
+    new user namespace
+    new mount namespace
+    new PID namespace
+    new IPC namespace
+    new UTS namespace
+    new network namespace
+
+Inside the mount namespace, mount propagation must first become private.
+
+The authoritative product repository must never be mounted into the sandbox.
+
+The disposable Snapshot execution workspace becomes the only writable product
+tree visible to the audited process.
+
+System runtime locations required to launch approved executables may later be
+provided read-only.
+
+Writable temporary storage must be separate from the authoritative repository.
+
+Network is isolated by default.
+
+### Existing External Verifier
+
+The existing `verification.py` remains a legacy Stage-level External Verifier.
+
+Its useful implementation experience includes:
+
+    shell=False
+    timeout handling
+    stdout/stderr capture
+    exit-code capture
+    output truncation
+    structured infrastructure failure
+
+However its direct:
+
+    subprocess.run(..., cwd=repository)
+
+execution model is not the Task-Auditor sandbox boundary.
+
+Phase B controlled execution must not silently route an Auditor argv through
+that host execution path.
+
+### Execution provenance boundary
+
+`CheckExecution` currently records only:
+
+    actual_method
+    tools
+    started_at
+    completed_at
+
+That is useful as Check Result summary metadata but is not sufficient as the
+complete factual execution record.
+
+Controlled execution needs a separate immutable execution provenance artifact
+before executed Check Results are enabled.
+
+That future record must be capable of mechanically binding at least:
+
+    execution identity
+    Audit Cycle
+    Requirement Revision
+    Project Snapshot
+    Check ID
+    requested method
+    requested argv
+    actually executed argv
+    sandbox provider
+    disposable workspace identity
+    start/completion timestamps
+    timeout
+    process result
+    exit code
+    stdout tail
+    stderr tail
+    network policy
+    filesystem-isolation policy
+
+The External Verifier owns factual execution provenance.
+
+The Task Auditor later interprets those facts relative to the Requirement.
+
+The Controller must not infer Requirement compliance from exit code alone.
+
 ## Immediate Next Step
 
-Phase 3D-1c-2 establishes a byte-independent disposable execution copy of the
-current Project Snapshot.
+Phase 3D-1c-3a establishes the controlled-execution provider contract and
+mechanical Linux namespace capability probe.
 
-The next bounded goal is Phase 3D-1c-3:
+The next bounded goal is Phase 3D-1c-3b:
 
-    validate candidate argv mechanically
+    fresh disposable Snapshot workspace
         ->
-    define supported executable policy
+    construct linux_namespace_v1 filesystem root
         ->
-    define process-level isolation / filesystem-access boundary
+    make mount propagation private
         ->
-    execute only against a fresh disposable Snapshot copy
+    expose only approved runtime paths read-only
         ->
-    capture immutable execution provenance
+    expose Snapshot workspace as writable /workspace
+        ->
+    isolate network
+        ->
+    chroot into sandbox root
+        ->
+    execute a Controller-approved argv
+        ->
+    prove host authoritative repository is not visible
 
-The Controller must not infer a command from the Auditor's natural-language
-`request`.
+Phase 3D-1c-3b should first implement and test the process-isolation launcher.
 
-The disposable workspace must not be confused with an operating-system sandbox.
+It should not yet enable Phase B execution requests or executed Check Results.
 
-Until the process execution boundary and provenance record exist, Phase B
-preflight continues returning:
+Execution provenance persistence and Phase B round-trip integration remain
+subsequent bounded steps.
+
+Until those layers exist, Phase B preflight continues returning:
 
     controlled_execution_not_available
-
-and executed Check Results remain unsupported.
 
 Do not invoke the full Phase B model loop yet.
 Do not begin audit-result verdict aggregation yet.
