@@ -2202,41 +2202,148 @@ The Task Auditor later interprets those facts relative to the Requirement.
 
 The Controller must not infer Requirement compliance from exit code alone.
 
+### Phase 3D-1c-3b — Linux namespace sandbox launcher
+
+The `linux_namespace_v1` provider now has a concrete low-level launcher.
+
+The execution path is:
+
+    Controller-approved structured argv
+        ->
+    unshare
+        user
+        mount
+        PID
+        IPC
+        UTS
+        network
+        ->
+    private mount propagation
+        ->
+    sandbox tmpfs root
+        ->
+    read-only host runtime tree
+        ->
+    writable disposable /workspace
+        ->
+    isolated /tmp
+        ->
+    namespace-local /proc
+        ->
+    minimal device bindings
+        ->
+    chroot
+        ->
+    cwd = /workspace
+        ->
+    sanitized environment
+        ->
+    direct execvpe(argv)
+
+No shell command string is constructed for the candidate process.
+
+The sandbox worker uses a trusted Controller-side setup process before entering
+the chroot.
+
+The candidate process receives no authoritative product-repository mount.
+
+The disposable Project Snapshot workspace is the only intentionally writable
+product tree.
+
+Host runtime paths needed to launch system executables are exposed read-only.
+
+Network receives a fresh namespace and is not inherited from the host.
+
+The process environment is fixed by the Controller.
+
+The Auditor cannot supply:
+
+    cwd
+    HOME
+    PATH
+    environment overrides
+    mount requests
+    network policy
+    timeout policy
+
+### Working directory
+
+A raw `chroot` enters with `/` as its working directory.
+
+The formal worker therefore explicitly performs:
+
+    chroot
+        ->
+    chdir("/workspace")
+        ->
+    exec
+
+This preserves the intended repository-style command behavior without using a
+shell wrapper.
+
+### Timeout
+
+The host launcher starts the namespace process in its own process group.
+
+On timeout the Controller kills the entire process group with SIGKILL.
+
+This avoids treating termination of only the outer `unshare` process as
+sufficient when namespace children remain alive.
+
+### Current boundary
+
+The launcher is intentionally low level.
+
+It does not yet accept a Phase B `execution_request` directly.
+
+It does not determine whether the Auditor-proposed argv is appropriate for the
+Requirement.
+
+It does not persist execution provenance.
+
+It does not create Evidence.
+
+It does not persist an executed Check Result.
+
+The current runtime environment is also intentionally minimal.
+
+Snapshot-excluded dependency environments such as project `.venv` or
+`node_modules` are not automatically exposed.
+
+A command requiring such dependencies may therefore require later explicit
+execution-environment provisioning.
+
 ## Immediate Next Step
 
-Phase 3D-1c-3a establishes the controlled-execution provider contract and
-mechanical Linux namespace capability probe.
+Phase 3D-1c-3b establishes the real linux_namespace_v1 process-isolation
+launcher.
 
-The next bounded goal is Phase 3D-1c-3b:
+The next bounded goal is Phase 3D-1c-3c:
 
+    CandidateControlledExecutionRequest
+        ->
+    Controller mechanical argv policy
+        ->
+    resolve authoritative Check
+        ->
     fresh disposable Snapshot workspace
         ->
-    construct linux_namespace_v1 filesystem root
+    linux_namespace_v1 launcher
         ->
-    make mount propagation private
-        ->
-    expose only approved runtime paths read-only
-        ->
-    expose Snapshot workspace as writable /workspace
-        ->
-    isolate network
-        ->
-    chroot into sandbox root
-        ->
-    execute a Controller-approved argv
-        ->
-    prove host authoritative repository is not visible
+    immutable execution provenance record
 
-Phase 3D-1c-3b should first implement and test the process-isolation launcher.
+That layer must define exactly which executable surfaces are allowed and how
+Snapshot-excluded project runtime dependencies are provisioned.
 
-It should not yet enable Phase B execution requests or executed Check Results.
+It must also persist factual execution identity before Phase B can reference the
+result.
 
-Execution provenance persistence and Phase B round-trip integration remain
-subsequent bounded steps.
-
-Until those layers exist, Phase B preflight continues returning:
+Only after execution provenance exists should preflight stop blanket-rejecting:
 
     controlled_execution_not_available
+
+Executed Check Result persistence must remain disabled until its execution
+metadata and Evidence references can be bound mechanically to that provenance.
 
 Do not invoke the full Phase B model loop yet.
 Do not begin audit-result verdict aggregation yet.
