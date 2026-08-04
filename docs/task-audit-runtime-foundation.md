@@ -3986,3 +3986,101 @@ creation and reconciliation.
 The next runtime bridge will use a committed repair PLAN application as the
 durable prerequisite for routing execution into the newly appended Development
 repair stages.
+
+### Phase 3D-5b2c3 — Development repair-planning invocation
+
+Task Audit repair planning now has a dedicated fresh Development invocation.
+
+The control boundary is:
+
+    immutable Repair Request
+            +
+    current authoritative PLAN
+            ↓
+    Development repair-planning prompt
+            ↓
+    AutonomousInvocationService
+        fresh session
+        structured JSON schema
+        Read / Glob / Grep only
+            ↓
+    RepairPlanProposal
+            ↓
+    Controller mechanical validation
+            ↓
+    ValidatedRepairPlanProposal
+
+This invocation is deliberately distinct from ordinary Development Stage
+execution.
+
+It does not execute a PLAN stage, edit the repository, run implementation
+commands, update HANDOFF.md, process Stage Results, perform verification, or
+apply PLAN progress.
+
+Development owns the semantic planning work:
+
+- inspect current implementation and repository context;
+- reason about likely root causes;
+- choose repair strategy;
+- decompose the repair into supplemental stages;
+- define dependencies;
+- define acceptance criteria;
+- define verification commands;
+- map each new stage to intended blocking Requirement coverage through
+  `repair_for`.
+
+The Controller continues to own the mechanical contract:
+
+- exact Repair Request identity;
+- task identity;
+- base and resulting PLAN revisions;
+- exact historical PLAN prefix preservation;
+- append-only repair stages;
+- fresh runtime state on appended stages;
+- valid dependency structure;
+- `repair_for` membership;
+- complete blocking Requirement coverage.
+
+`repair_for` remains intended repair coverage only. It is never interpreted as
+evidence that a Requirement has been satisfied.
+
+The planning invocation uses a fresh model session and grants only:
+
+    Read
+    Glob
+    Grep
+
+The model therefore may inspect the current product repository but cannot modify
+it through the invocation tool surface.
+
+The invocation uses `RepairPlanProposal.model_json_schema()` as structured
+output and then validates the returned object again with Pydantic before
+delegating to `validate_repair_plan_proposal_runtime()`.
+
+Missing structured output, schema-invalid output, a proposal for the wrong
+Repair Request, or any Controller-invalid proposal fails closed.
+
+The shared `AutonomousInvocationService` retains ownership of invocation-level
+runtime accounting and persistence, including model budget usage, call metadata,
+and segment accounting. Repair planning does not reinterpret those fields as
+Development Stage state.
+
+Repair planning does not:
+
+- persist or apply the proposed PLAN;
+- create a repair PLAN application transaction;
+- mutate PLAN.json;
+- alter autonomous graph routing;
+- consume the repair-round limit;
+- create human input;
+- perform Task Audit;
+- grant TASK_COMPLETE.
+
+The next layer will orchestrate:
+
+    repair planning
+        -> validated proposal
+        -> repair PLAN application transaction
+
+while recovering an already-created application transaction without invoking
+Development planning again.
