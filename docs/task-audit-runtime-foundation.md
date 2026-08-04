@@ -2937,3 +2937,55 @@ outcome from execution-backed Evidence; the Controller verifies provenance and
 identity only.
 
 The temporary `executed_result_not_available` gate is removed by this slice.
+
+### Phase 3D-1d-1 — Phase B authoritative Auditor context
+
+Phase B now has an explicit Controller-owned authoritative input-context
+contract.
+
+`build_phase_b_audit_context()` mechanically reconstructs the Auditor-visible
+runtime state from:
+
+- the immutable Audit Context;
+- the exact frozen Requirement Revision;
+- the current validated Project Snapshot;
+- the immutable Phase A audit plan;
+- Controller-registered Phase B-added Checks;
+- immutable Evidence;
+- immutable Check Results;
+- immutable controlled-execution provenance.
+
+The context builder asserts that the live auditable repository still matches
+the Project Snapshot bound to the Audit Cycle before returning context.
+
+It also fails closed when controlled execution or Evidence provenance does not
+match the active task, Requirement Revision, Project Snapshot, Requirement, or
+authoritative Check universe.
+
+Development-control history is deliberately not loaded into the authoritative
+Phase B context. In particular, the context does not obtain verification
+authority from:
+
+- PLAN.json;
+- HANDOFF.md;
+- STAGE_RESULT.json;
+- DECISIONS.md;
+- Development completion claims;
+- prior Development conversation state;
+- repair reasoning.
+
+`build_phase_b_audit_prompt()` renders the frozen Requirements as the sole
+semantic product authority, while rendering the Phase A audit plan as a
+verification strategy rather than proof.
+
+Existing EXEC records are exposed as raw factual data, including command,
+status, exit code, stdout, stderr, and timestamps. The prompt explicitly states
+that these facts do not mechanically determine Evidence or Check Result
+semantics.
+
+`phase_complete=true` remains only a candidate claim that Phase B requires no
+further interaction. It is not `audit-result.json`, Verified Gate approval, or
+`TASK_COMPLETE`.
+
+This slice defines context and prompt construction only. It does not yet invoke
+the Phase B Auditor or implement the multi-turn orchestration loop.
