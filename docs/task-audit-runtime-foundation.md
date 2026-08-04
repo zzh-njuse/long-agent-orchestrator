@@ -3804,3 +3804,74 @@ This phase adds only the structural metadata foundation. It does not:
 A later repair PLAN bridge will use this metadata to mechanically require that
 every blocking Requirement in an immutable repair request is covered by at
 least one newly appended repair stage.
+
+### Phase 3D-5b2c1 — Repair PLAN proposal validation
+
+A pure Controller validation layer now defines the contract for
+Development-authored repair PLAN proposals.
+
+`RepairPlanProposal` binds:
+
+    repair_request_id
+    task_id
+    base_plan_revision
+    proposed_plan
+
+The proposal represents Development planning output. Development remains
+responsible for deciding:
+
+- root cause;
+- repair strategy;
+- number of supplemental stages;
+- stage objectives;
+- dependencies;
+- acceptance criteria;
+- verification commands;
+- grouping of blocking Requirements across repair stages.
+
+The Controller does not repair or rewrite an invalid proposal.
+
+Before a repair PLAN can later be applied, the validator mechanically requires:
+
+1. the proposal task identity matches both the current PLAN and repair request;
+2. the proposal references the current latest repair request;
+3. `base_plan_revision` matches the authoritative current PLAN revision;
+4. the proposed PLAN revision is exactly `base_plan_revision + 1`;
+5. the current PLAN is fully completed before repair stages are appended;
+6. the authoritative PLAN objective is unchanged;
+7. every historical Stage is preserved exactly, including runtime state;
+8. at least one new supplemental repair Stage is appended;
+9. every new Stage starts with clean Controller-owned runtime state;
+10. every new Stage declares non-empty `repair_for` coverage;
+11. `repair_for` may reference only blockers from the selected repair request;
+12. every blocking Requirement in the repair request is covered by at least one
+    appended repair Stage.
+
+One repair Stage may cover multiple blocking Requirements and one Requirement
+may be covered by multiple repair Stages. Coverage metadata describes intended
+repair scope only and does not establish Requirement satisfaction.
+
+The runtime validation entry point loads:
+
+    authoritative current PLAN
+    latest durable repair request
+
+and rejects proposals that reference an older repair request.
+
+This phase is deliberately read-only. It does not:
+
+- save PLAN.json;
+- merge or normalize a candidate PLAN;
+- save AutonomousState;
+- create PLAN_REVISION_REQUEST.json;
+- invoke Development;
+- route the autonomous graph;
+- grant TASK_COMPLETE.
+
+Unlike ordinary human-approved PLAN revision handling, the repair validator does
+not use `merge_approved_plan()` to repair Development-authored runtime fields.
+A repair proposal must already satisfy the stricter append-only repair contract
+before the Controller can accept it.
+
+The next layer will provide an immutable application transaction around an
+already validated repair proposal before authoritative PLAN.json is changed.
