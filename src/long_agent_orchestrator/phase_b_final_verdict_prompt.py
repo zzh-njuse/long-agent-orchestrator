@@ -1,0 +1,266 @@
+"""Final whole-cycle Task Auditor verdict prompt.
+
+This prompt is used only after Phase B interaction has terminated and every
+current Check has an authoritative final disposition.
+
+It asks a fresh independent Task Auditor invocation to produce only the
+non-authoritative CandidateAuditResult required by the strict JSON schema.
+
+No further audit action is available in this phase.
+"""
+
+from __future__ import annotations
+
+import json
+
+from long_agent_orchestrator.phase_b_audit_context import (
+    PhaseBAuditContext,
+)
+
+
+def _json_block(
+    payload: object,
+) -> str:
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        indent=2,
+        sort_keys=True,
+    )
+
+
+def _model_payloads(
+    values: tuple[
+        object,
+        ...
+    ],
+) -> list[
+    object
+]:
+    payloads: list[
+        object
+    ] = []
+
+    for value in values:
+        model_dump = getattr(
+            value,
+            "model_dump",
+            None,
+        )
+
+        if model_dump is None:
+            raise TypeError(
+                "authoritative context value "
+                "does not support model_dump"
+            )
+
+        payloads.append(
+            model_dump(
+                mode="json"
+            )
+        )
+
+    return payloads
+
+
+def build_phase_b_final_verdict_prompt(
+    *,
+    context: PhaseBAuditContext,
+) -> str:
+    """Render authoritative input for one fresh final verdict invocation."""
+
+    identity = {
+        "task_id": (
+            context.task_id
+        ),
+        "audit_cycle": (
+            context.audit_context
+            .audit_cycle
+        ),
+        "requirement_revision_id": (
+            context.audit_context
+            .requirement_revision_id
+        ),
+        "project_snapshot_id": (
+            context.audit_context
+            .project_snapshot_id
+        ),
+    }
+
+    frozen_sources = [
+        {
+            "source_path": (
+                source.source_path
+            ),
+            "markdown": (
+                source.markdown
+            ),
+        }
+        for source in (
+            context.frozen_requirements
+        )
+    ]
+
+    snapshot = (
+        context.project_snapshot
+        .model_dump(
+            mode="json"
+        )
+    )
+
+    audit_plan = (
+        context.audit_plan
+        .model_dump(
+            mode="json"
+        )
+    )
+
+    added_checks = (
+        _model_payloads(
+            tuple(
+                context.added_checks
+            )
+        )
+    )
+
+    evidence = (
+        _model_payloads(
+            tuple(
+                context.evidence
+            )
+        )
+    )
+
+    check_results = (
+        _model_payloads(
+            tuple(
+                context.check_results
+            )
+        )
+    )
+
+    executions = (
+        _model_payloads(
+            tuple(
+                context.executions
+            )
+        )
+    )
+
+    return (
+        "You are the independent Task Auditor producing the final structured "
+        "automated Requirement verdict for one completed Audit Cycle.\n"
+        "\n"
+        "## Authority\n"
+        "\n"
+        "The frozen authoritative Requirement Markdown below is the sole "
+        "semantic product authority.\n"
+        "\n"
+        "The immutable Audit Plan is verification strategy, not proof.\n"
+        "\n"
+        "Existing Evidence and Check Results are authoritative audit artifacts "
+        "for this exact Requirement Revision, Project Snapshot, and Audit "
+        "Cycle. Raw controlled-execution records are factual machine output "
+        "and must not be treated as semantic Requirement satisfaction by "
+        "themselves.\n"
+        "\n"
+        "You own the unavoidable semantic judgment of whether current Evidence "
+        "actually demonstrates the behavior required by the original "
+        "Requirement. The Controller will separately enforce mechanical "
+        "validation rules.\n"
+        "\n"
+        "## Isolation\n"
+        "\n"
+        "This is a fresh final-verdict invocation. Do not rely on Development "
+        "Agent history, PLAN completion claims, HANDOFF content, prior "
+        "conversation memory, legacy completion conclusions, or repair "
+        "reasoning.\n"
+        "\n"
+        "A verified snapshot-only product view may be available through the "
+        "Controller-provided read-only inspection tools. You must not modify "
+        "the product.\n"
+        "\n"
+        "## Final-verdict rules\n"
+        "\n"
+        "- Return only the structure required by the supplied JSON Schema.\n"
+        "- Include every tracked Requirement exactly once.\n"
+        "- Pure manual Requirements use automated_verdict=not_required.\n"
+        "- Auto and hybrid Requirements require a real automated verdict: "
+        "verified, confirmed_gap, or insufficient_evidence.\n"
+        "- Do not propose new Checks, Evidence, executions, repairs, or other "
+        "audit actions in this phase.\n"
+        "- check_ids must identify Checks materially considered in the final "
+        "Requirement verdict.\n"
+        "- evidence_ids must identify Evidence materially considered in the "
+        "final Requirement verdict.\n"
+        "- clause_coverage must map authoritative REQ / ACC / FAIL clauses to "
+        "actual Evidence IDs when automated verification is claimed.\n"
+        "- precondition_usage must record materially relevant authoritative "
+        "PRE clauses and the Checks that exercised or depended on them.\n"
+        "- every authoritative Verification Constraint must be represented "
+        "when proposing verified.\n"
+        "- challenge_check_ids must identify actually executed challenge "
+        "Checks used by the verdict.\n"
+        "- Current contradictory Evidence cannot be silently omitted.\n"
+        "- Evidence exclusion is exceptional and must use the explicit "
+        "exclusion structure with supporting Evidence.\n"
+        "- Any material uncertainty that could change Requirement satisfaction "
+        "must be reported.\n"
+        "- If material uncertainty remains, use insufficient_evidence rather "
+        "than verified.\n"
+        "- confirmed_gap requires current valid Evidence directly "
+        "demonstrating a Requirement violation.\n"
+        "- A passing command, zero exit code, successful test suite, or "
+        "supporting Evidence item does not independently make a Requirement "
+        "verified.\n"
+        "- Do not claim TASK_COMPLETE. This output is only a candidate Audit "
+        "Result for Controller validation.\n"
+        "\n"
+        "## Current audit identity\n"
+        "\n"
+        + _json_block(
+            identity
+        )
+        + "\n\n"
+        "## Frozen authoritative Requirement sources\n"
+        "\n"
+        + _json_block(
+            frozen_sources
+        )
+        + "\n\n"
+        "## Current Project Snapshot\n"
+        "\n"
+        + _json_block(
+            snapshot
+        )
+        + "\n\n"
+        "## Immutable Phase A Audit Plan\n"
+        "\n"
+        + _json_block(
+            audit_plan
+        )
+        + "\n\n"
+        "## Phase B added Checks\n"
+        "\n"
+        + _json_block(
+            added_checks
+        )
+        + "\n\n"
+        "## Authoritative Evidence\n"
+        "\n"
+        + _json_block(
+            evidence
+        )
+        + "\n\n"
+        "## Authoritative Check Results\n"
+        "\n"
+        + _json_block(
+            check_results
+        )
+        + "\n\n"
+        "## Controlled execution raw facts\n"
+        "\n"
+        + _json_block(
+            executions
+        )
+    )

@@ -1,0 +1,409 @@
+"""Fresh final Task Auditor verdict invocation and Controller application.
+
+This service connects:
+
+    completed Phase B orchestration
+        ->
+    fresh authoritative Phase B context
+        ->
+    fresh independent final-verdict invocation
+        ->
+    CandidateAuditResult
+        ->
+    Controller mechanical validation
+        ->
+    immutable audit-result.json
+        ->
+    mutable Requirement State automated statuses
+
+The surrounding caller owns the existing task-level Controller lock.
+
+This service deliberately does not decide TASK_COMPLETE.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from long_agent_orchestrator.audit_result import (
+    AuditResultDocument,
+    CandidateAuditResult,
+    candidate_audit_result_json_schema,
+    parse_candidate_audit_result,
+    validate_candidate_audit_result,
+)
+from long_agent_orchestrator.audit_result_persistence import (
+    AuditResultApplyResult,
+    persist_audit_result_and_apply_requirement_state,
+)
+from long_agent_orchestrator.autonomous_invocation import (
+    AutonomousInvocationRunResult,
+    AutonomousInvocationService,
+)
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousState,
+)
+from long_agent_orchestrator.phase_b_access_boundary import (
+    build_phase_b_invocation_profile,
+)
+from long_agent_orchestrator.phase_b_audit_context import (
+    build_phase_b_audit_context,
+)
+from long_agent_orchestrator.phase_b_final_verdict_prompt import (
+    build_phase_b_final_verdict_prompt,
+)
+from long_agent_orchestrator.phase_b_orchestration_service import (
+    PhaseBOrchestrationRunResult,
+)
+from long_agent_orchestrator.phase_b_product_view import (
+    cleanup_phase_b_product_view,
+)
+from long_agent_orchestrator.requirement_revision import (
+    parse_frozen_requirement_revision,
+)
+
+
+class PhaseBFinalVerdictError(
+    RuntimeError
+):
+    """Base error for final Phase B Requirement verdict invocation."""
+
+
+class PhaseBFinalVerdictPrerequisiteError(
+    PhaseBFinalVerdictError
+):
+    """Phase B has not reached a valid final-verdict boundary."""
+
+
+class PhaseBFinalVerdictBindingError(
+    PhaseBFinalVerdictError
+):
+    """Final-verdict product view does not match authoritative context."""
+
+
+class PhaseBFinalVerdictInvocationError(
+    PhaseBFinalVerdictError
+):
+    """Final Task Auditor invocation failed."""
+
+
+class PhaseBFinalVerdictProtocolError(
+    PhaseBFinalVerdictError
+):
+    """Final Task Auditor did not provide structured verdict output."""
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class PhaseBFinalVerdictRunResult:
+    """Result of one validated and durably applied final verdict."""
+
+    state: AutonomousState
+
+    candidate_result: CandidateAuditResult
+
+    audit_result: AuditResultDocument
+
+    application: AuditResultApplyResult
+
+    invocation: AutonomousInvocationRunResult
+
+
+@dataclass(
+    frozen=True,
+)
+class PhaseBFinalVerdictService:
+    """Run one fresh final Task Auditor verdict invocation."""
+
+    invocation: AutonomousInvocationService
+
+    def run(
+        self,
+        *,
+        orchestration: PhaseBOrchestrationRunResult,
+        audit_cycle: int,
+        max_turns: int,
+    ) -> PhaseBFinalVerdictRunResult:
+        """Produce, validate, persist, and apply one final Audit Result.
+
+        The caller must already hold the task-level Controller lock.
+        """
+
+        if (
+            isinstance(
+                max_turns,
+                bool,
+            )
+            or not isinstance(
+                max_turns,
+                int,
+            )
+            or max_turns <= 0
+        ):
+            raise ValueError(
+                "max_turns must be a positive integer"
+            )
+
+        if (
+            not orchestration
+            .phase_complete_requested
+            or not orchestration
+            .final_turn
+            .phase_complete
+        ):
+            raise PhaseBFinalVerdictPrerequisiteError(
+                "final verdict requires a durably accepted "
+                "terminal Phase B turn"
+            )
+
+        state = (
+            orchestration.state
+        )
+
+        runtime = (
+            self.invocation.runtime
+        )
+
+        task_directory = (
+            runtime.task_directory
+        )
+
+        repository_path = (
+            runtime.repository_path
+        )
+
+        context = (
+            build_phase_b_audit_context(
+                repository_path=(
+                    repository_path
+                ),
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                expected_task_id=(
+                    state.task_id
+                ),
+            )
+        )
+
+        if (
+            context.outstanding_check_ids
+        ):
+            raise PhaseBFinalVerdictPrerequisiteError(
+                "final verdict requires every current "
+                "Check to have an authoritative final "
+                "Check Result; outstanding="
+                + ",".join(
+                    context
+                    .outstanding_check_ids
+                )
+            )
+
+        requirements = (
+            parse_frozen_requirement_revision(
+                task_directory=(
+                    task_directory
+                ),
+                requirement_revision_id=(
+                    context
+                    .audit_context
+                    .requirement_revision_id
+                ),
+            )
+        )
+
+        profile = (
+            build_phase_b_invocation_profile(
+                task_directory=(
+                    task_directory
+                ),
+                repository_path=(
+                    repository_path
+                ),
+                audit_cycle=audit_cycle,
+            )
+        )
+
+        try:
+            if (
+                profile.project_snapshot_id
+                != context
+                .audit_context
+                .project_snapshot_id
+            ):
+                raise PhaseBFinalVerdictBindingError(
+                    "final-verdict product-view "
+                    "Project Snapshot does not match "
+                    "authoritative audit context"
+                )
+
+            prompt = (
+                build_phase_b_final_verdict_prompt(
+                    context=context,
+                )
+            )
+
+            invocation_result = (
+                self.invocation.run(
+                    state=state,
+                    max_turns=max_turns,
+                    prompt=prompt,
+                    call_kind=(
+                        "task_audit_phase_b_final_verdict"
+                    ),
+                    resume_session_id=None,
+                    json_schema=(
+                        candidate_audit_result_json_schema()
+                    ),
+                    permission_mode=(
+                        profile.permission_mode
+                    ),
+                    allowed_tools=(
+                        profile.allowed_tools
+                    ),
+                    available_tools=(
+                        profile.available_tools
+                    ),
+                    safe_mode=(
+                        profile.safe_mode
+                    ),
+                    additional_directories=(
+                        profile
+                        .additional_directories
+                    ),
+                    include_environment_capabilities=(
+                        profile
+                        .include_environment_capabilities
+                    ),
+                    working_directory=(
+                        profile
+                        .working_directory
+                    ),
+                    node_name=(
+                        "task_audit_phase_b_final_verdict"
+                    ),
+                    metadata={
+                        "audit_cycle": (
+                            audit_cycle
+                        ),
+                        "requirement_revision_id": (
+                            context
+                            .audit_context
+                            .requirement_revision_id
+                        ),
+                        "project_snapshot_id": (
+                            context
+                            .audit_context
+                            .project_snapshot_id
+                        ),
+                        "requirement_count": (
+                            len(
+                                requirements
+                            )
+                        ),
+                        "finalized_check_count": (
+                            len(
+                                context
+                                .finalized_check_ids
+                            )
+                        ),
+                    },
+                )
+            )
+
+            model_result = (
+                invocation_result
+                .outcome
+                .result
+            )
+
+            if not model_result.success:
+                reason = (
+                    model_result
+                    .terminal_reason
+                    or model_result
+                    .failure_kind
+                    or "unknown_failure"
+                )
+
+                raise PhaseBFinalVerdictInvocationError(
+                    "final Task Auditor invocation "
+                    "did not complete successfully: "
+                    f"{reason}"
+                )
+
+            structured_output = (
+                model_result
+                .structured_output
+            )
+
+            if structured_output is None:
+                raise PhaseBFinalVerdictProtocolError(
+                    "final Task Auditor completed "
+                    "without structured_output"
+                )
+
+            candidate = (
+                parse_candidate_audit_result(
+                    structured_output
+                )
+            )
+
+            authoritative_result = (
+                validate_candidate_audit_result(
+                    context=context,
+                    requirements=(
+                        requirements
+                    ),
+                    candidate=(
+                        candidate
+                    ),
+                )
+            )
+
+            application = (
+                persist_audit_result_and_apply_requirement_state(
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    expected_task_id=(
+                        state.task_id
+                    ),
+                    result=(
+                        authoritative_result
+                    ),
+                )
+            )
+
+            return PhaseBFinalVerdictRunResult(
+                state=(
+                    invocation_result.state
+                ),
+                candidate_result=(
+                    candidate
+                ),
+                audit_result=(
+                    authoritative_result
+                ),
+                application=(
+                    application
+                ),
+                invocation=(
+                    invocation_result
+                ),
+            )
+        finally:
+            cleanup_phase_b_product_view(
+                task_directory=(
+                    task_directory
+                ),
+                view=(
+                    profile.product_view
+                ),
+            )

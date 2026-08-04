@@ -3293,3 +3293,73 @@ human side.
 This phase still does not invoke the final Task Auditor verdict call, perform
 human verification, call `task_requirements_complete()`, or grant
 `TASK_COMPLETE`.
+
+### Phase 3D-4b2 — Fresh final Task Auditor verdict invocation
+
+A completed Phase B interaction loop can now transition into one independent
+final whole-cycle Requirement-verdict invocation.
+
+The transition requires a durably accepted terminal Phase B turn:
+
+    phase_complete_requested = true
+    final_turn.phase_complete = true
+
+Before creating the final model invocation, the Controller rebuilds the complete
+authoritative Phase B context and requires:
+
+    outstanding_check_ids = []
+
+Therefore every current Phase A or Phase B Check already has an authoritative
+final Check Result before the Auditor is asked for whole-Requirement verdicts.
+
+The final verdict call is deliberately a fresh session:
+
+    resume_session_id = None
+
+It does not rely on conversation memory from any Phase B interaction.
+
+The final invocation receives:
+
+- exact frozen authoritative Requirement sources;
+- current audit identity;
+- complete Project Snapshot;
+- immutable Audit Plan;
+- Phase B-added Checks;
+- authoritative Evidence;
+- authoritative Check Results;
+- controlled-execution raw facts;
+- snapshot-only read access through the existing Phase B access boundary.
+
+The product remains read-only and the live repository is not directly exposed
+to the Auditor.
+
+The final model output is restricted to:
+
+    CandidateAuditResult
+
+It cannot request more executions, add Checks, create Evidence, repair the
+product, or claim task completion.
+
+The Controller then performs:
+
+    parse_candidate_audit_result()
+        ↓
+    validate_candidate_audit_result()
+        ↓
+    persist_audit_result_and_apply_requirement_state()
+
+A candidate that fails the mechanical Requirement-verdict validation is not
+persisted.
+
+The snapshot-only product view is cleaned in all success and failure paths.
+
+The surrounding autonomous Controller lock remains responsible for protecting
+the full invocation and subsequent state mutation, matching the existing
+invocation-state ownership model.
+
+This completes the main Task Auditor data path from Phase A planning through
+final Requirement State updates.
+
+It still does not call `task_requirements_complete()`, grant the task-level
+Verified Gate, emit `<LONG_AGENT_TASK_COMPLETE>`, or replace legacy completion
+authority.
