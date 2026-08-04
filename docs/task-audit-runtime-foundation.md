@@ -3363,3 +3363,70 @@ final Requirement State updates.
 It still does not call `task_requirements_complete()`, grant the task-level
 Verified Gate, emit `<LONG_AGENT_TASK_COMPLETE>`, or replace legacy completion
 authority.
+
+### Phase 3D-5a — Controller Verified Gate evaluator
+
+The runtime now has a read-only task-level Controller Verified Gate evaluator.
+
+The evaluator does not trust `requirement-state.json` by itself.
+
+Before using Requirement final statuses it mechanically proves that:
+
+1. an explicitly active vNext Requirement Revision exists;
+2. the active Requirement Revision is the same revision bound to the Audit
+   Cycle;
+3. the live repository still matches the Audit Cycle Project Snapshot through
+   the authoritative Phase B context reconstruction;
+4. the immutable `audit-result.json` can be reconstructed as a
+   `CandidateAuditResult` and still passes the complete current
+   Requirement-level mechanical validation;
+5. the revalidated `AuditResultDocument` is exactly equal to the persisted
+   immutable Audit Result, including deterministic fingerprints;
+6. `requirement-state.json` belongs to the same Requirement Revision, Project
+   Snapshot, and Audit Cycle;
+7. frozen Requirements, Audit Result, and Requirement State contain exactly the
+   same Requirement IDs;
+8. each mutable Requirement State `required` flag and `verification` mode still
+   matches the frozen authoritative Requirement;
+9. each mutable `automated_status` exactly matches the immutable Audit Result
+   `automated_verdict`.
+
+Only after those consistency checks does the task-level Gate inspect
+`final_status`.
+
+The Controller returns one structured `VerifiedGateDecision`:
+
+    blocked
+        at least one Required Requirement has final_status=blocked
+
+    pending
+        no Required blocker exists, but at least one Required Requirement has
+        final_status=pending
+
+    allowed
+        every Required Requirement has final_status=verified
+
+Decision precedence is:
+
+    blocked > pending > allowed
+
+Non-required Requirements do not prevent `allowed`, but their own use of the
+`verified` label remains governed by the same Requirement-level Verified Gate.
+
+The decision records:
+
+- task ID;
+- Audit Cycle;
+- Requirement Revision;
+- Project Snapshot;
+- Required blocking Requirement IDs;
+- Required pending Requirement IDs.
+
+`completion_allowed` is derived only from `status == "allowed"`.
+
+This phase is intentionally read-only. It does not save autonomous state,
+rewrite Requirement State, emit `<LONG_AGENT_TASK_COMPLETE>`, or change legacy
+completion routing.
+
+The next integration step may consume this Controller-owned decision to migrate
+vNext task-completion authority without reimplementing Gate semantics.
