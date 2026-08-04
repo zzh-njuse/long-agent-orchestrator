@@ -2390,6 +2390,101 @@ Controller actually authorized.
 This phase does not yet execute the command and does not yet persist execution
 provenance.
 
+### Phase 3D-1c-3c-2 — Immutable execution provenance
+
+Controlled execution receives a separate Controller-owned immutable factual
+record.
+
+Each attempted sandbox command is assigned a task-global identity:
+
+    EXEC-000001
+    EXEC-000002
+    ...
+
+EXEC identities are monotonic across Audit Cycles, matching the task-global
+identity discipline already used for Evidence.
+
+One provenance document binds:
+
+    task identity
+    audit cycle
+    Requirement Revision
+    Project Snapshot
+    Requirement
+    authoritative Check
+    exact Candidate Phase B turn digest
+    execution-request index
+
+to:
+
+    non-authoritative candidate request text
+    requested method
+    Auditor-requested argv
+    Controller-approved argv
+    resolved executable
+    command-policy version
+    dependency policy
+
+and finally to the factual sandbox result:
+
+    actual argv
+    sandbox provider
+    Snapshot workspace fingerprint
+    workspace file count
+    filesystem isolation policy
+    network isolation policy
+    privilege-drop policy
+    timeout
+    output limit
+    started/completed timestamps
+    execution status
+    exit code
+    stdout/stderr
+    duration
+
+The record requires:
+
+    actual argv == Controller-approved argv
+
+and:
+
+    approved argv[0] == resolved executable path
+
+so later Evidence cannot silently attribute output to a different command.
+
+The source request is also traceable to the exact Candidate Phase B turn by:
+
+    candidate_digest
+    execution_request_index
+
+The natural-language candidate request is retained only as non-authoritative
+provenance. The Controller does not translate it into a command.
+
+The v1 isolation identities are explicit:
+
+    filesystem = snapshot_workspace_chroot_v1
+    network = isolated_network_namespace_v1
+    privilege = drop_all_caps_no_new_privs_v1
+
+EXEC documents are immutable JSON artifacts stored under:
+
+    audit/cycle-NNN/executions/EXEC-NNNNNN.json
+
+This slice defines only schema, allocation, immutable persistence, and strict
+loading.
+
+It does not yet:
+
+    approve and execute CandidateControlledExecutionRequest
+    resolve an authoritative Check
+    create the disposable workspace
+    call linux_namespace_v1
+    create Evidence
+    create an executed Check Result
+    remove controlled_execution_not_available from Phase B preflight
+
+Those bindings belong to the next bounded integration slice.
+
 ## Immediate Next Step
 
 Phase 3D-1c-3b establishes the real linux_namespace_v1 process-isolation
