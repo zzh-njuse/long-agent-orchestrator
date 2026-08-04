@@ -3,6 +3,8 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from long_agent_orchestrator.autonomous_graph import (
     AutonomousLoopDirective,
 )
@@ -606,4 +608,198 @@ def test_blocked_plan_revision_resolution_stops_graph(
     assert (
         result.autonomous_state.last_stage_result
         == "plan_revision_resolution_invalid"
+    )
+
+
+def test_completion_handler_can_continue_to_repair_development(
+    tmp_path: Path,
+) -> None:
+    """A repaired PLAN may hand control directly back to Development."""
+
+    def fake_completion_audit_handler(
+        **kwargs: object,
+    ) -> tuple[
+        AutonomousState,
+        object,
+    ]:
+        input_state = (
+            kwargs["state"]
+        )
+
+        assert isinstance(
+            input_state,
+            AutonomousState,
+        )
+
+        updated_state = (
+            input_state.model_copy(
+                deep=True
+            )
+        )
+
+        updated_state.status = "paused"
+        updated_state.handoff_ready = True
+        updated_state.last_stage_result = (
+            "stage_complete"
+        )
+        updated_state.current_plan_stage_id = (
+            None
+        )
+        updated_state.current_plan_stage_title = (
+            None
+        )
+
+        return updated_state, None
+
+    handlers = (
+        create_autonomous_runtime_action_handlers(
+            task_directory=tmp_path,
+            repository_path=(
+                tmp_path
+                / "repository"
+            ),
+            completion_audit_handler=(
+                fake_completion_audit_handler
+            ),
+            claude_executable="fake-claude",
+            max_turns=7,
+            human_wait_minutes=11,
+        )
+    )
+
+    input_state = _state(
+        task_id="repair-development",
+        status="paused",
+        plan_required=True,
+        handoff_ready=False,
+        last_stage_result=(
+            "plan_exhausted"
+        ),
+    )
+
+    result = (
+        run_autonomous_graph_control_step(
+            autonomous_state=input_state,
+            stages_started=2,
+            max_stages=5,
+            task_directory=tmp_path,
+            action_handlers=handlers,
+        )
+    )
+
+    assert (
+        result.next_action
+        == "run_completion_audit"
+    )
+
+    assert (
+        result.loop_directive
+        == "continue"
+    )
+
+    assert (
+        result.autonomous_state
+        .status
+        == "paused"
+    )
+
+    assert (
+        result.autonomous_state
+        .handoff_ready
+        is True
+    )
+
+    assert (
+        result.autonomous_state
+        .last_stage_result
+        == "stage_complete"
+    )
+
+
+@pytest.mark.parametrize(
+    "last_stage_result",
+    [
+        None,
+        "task_complete_pending_input",
+    ],
+)
+def test_completion_handler_does_not_continue_non_repair_handoff(
+    tmp_path: Path,
+    last_stage_result: str | None,
+) -> None:
+    """Only the standard repair stage_complete handoff continues here."""
+
+    def fake_completion_audit_handler(
+        **kwargs: object,
+    ) -> tuple[
+        AutonomousState,
+        object,
+    ]:
+        input_state = (
+            kwargs["state"]
+        )
+
+        assert isinstance(
+            input_state,
+            AutonomousState,
+        )
+
+        updated_state = (
+            input_state.model_copy(
+                deep=True
+            )
+        )
+
+        updated_state.status = "paused"
+        updated_state.handoff_ready = True
+        updated_state.last_stage_result = (
+            last_stage_result
+        )
+
+        return updated_state, None
+
+    handlers = (
+        create_autonomous_runtime_action_handlers(
+            task_directory=tmp_path,
+            repository_path=(
+                tmp_path
+                / "repository"
+            ),
+            completion_audit_handler=(
+                fake_completion_audit_handler
+            ),
+            claude_executable="fake-claude",
+            max_turns=7,
+            human_wait_minutes=11,
+        )
+    )
+
+    input_state = _state(
+        task_id="non-repair-handoff",
+        status="paused",
+        plan_required=True,
+        handoff_ready=False,
+        last_stage_result=(
+            "plan_exhausted"
+        ),
+    )
+
+    result = (
+        run_autonomous_graph_control_step(
+            autonomous_state=input_state,
+            stages_started=2,
+            max_stages=5,
+            task_directory=tmp_path,
+            action_handlers=handlers,
+        )
+    )
+
+    assert (
+        result.next_action
+        == "run_completion_audit"
+    )
+
+    assert (
+        result.loop_directive
+        == "break"
     )

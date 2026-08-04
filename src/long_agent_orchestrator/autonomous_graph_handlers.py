@@ -230,7 +230,28 @@ def create_autonomous_runtime_action_handlers(
                 human_wait_minutes=(human_wait_minutes),
             )
 
-            if updated_state.status == "waiting_input":
+            # Completion handling may now either:
+            #
+            # - enter human-input handling; or
+            # - install a repair PLAN and return the ordinary
+            #   Development-ready handoff shape.
+            #
+            # Do not continue merely because the state is paused:
+            # legacy/inconclusive completion audits intentionally return
+            # plan_exhausted and must stop this loop.
+            development_ready = (
+                updated_state.status
+                == "paused"
+                and updated_state.handoff_ready
+                and updated_state.last_stage_result
+                == "stage_complete"
+            )
+
+            if (
+                updated_state.status
+                == "waiting_input"
+                or development_ready
+            ):
                 loop_directive = "continue"
             else:
                 loop_directive = "break"

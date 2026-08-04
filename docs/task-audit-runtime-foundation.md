@@ -4297,3 +4297,116 @@ The repair control path is now:
 The remaining integration work is to invoke this routing after repair
 orchestration and allow the autonomous graph to continue immediately into the
 ordinary Development stage path instead of ending the current continuous loop.
+
+### Phase 3D-5b2c6 — Repair runtime composition and graph continuation
+
+The repair control-plane primitives are now composed into one runtime service:
+
+    RepairRuntimeService
+        ↓
+    RepairOrchestrationService
+        ↓
+    committed RepairPlanApplication
+        ↓
+    route_committed_repair_plan()
+        ↓
+    Development-ready AutonomousState
+
+`RepairRuntimeService` introduces no new semantic authority. It only composes
+the already-separated repair orchestration and runtime-routing layers.
+
+The AutonomousState returned by repair orchestration is passed directly into
+runtime routing so model invocation accounting and durable repair application
+state remain preserved.
+
+Routing must return the same caller-owned AutonomousState object. Returning a
+different object is treated as an integration error.
+
+The autonomous completion graph can now continue after a completion handler
+returns the exact ordinary Development-ready repair handoff:
+
+    status = paused
+    handoff_ready = true
+    last_stage_result = stage_complete
+
+This produces:
+
+    loop_directive = continue
+
+The following graph control step then uses the existing ordinary autonomous
+routing path to choose `run_development_stage`.
+
+The completion-node continuation rule is intentionally narrower than the
+general autonomous routing rule.
+
+Only the exact `stage_complete` handoff emitted by repair runtime routing is
+recognized as autonomous repair continuation.
+
+The completion node therefore does not continue for:
+
+    handoff_ready = true
+    last_stage_result = null
+
+or:
+
+    handoff_ready = true
+    last_stage_result = task_complete_pending_input
+
+unless another existing runtime rule independently owns that transition.
+
+Human-input behavior remains unchanged:
+
+    status = waiting_input
+        -> continue
+
+All other completion-handler results break the current graph loop.
+
+In particular, the legacy inconclusive completion path remains:
+
+    status = paused
+    handoff_ready = false
+    last_stage_result = plan_exhausted
+        -> break
+
+This prevents completion-audit spin loops while exposing a precise continuation
+seam for the vNext repair branch.
+
+The runtime composition layer does not:
+
+- decide whether repair is required;
+- create Repair Requests;
+- modify PLAN.json directly;
+- execute Development stages;
+- enforce repair-round limits;
+- create human verification requests;
+- run Task Audit;
+- grant TASK_COMPLETE.
+
+The repair runtime chain is now:
+
+    Repair Request
+        ↓
+    Development repair planning
+        ↓
+    RepairPlanProposal validation
+        ↓
+    crash-recoverable PLAN application
+        ↓
+    repair orchestration
+        ↓
+    repair runtime routing
+        ↓
+    RepairRuntimeService
+        ↓
+    exact Development-ready handoff
+        ↓
+    graph continue
+        ↓
+    ordinary Development routing
+
+The remaining integration step is to replace the vNext completion adapter's
+legacy fallback with TaskAuditRuntimeDecision handling so that
+`repair_required` actually invokes this repair runtime chain.
+
+`human_required` and final Controller completion authority remain separate
+later phases.
