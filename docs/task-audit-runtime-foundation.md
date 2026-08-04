@@ -1802,58 +1802,92 @@ Recovery instead converges the filesystem toward the immutable transaction
 intent, following the same general recovery principle used by PLAN revision
 handling.
 
-## Immediate Next Step
+### Phase 3D-1b-2b — Idempotent Phase B transaction reconciliation
 
-Phase 3D-1b-2a defines the durable transaction journal.
+A durable Phase B transaction can now be reconciled from disk without the
+original Auditor process.
 
-The next bounded goal is Phase 3D-1b-2b:
+The reconciler consumes only the immutable PBTXN intent and Controller-owned
+runtime state.
 
-    successful Phase B preflight
-        ↓
-    create immutable PBTXN intent
-        ↓
-    reconcile each reserved authoritative write
-        ↓
-    verify each persisted artifact against intent
-        ↓
-    create commit marker
-
-The reconciler must be idempotent.
-
-Reserved identities are now a separate Controller persistence boundary.
-
-For transaction reconciliation:
-
-    persist_reserved_phase_b_added_check(...)
-        accepts the exact CHK identity frozen by PBTXN
-
-    persist_reserved_evidence(...)
-        accepts the exact EVID identity frozen by PBTXN
-
-Neither API may silently allocate a replacement identity.
-
-A reserved identity must equal the exact next legal identity in its existing
-authoritative sequence. A mismatch fails closed.
-
-The normal non-transaction APIs retain their existing automatic allocation
-behavior for callers outside the transaction reconciler.
-
-For each planned write:
+For every planned authoritative write:
 
     artifact absent
-        -> create exactly the reserved artifact
+        -> assert current Project Snapshot
+        -> create the exact reserved CHK/EVID/Check Result
+        -> reload and validate semantic digest
 
-    artifact exists and exactly matches intent
-        -> reuse it
+    artifact already exists
+        -> reload it
+        -> require exact transaction/context/semantic match
+        -> reuse without rewriting
 
-    artifact exists but conflicts with intent
+    artifact exists but conflicts
         -> fail closed
 
-A crash at any point leaves the PBTXN incomplete and recoverable.
+Before any missing artifact is created, the complete planned write set is
+revalidated against the CandidatePhaseBTurn stored in `intent.json`.
 
-Execution requests and executed Check Results remain outside this step.
+This prevents a malformed or tampered later operation from causing an earlier
+operation to be persisted first.
 
-Do not invoke the Phase B model yet.
+Snapshot validity is checked:
+
+    before reconciliation
+    immediately before each authoritative write
+    immediately before transaction commit
+
+Once every planned artifact reloads and matches the durable intent:
+
+    commit.json
+
+is written as the final transaction marker.
+
+Re-running an already committed transaction performs validation and reuses the
+existing immutable artifacts rather than rewriting them.
+
+A process crash after any prefix of the write set therefore leaves a
+recoverable incomplete PBTXN. Reconciliation resumes from the first absent
+artifact.
+
+## Immediate Next Step
+
+Phase 3D-1b is now mechanically complete for the currently supported Phase B
+action subset:
+
+    whole-turn preflight
+        ->
+    durable PBTXN intent
+        ->
+    reserved identities
+        ->
+    idempotent authoritative reconciliation
+        ->
+    commit marker
+
+The next bounded goal is Phase 3D-1c:
+
+    controlled execution request protocol
+        ->
+    Controller-owned safe executor
+        ->
+    execution provenance
+        ->
+    Evidence
+        ->
+    executed Check Result
+
+Until that executor exists:
+
+    test_execution
+    runtime_interaction
+    measurement
+    executed Check Results
+
+remain intentionally unsupported during Phase B ingestion.
+
+Do not invoke the full Phase B model loop yet.
+Do not begin audit-result verdict aggregation yet.
 Do not begin the repair loop yet.
 Do not modify task completion authority yet.
 

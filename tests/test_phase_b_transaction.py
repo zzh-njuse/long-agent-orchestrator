@@ -917,3 +917,767 @@ def test_tampered_candidate_turn_is_rejected_by_digest_binding(
                 intent.transaction_id
             ),
         )
+
+
+def _artifact_paths_for_intent(
+    task: Path,
+    intent: object,
+) -> dict[str, Path]:
+    result: dict[
+        str,
+        Path,
+    ] = {}
+
+    for write in (
+        intent.planned_writes
+    ):
+        if (
+            write.kind
+            == "phase_b_added_check"
+        ):
+            path = (
+                task
+                / "audit"
+                / "cycle-001"
+                / "phase-b-added-checks"
+                / f"{write.artifact_id}.json"
+            )
+
+        elif (
+            write.kind
+            == "task_auditor_evidence"
+        ):
+            path = (
+                task
+                / "audit"
+                / "cycle-001"
+                / "evidence"
+                / f"{write.artifact_id}.json"
+            )
+
+        else:
+            path = (
+                task
+                / "audit"
+                / "cycle-001"
+                / "checks"
+                / f"{write.artifact_id}.json"
+            )
+
+        result[
+            write.artifact_id
+        ] = path
+
+    return result
+
+
+def _install_fake_authoritative_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+    task: Path,
+    turn: object,
+    intent: object,
+    calls: list[
+        tuple[
+            str,
+            str,
+        ]
+    ],
+) -> None:
+    paths = (
+        _artifact_paths_for_intent(
+            task,
+            intent,
+        )
+    )
+
+    def persist_added(
+        **kwargs: object,
+    ) -> object:
+        check_id = str(
+            kwargs[
+                "check_id"
+            ]
+        )
+
+        calls.append(
+            (
+                "check",
+                check_id,
+            )
+        )
+
+        path = paths[
+            check_id
+        ]
+
+        path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        path.write_text(
+            "{}\n",
+            encoding="utf-8",
+        )
+
+        return object()
+
+    def persist_evidence(
+        **kwargs: object,
+    ) -> object:
+        evidence_id = str(
+            kwargs[
+                "evidence_id"
+            ]
+        )
+
+        calls.append(
+            (
+                "evidence",
+                evidence_id,
+            )
+        )
+
+        path = paths[
+            evidence_id
+        ]
+
+        path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        path.write_text(
+            "{}\n",
+            encoding="utf-8",
+        )
+
+        return object()
+
+    def persist_result(
+        **kwargs: object,
+    ) -> object:
+        check_id = str(
+            kwargs[
+                "check_id"
+            ]
+        )
+
+        calls.append(
+            (
+                "result",
+                check_id,
+            )
+        )
+
+        path = paths[
+            check_id
+        ]
+
+        path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        path.write_text(
+            "{}\n",
+            encoding="utf-8",
+        )
+
+        return object()
+
+    monkeypatch.setattr(
+        transaction,
+        "persist_reserved_phase_b_added_check",
+        persist_added,
+    )
+
+    monkeypatch.setattr(
+        transaction,
+        "persist_reserved_evidence",
+        persist_evidence,
+    )
+
+    monkeypatch.setattr(
+        transaction,
+        "persist_check_result",
+        persist_result,
+    )
+
+    _install_matching_artifact_loaders(
+        monkeypatch,
+        turn,
+    )
+
+
+def test_reconcile_creates_reserved_artifacts_in_intent_order_and_commits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+            created_at=(
+                "2026-08-04T13:00:00+00:00"
+            ),
+        )
+    )
+
+    calls: list[
+        tuple[
+            str,
+            str,
+        ]
+    ] = []
+
+    _install_fake_authoritative_persistence(
+        monkeypatch,
+        task,
+        turn,
+        intent,
+        calls,
+    )
+
+    result = (
+        transaction
+        .reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+            committed_at=(
+                "2026-08-04T13:01:00+00:00"
+            ),
+        )
+    )
+
+    assert calls == [
+        (
+            "check",
+            "CHK-000003",
+        ),
+        (
+            "evidence",
+            "EVID-000010",
+        ),
+        (
+            "result",
+            "CHK-000002",
+        ),
+    ]
+
+    assert (
+        result.created_artifact_ids
+        == (
+            "CHK-000003",
+            "EVID-000010",
+            "CHK-000002",
+        )
+    )
+
+    assert (
+        result.reused_artifact_ids
+        == ()
+    )
+
+    assert (
+        result.commit_created
+        is True
+    )
+
+    assert (
+        result.transaction.committed
+        is True
+    )
+
+
+def test_reconcile_resumes_after_partial_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    paths = (
+        _artifact_paths_for_intent(
+            task,
+            intent,
+        )
+    )
+
+    for artifact_id in (
+        "CHK-000003",
+        "EVID-000010",
+    ):
+        path = paths[
+            artifact_id
+        ]
+
+        path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        path.write_text(
+            "{}\n",
+            encoding="utf-8",
+        )
+
+    calls: list[
+        tuple[
+            str,
+            str,
+        ]
+    ] = []
+
+    _install_fake_authoritative_persistence(
+        monkeypatch,
+        task,
+        turn,
+        intent,
+        calls,
+    )
+
+    result = (
+        transaction
+        .reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    assert calls == [
+        (
+            "result",
+            "CHK-000002",
+        ),
+    ]
+
+    assert (
+        result.reused_artifact_ids
+        == (
+            "CHK-000003",
+            "EVID-000010",
+        )
+    )
+
+    assert (
+        result.created_artifact_ids
+        == (
+            "CHK-000002",
+        )
+    )
+
+    assert (
+        result.transaction.committed
+        is True
+    )
+
+
+def test_reconcile_is_idempotent_after_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    calls: list[
+        tuple[
+            str,
+            str,
+        ]
+    ] = []
+
+    _install_fake_authoritative_persistence(
+        monkeypatch,
+        task,
+        turn,
+        intent,
+        calls,
+    )
+
+    transaction.reconcile_phase_b_transaction(
+        repository_path=repository,
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        transaction_id=(
+            intent.transaction_id
+        ),
+    )
+
+    calls.clear()
+
+    second = (
+        transaction
+        .reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    assert calls == []
+
+    assert (
+        second.created_artifact_ids
+        == ()
+    )
+
+    assert (
+        second.reused_artifact_ids
+        == (
+            "CHK-000003",
+            "EVID-000010",
+            "CHK-000002",
+        )
+    )
+
+    assert (
+        second.commit_created
+        is False
+    )
+
+
+def test_reconcile_rejects_conflicting_existing_artifact_without_new_writes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    paths = (
+        _artifact_paths_for_intent(
+            task,
+            intent,
+        )
+    )
+
+    first_path = paths[
+        "CHK-000003"
+    ]
+
+    first_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    first_path.write_text(
+        "{}\n",
+        encoding="utf-8",
+    )
+
+    calls: list[
+        tuple[
+            str,
+            str,
+        ]
+    ] = []
+
+    _install_fake_authoritative_persistence(
+        monkeypatch,
+        task,
+        turn,
+        intent,
+        calls,
+    )
+
+    monkeypatch.setattr(
+        transaction,
+        "load_phase_b_added_check",
+        lambda **kwargs: (
+            SimpleNamespace(
+                requirement_id=(
+                    "REQ-WRONG"
+                ),
+                check_spec=(
+                    turn
+                    .add_check_proposals[
+                        0
+                    ]
+                    .check_spec
+                ),
+            )
+        ),
+    )
+
+    with pytest.raises(
+        PhaseBTransactionIntegrityError,
+        match=(
+            "Requirement does not match intent"
+        ),
+    ):
+        transaction.reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+
+    assert calls == []
+
+    assert not (
+        phase_b_transaction_commit_path(
+            task,
+            audit_cycle=1,
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+        .exists()
+    )
+
+
+def test_reconcile_validates_complete_write_plan_before_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    path = (
+        phase_b_transaction_intent_path(
+            task,
+            audit_cycle=1,
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    payload = json.loads(
+        path.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    payload[
+        "planned_writes"
+    ][
+        2
+    ][
+        "candidate_payload_digest"
+    ] = (
+        "0" * 64
+    )
+
+    path.write_text(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    calls: list[
+        tuple[
+            str,
+            str,
+        ]
+    ] = []
+
+    _install_fake_authoritative_persistence(
+        monkeypatch,
+        task,
+        turn,
+        intent,
+        calls,
+    )
+
+    with pytest.raises(
+        PhaseBTransactionIntegrityError,
+        match=(
+            "candidate payload digest"
+        ),
+    ):
+        transaction.reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+
+    assert calls == []
+
+
+def test_reconcile_snapshot_drift_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    calls: list[
+        tuple[
+            str,
+            str,
+        ]
+    ] = []
+
+    _install_fake_authoritative_persistence(
+        monkeypatch,
+        task,
+        turn,
+        intent,
+        calls,
+    )
+
+    def drift(
+        **kwargs: object,
+    ) -> object:
+        raise RuntimeError(
+            "simulated snapshot drift"
+        )
+
+    monkeypatch.setattr(
+        transaction,
+        "assert_audit_cycle_snapshot_current",
+        drift,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="snapshot drift",
+    ):
+        transaction.reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+
+    assert calls == []

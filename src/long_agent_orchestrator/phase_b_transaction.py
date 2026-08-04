@@ -50,15 +50,21 @@ from long_agent_orchestrator.audit_snapshot_guard import (
     assert_audit_cycle_snapshot_current,
 )
 from long_agent_orchestrator.check_result import (
+    check_result_path,
     load_check_result,
+    persist_check_result,
 )
 from long_agent_orchestrator.evidence_store import (
+    evidence_path,
     load_evidence,
     next_evidence_id,
+    persist_reserved_evidence,
 )
 from long_agent_orchestrator.phase_b_check_registry import (
     list_phase_b_added_checks,
     load_phase_b_added_check,
+    persist_reserved_phase_b_added_check,
+    phase_b_added_check_path,
 )
 from long_agent_orchestrator.phase_b_ingestion import (
     PhaseBPreflightResult,
@@ -1708,3 +1714,606 @@ def commit_phase_b_transaction(
     )
 
     return commit
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class PhaseBTransactionReconcileResult:
+    """Outcome of idempotently reconciling one durable PBTXN."""
+
+    transaction: PhaseBTransactionState
+
+    created_artifact_ids: tuple[
+        str,
+        ...
+    ]
+
+    reused_artifact_ids: tuple[
+        str,
+        ...
+    ]
+
+    commit_created: bool
+
+
+def _validate_planned_write_candidate_binding(
+    *,
+    intent: PhaseBTransactionIntent,
+    write: PhaseBPlannedWrite,
+) -> None:
+    """Revalidate one planned write against the stored candidate turn.
+
+    The complete write set is validated before any missing authoritative
+    artifact is created.
+    """
+    index = (
+        write.source_action_index
+        - 1
+    )
+
+    if (
+        write.kind
+        == "phase_b_added_check"
+    ):
+        if (
+            index < 0
+            or index
+            >= len(
+                intent
+                .candidate_turn
+                .add_check_proposals
+            )
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "planned added Check references "
+                "missing candidate action"
+            )
+
+        added_proposal = (
+            intent
+            .candidate_turn
+            .add_check_proposals[
+                index
+            ]
+        )
+
+        if (
+            added_proposal.requirement_id
+            != write.requirement_id
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "planned added Check Requirement "
+                "does not match candidate action"
+            )
+
+        payload = (
+            added_proposal.model_dump(
+                mode="json"
+            )
+        )
+
+    elif (
+        write.kind
+        == "task_auditor_evidence"
+    ):
+        if (
+            index < 0
+            or index
+            >= len(
+                intent
+                .candidate_turn
+                .observations
+            )
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "planned Evidence references "
+                "missing candidate action"
+            )
+
+        observation = (
+            intent
+            .candidate_turn
+            .observations[
+                index
+            ]
+        )
+
+        if (
+            observation.check_id
+            != write.check_id
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "planned Evidence Check "
+                "does not match candidate action"
+            )
+
+        payload = (
+            observation.model_dump(
+                mode="json"
+            )
+        )
+
+    else:
+        if (
+            index < 0
+            or index
+            >= len(
+                intent
+                .candidate_turn
+                .check_result_proposals
+            )
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "planned Check Result references "
+                "missing candidate action"
+            )
+
+        result_proposal = (
+            intent
+            .candidate_turn
+            .check_result_proposals[
+                index
+            ]
+        )
+
+        if (
+            result_proposal.check_id
+            != write.check_id
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "planned Check Result Check "
+                "does not match candidate action"
+            )
+
+        payload = (
+            result_proposal.model_dump(
+                mode="json"
+            )
+        )
+
+    actual_digest = (
+        _canonical_digest(
+            payload
+        )
+    )
+
+    if (
+        actual_digest
+        != write.candidate_payload_digest
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "planned write candidate payload "
+            "digest does not match stored "
+            f"candidate action for operation "
+            f"{write.operation_index}"
+        )
+
+
+def _planned_artifact_path(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    write: PhaseBPlannedWrite,
+) -> Path:
+    if (
+        write.kind
+        == "phase_b_added_check"
+    ):
+        return phase_b_added_check_path(
+            task_directory,
+            audit_cycle=audit_cycle,
+            check_id=(
+                write.artifact_id
+            ),
+        )
+
+    if (
+        write.kind
+        == "task_auditor_evidence"
+    ):
+        return evidence_path(
+            task_directory,
+            audit_cycle=audit_cycle,
+            evidence_id=(
+                write.artifact_id
+            ),
+        )
+
+    return check_result_path(
+        task_directory,
+        audit_cycle=audit_cycle,
+        check_id=(
+            write.artifact_id
+        ),
+    )
+
+
+def _assert_reconcile_snapshot_current(
+    *,
+    repository_path: Path,
+    task_directory: Path,
+    audit_cycle: int,
+    intent: PhaseBTransactionIntent,
+) -> None:
+    snapshot = (
+        assert_audit_cycle_snapshot_current(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+        )
+    )
+
+    if (
+        snapshot.project_snapshot_id
+        != intent.project_snapshot_id
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "current Project Snapshot does "
+            "not match transaction intent"
+        )
+
+
+def _persist_missing_planned_write(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    intent: PhaseBTransactionIntent,
+    write: PhaseBPlannedWrite,
+) -> None:
+    """Create exactly one absent authoritative artifact from durable intent."""
+    index = (
+        write.source_action_index
+        - 1
+    )
+
+    if (
+        write.kind
+        == "phase_b_added_check"
+    ):
+        added_proposal = (
+            intent
+            .candidate_turn
+            .add_check_proposals[
+                index
+            ]
+        )
+
+        persist_reserved_phase_b_added_check(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            check_id=(
+                write.artifact_id
+            ),
+            requirement_id=(
+                write.requirement_id
+            ),
+            check_spec=(
+                added_proposal.check_spec
+            ),
+        )
+
+        return
+
+    if (
+        write.kind
+        == "task_auditor_evidence"
+    ):
+        observation = (
+            intent
+            .candidate_turn
+            .observations[
+                index
+            ]
+        )
+
+        persist_reserved_evidence(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            evidence_id=(
+                write.artifact_id
+            ),
+            requirement_id=(
+                write.requirement_id
+            ),
+            requirement_revision_id=(
+                intent
+                .requirement_revision_id
+            ),
+            project_snapshot_id=(
+                intent
+                .project_snapshot_id
+            ),
+            producer="task_auditor",
+            evidence_type=(
+                observation
+                .evidence_type
+            ),
+            result=(
+                observation.result
+            ),
+            created_at=(
+                intent.created_at
+            ),
+            summary=(
+                observation.summary
+            ),
+            details=(
+                observation.details
+            ),
+            artifacts=(
+                observation.artifacts
+            ),
+        )
+
+        return
+
+    result_proposal = (
+        intent
+        .candidate_turn
+        .check_result_proposals[
+            index
+        ]
+    )
+
+    persist_check_result(
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+        check_id=(
+            write.check_id
+        ),
+        disposition=(
+            result_proposal.disposition
+        ),
+        disposition_reason=(
+            result_proposal
+            .disposition_reason
+        ),
+        related_check_ids=(
+            result_proposal
+            .related_check_ids
+        ),
+        execution=None,
+        outcome=(
+            result_proposal.outcome
+        ),
+        evidence_ids=(
+            result_proposal.evidence_ids
+        ),
+    )
+
+
+def reconcile_phase_b_transaction(
+    *,
+    repository_path: Path,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    transaction_id: str,
+    committed_at: str | None = None,
+) -> PhaseBTransactionReconcileResult:
+    """Idempotently converge authoritative Phase B artifacts to one PBTXN.
+
+    Recovery contract:
+
+        artifact absent
+            -> create the exact reserved artifact
+
+        artifact exists and exactly matches intent
+            -> reuse it
+
+        artifact exists but conflicts with intent
+            -> fail closed
+
+    The surrounding task-level Controller lock must remain held for the whole
+    reconciliation call.
+
+    Snapshot validity is checked before reconciliation, immediately before each
+    authoritative write, and immediately before the commit marker.
+    """
+    state = load_phase_b_transaction(
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+        transaction_id=(
+            transaction_id
+        ),
+    )
+
+    intent = state.intent
+
+    # Validate the complete durable write plan before touching any missing
+    # authoritative artifact.
+    for write in (
+        intent.planned_writes
+    ):
+        _validate_planned_write_candidate_binding(
+            intent=intent,
+            write=write,
+        )
+
+    _assert_reconcile_snapshot_current(
+        repository_path=(
+            repository_path
+        ),
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+        intent=intent,
+    )
+
+    created: list[
+        str
+    ] = []
+
+    reused: list[
+        str
+    ] = []
+
+    for write in (
+        intent.planned_writes
+    ):
+        artifact_path = (
+            _planned_artifact_path(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                write=write,
+            )
+        )
+
+        if artifact_path.exists():
+            _validate_planned_artifact(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                expected_task_id=(
+                    expected_task_id
+                ),
+                intent=intent,
+                write=write,
+            )
+
+            reused.append(
+                write.artifact_id
+            )
+
+            continue
+
+        _assert_reconcile_snapshot_current(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            intent=intent,
+        )
+
+        _persist_missing_planned_write(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            intent=intent,
+            write=write,
+        )
+
+        _validate_planned_artifact(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            intent=intent,
+            write=write,
+        )
+
+        created.append(
+            write.artifact_id
+        )
+
+    _assert_reconcile_snapshot_current(
+        repository_path=(
+            repository_path
+        ),
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+        intent=intent,
+    )
+
+    commit_already_existed = (
+        state.commit
+        is not None
+    )
+
+    commit_phase_b_transaction(
+        task_directory=(
+            task_directory
+        ),
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+        transaction_id=(
+            transaction_id
+        ),
+        committed_at=(
+            committed_at
+        ),
+    )
+
+    final_state = (
+        load_phase_b_transaction(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            transaction_id=(
+                transaction_id
+            ),
+        )
+    )
+
+    if not final_state.committed:
+        raise PhaseBTransactionIntegrityError(
+            "Phase B transaction reconciliation "
+            "returned without a commit marker"
+        )
+
+    return (
+        PhaseBTransactionReconcileResult(
+            transaction=(
+                final_state
+            ),
+            created_artifact_ids=(
+                tuple(
+                    created
+                )
+            ),
+            reused_artifact_ids=(
+                tuple(
+                    reused
+                )
+            ),
+            commit_created=(
+                not commit_already_existed
+            ),
+        )
+    )
