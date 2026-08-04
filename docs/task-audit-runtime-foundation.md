@@ -3589,3 +3589,75 @@ This layer still does not:
 The next integration phase can bind this coordinator to the autonomous
 completion seam while keeping final completion authority migration as a
 separate change.
+
+### Phase 3D-5b2a — Task Audit runtime decision
+
+Verified Gate output is now translated into a pure Controller runtime decision
+before any AutonomousState mutation occurs.
+
+The decision actions are:
+
+    complete
+    repair_required
+    human_required
+
+Mapping is mechanical:
+
+    Verified Gate allowed
+        -> complete
+
+    Verified Gate blocked
+        -> repair_required
+
+    Verified Gate pending
+        -> human_required
+
+The ordering remains:
+
+    repair
+        >
+    final human verification
+        >
+    task completion
+
+A blocked Gate may simultaneously identify pending manual or hybrid
+Requirements. Those pending Requirements are preserved in the runtime decision,
+but repair remains the next action. Human verification is deferred until
+automated blockers have been cleared by a later full re-audit.
+
+The decision layer validates Gate invariants and fails closed if:
+
+- an allowed Gate contains blocking or pending Requirements;
+- a blocked Gate contains no blocking Requirement;
+- a pending Gate contains a blocking Requirement;
+- a pending Gate contains no pending Requirement;
+- an unsupported Gate status appears.
+
+The runtime decision preserves the complete audit identity:
+
+    task_id
+    audit_cycle
+    requirement_revision_id
+    project_snapshot_id
+
+and the exact blocking and pending Requirement IDs.
+
+This module is deliberately side-effect free. It does not:
+
+- mutate AutonomousState;
+- save autonomous-state.json;
+- create pending human input;
+- create repair-request.json;
+- revise PLAN.json;
+- emit TASK_COMPLETE.
+
+Subsequent adapters consume this decision:
+
+    repair_required
+        -> repair-request / PLAN revision path
+
+    human_required
+        -> Requirement human-verification path
+
+    complete
+        -> final completion-authority adapter
