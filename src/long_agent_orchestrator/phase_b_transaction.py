@@ -327,6 +327,8 @@ class PhaseBTransactionIntent(
         pattern=r"^[0-9a-f]{64}$",
     )
 
+    candidate_turn: CandidatePhaseBTurn
+
     created_at: str = Field(
         min_length=1,
     )
@@ -355,6 +357,21 @@ class PhaseBTransactionIntent(
             self.created_at,
             field_name="created_at",
         )
+
+        actual_candidate_digest = (
+            candidate_phase_b_turn_digest(
+                self.candidate_turn
+            )
+        )
+
+        if (
+            actual_candidate_digest
+            != self.candidate_digest
+        ):
+            raise ValueError(
+                "candidate_turn does not match "
+                "candidate_digest"
+            )
 
         expected_indexes = tuple(
             range(
@@ -1370,6 +1387,7 @@ def create_phase_b_transaction_intent(
                     turn
                 )
             ),
+            candidate_turn=turn,
             created_at=(
                 created_at
                 if created_at is not None

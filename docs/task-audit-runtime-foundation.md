@@ -1741,9 +1741,18 @@ Layout:
     audit_cycle
     Requirement Revision
     Project Snapshot
+    exact CandidatePhaseBTurn payload
     exact candidate-turn digest
     creation timestamp
     ordered planned authoritative writes
+
+The persisted candidate payload is recovery input, not Controller authority.
+
+Its digest is revalidated whenever the transaction intent is loaded.
+
+This is required because a process crash destroys the in-memory candidate
+turn. A digest alone can prove that later data is wrong, but cannot reconstruct
+the authoritative writes that still need to be reconciled.
 
 Every planned write records:
 

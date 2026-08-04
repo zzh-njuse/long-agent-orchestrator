@@ -781,3 +781,139 @@ def test_committed_transaction_allows_next_transaction_id(
         second.planned_writes
         == ()
     )
+
+
+def test_intent_persists_exact_candidate_turn_for_crash_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+            created_at=(
+                "2026-08-04T11:00:00+00:00"
+            ),
+        )
+    )
+
+    assert (
+        intent.candidate_turn
+        == turn
+    )
+
+    loaded = (
+        load_phase_b_transaction(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    assert (
+        loaded.intent.candidate_turn
+        == turn
+    )
+
+    assert (
+        candidate_phase_b_turn_digest(
+            loaded.intent.candidate_turn
+        )
+        == loaded.intent.candidate_digest
+    )
+
+
+def test_tampered_candidate_turn_is_rejected_by_digest_binding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    path = (
+        phase_b_transaction_intent_path(
+            task,
+            audit_cycle=1,
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    payload = json.loads(
+        path.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    payload[
+        "candidate_turn"
+    ][
+        "observations"
+    ][
+        0
+    ][
+        "summary"
+    ] = (
+        "Tampered observation."
+    )
+
+    path.write_text(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        transaction.PhaseBTransactionSchemaError,
+        match="candidate_turn does not match candidate_digest",
+    ):
+        load_phase_b_transaction(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
