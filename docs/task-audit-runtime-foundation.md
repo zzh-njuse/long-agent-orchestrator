@@ -3496,3 +3496,96 @@ Its purpose is to preserve the meaning of existing durable recovery:
 
 This layer is the prerequisite for routing vNext tasks through the complete Task
 Auditor runtime without creating a new Audit Cycle on every autonomous resume.
+
+### Phase 3D-5b1 — Resume-aware Task Auditor runtime coordinator
+
+The complete Task Auditor service stack now has one resume-aware runtime
+coordinator.
+
+This coordinator does not create another orchestration checkpoint format.
+Instead it treats the existing durable audit artifacts as the state machine:
+
+    audit-plan.json
+    Phase B PBTXN journal
+    audit-result.json
+
+Entry first uses the vNext Audit Cycle resolver.
+
+A legacy resolution returns immediately without invoking any Task Auditor
+service.
+
+For a vNext Audit Cycle the coordinator evaluates checkpoints in this order.
+
+If `audit-result.json` already exists:
+
+    skip Phase A
+    skip Phase B
+    skip Final Verdict
+    run Verified Gate only
+
+This makes a crash after Audit Result persistence but before Gate evaluation
+idempotently resumable.
+
+If no Audit Result exists and no `audit-plan.json` exists:
+
+    require no Phase B transaction journal
+    run Phase A
+
+A Phase B journal before an Audit Plan is treated as corruption and fails
+closed.
+
+If an Audit Plan already exists:
+
+    mechanically reload and validate it
+    do not rerun Phase A
+
+The coordinator then loads the complete strict Phase B PBTXN sequence.
+
+A committed transaction whose persisted `candidate_turn.phase_complete` is
+true is treated as a durable terminal Phase B checkpoint only when:
+
+- exactly one committed terminal transaction exists;
+- it is the final PBTXN journal entry.
+
+When such a checkpoint exists, the coordinator reconstructs a
+`PhaseBOrchestrationRunResult` without another Phase B model invocation and
+continues directly to Final Verdict.
+
+This closes the previous narrow crash window:
+
+    terminal PBTXN committed
+        ↓
+    process crashes before Final Verdict
+        ↓
+    autonomous resume
+        ↓
+    same terminal PBTXN reconstructed
+        ↓
+    no duplicate Auditor turn
+        ↓
+    Final Verdict
+
+An incomplete terminal PBTXN is deliberately not reconstructed by the
+coordinator. It is passed back to `PhaseBOrchestrationService`, whose existing
+reconciliation logic owns incomplete transaction recovery.
+
+After a terminal Phase B result, the coordinator runs the fresh Final Verdict
+service and then the Controller Verified Gate.
+
+AutonomousState is threaded through every model invocation and returned to the
+caller.
+
+The result explicitly reports whether Phase A, Phase B, and Final Verdict ran
+during the current coordinator call and whether a committed terminal PBTXN was
+reused.
+
+This layer still does not:
+
+- modify `AutonomousState.status` to `completed`;
+- emit `<LONG_AGENT_TASK_COMPLETE>`;
+- replace the legacy Completion Audit path;
+- decide repair or human-verification routing.
+
+The next integration phase can bind this coordinator to the autonomous
+completion seam while keeping final completion authority migration as a
+separate change.
