@@ -3103,3 +3103,54 @@ completion, produce Requirement verdicts, or decide `TASK_COMPLETE`.
 A future Phase B orchestration loop will consume the candidate turn, reconcile
 Controller-owned state, rebuild authoritative context, and invoke another
 independent turn when necessary.
+
+### Phase 3D-3a — Phase B multi-turn orchestration loop
+
+The Controller now has a bounded Phase B interaction-loop service connecting
+the previously independent Phase B layers.
+
+The surrounding caller owns the existing task-level autonomous Controller lock
+for the complete orchestration call. The orchestration service deliberately
+does not acquire a nested autonomous lock.
+
+This keeps one serialization boundary across:
+
+    incomplete PBTXN recovery
+            ↓
+    independent Auditor invocation
+            ↓
+    Phase B preflight
+            ↓
+    durable PBTXN intent creation
+            ↓
+    controlled execution / authoritative reconciliation
+            ↓
+    PBTXN commit
+            ↓
+    next fresh Auditor invocation
+
+On entry, the service first searches for the sole incomplete current-cycle
+PBTXN. If present, it reconciles that durable intent before any new model call.
+
+A recovered non-terminal turn continues into a new fresh Auditor interaction.
+A recovered terminal turn returns the already-durable
+`phase_complete=true` interaction claim without repeating the model call.
+
+Every newly accepted Auditor turn, including an action-free terminal turn, is
+preflighted, durably recorded as a PBTXN, and fully reconciled before the loop
+acts on `phase_complete`.
+
+Two separate limits are explicit:
+
+    model_max_turns
+        maximum Claude turns inside one Auditor invocation
+
+    max_interactions
+        maximum fresh Auditor invocations in one Phase B orchestration run
+
+Exhausting the interaction limit fails closed after preserving all already
+committed transactions.
+
+`phase_complete=true` remains only the end of the Phase B interaction. This
+service does not create `audit-result.json`, aggregate Requirement verdicts,
+implement the Verified Gate, repair the product, or decide `TASK_COMPLETE`.

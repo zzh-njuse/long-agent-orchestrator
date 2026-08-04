@@ -1,0 +1,425 @@
+"""Controller orchestration loop for independent Task Audit Phase B.
+
+This layer connects already-established authorities:
+
+    single independent Auditor turn
+        ->
+    Controller preflight
+        ->
+    durable PBTXN intent
+        ->
+    idempotent PBTXN reconciliation
+        ->
+    rebuilt authoritative context on the next fresh Auditor turn
+
+The surrounding caller must hold the task-level autonomous Controller lock for
+the complete ``run()`` call.
+
+That requirement is deliberate. ``AutonomousInvocationService`` mutates
+invocation-level autonomous state, while Phase B preflight, identity allocation,
+transaction creation, controlled execution, authoritative artifact persistence,
+and transaction commit all operate on shared task runtime state.
+
+This service therefore does not acquire or release the autonomous lock itself;
+the existing outer autonomous Controller remains the lock owner.
+
+This layer still does not:
+
+- create ``audit-result.json``;
+- aggregate Requirement verdicts;
+- implement the Verified Gate;
+- repair the product;
+- change TASK_COMPLETE authority.
+
+``phase_complete=true`` remains only the accepted end of Phase B interaction.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousState,
+)
+from long_agent_orchestrator.phase_b_auditor_turn_service import (
+    PhaseBAuditorTurnService,
+)
+from long_agent_orchestrator.phase_b_ingestion import (
+    preflight_phase_b_turn,
+)
+from long_agent_orchestrator.phase_b_protocol import (
+    CandidatePhaseBTurn,
+)
+from long_agent_orchestrator.phase_b_transaction import (
+    create_phase_b_transaction_intent,
+    find_incomplete_phase_b_transaction,
+    reconcile_phase_b_transaction,
+)
+
+
+class PhaseBOrchestrationError(
+    RuntimeError
+):
+    """Base error for the Phase B interaction loop."""
+
+
+class PhaseBInteractionLimitError(
+    PhaseBOrchestrationError
+):
+    """Phase B did not reach a terminal interaction within its hard limit."""
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class PhaseBOrchestrationRunResult:
+    """Result of one bounded Phase B interaction-loop run.
+
+    ``phase_complete_requested`` is not an audit verdict.
+    """
+
+    state: AutonomousState
+
+    phase_complete_requested: bool
+
+    interaction_count: int
+
+    recovered_transaction_ids: tuple[
+        str,
+        ...
+    ]
+
+    committed_transaction_ids: tuple[
+        str,
+        ...
+    ]
+
+    final_turn: CandidatePhaseBTurn
+
+
+@dataclass(
+    frozen=True,
+)
+class PhaseBOrchestrationService:
+    """Coordinate bounded fresh-session Phase B Auditor interactions."""
+
+    auditor_turn_service: (
+        PhaseBAuditorTurnService
+    )
+
+    def _reconcile_incomplete(
+        self,
+        *,
+        repository_path: Path,
+        task_directory: Path,
+        audit_cycle: int,
+        expected_task_id: str,
+    ) -> tuple[
+        tuple[str, ...],
+        CandidatePhaseBTurn | None,
+    ]:
+        """Recover at most one durable incomplete PBTXN before new model work."""
+        incomplete = (
+            find_incomplete_phase_b_transaction(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                expected_task_id=(
+                    expected_task_id
+                ),
+            )
+        )
+
+        if incomplete is None:
+            return (), None
+
+        transaction_id = (
+            incomplete
+            .intent
+            .transaction_id
+        )
+
+        reconcile_phase_b_transaction(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            transaction_id=(
+                transaction_id
+            ),
+        )
+
+        recovered_turn = (
+            incomplete
+            .intent
+            .candidate_turn
+        )
+
+        return (
+            (
+                transaction_id,
+            ),
+            recovered_turn,
+        )
+
+    def run(
+        self,
+        *,
+        state: AutonomousState,
+        audit_cycle: int,
+        model_max_turns: int,
+        max_interactions: int,
+    ) -> PhaseBOrchestrationRunResult:
+        """Run a bounded Phase B interaction loop.
+
+        ``model_max_turns`` limits one Claude invocation.
+
+        ``max_interactions`` separately limits the number of fresh Phase B
+        Auditor invocations in this orchestration run.
+
+        Every successfully preflighted candidate turn, including an action-free
+        terminal turn, receives a durable PBTXN before the loop acts on its
+        ``phase_complete`` field.
+        """
+        if (
+            isinstance(
+                model_max_turns,
+                bool,
+            )
+            or not isinstance(
+                model_max_turns,
+                int,
+            )
+            or model_max_turns <= 0
+        ):
+            raise ValueError(
+                "model_max_turns must be "
+                "a positive integer"
+            )
+
+        if (
+            isinstance(
+                max_interactions,
+                bool,
+            )
+            or not isinstance(
+                max_interactions,
+                int,
+            )
+            or max_interactions <= 0
+        ):
+            raise ValueError(
+                "max_interactions must be "
+                "a positive integer"
+            )
+
+        runtime = (
+            self.auditor_turn_service
+            .invocation
+            .runtime
+        )
+
+        repository_path = (
+            runtime.repository_path
+        )
+
+        task_directory = (
+            runtime.task_directory
+        )
+
+        expected_task_id = (
+            state.task_id
+        )
+
+        (
+            recovered_transaction_ids,
+            recovered_turn,
+        ) = self._reconcile_incomplete(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
+
+        if (
+            recovered_turn is not None
+            and recovered_turn.phase_complete
+        ):
+            return (
+                PhaseBOrchestrationRunResult(
+                    state=state,
+                    phase_complete_requested=True,
+                    interaction_count=0,
+                    recovered_transaction_ids=(
+                        recovered_transaction_ids
+                    ),
+                    committed_transaction_ids=(),
+                    final_turn=(
+                        recovered_turn
+                    ),
+                )
+            )
+
+        current_state = state
+
+        committed_transaction_ids: list[
+            str
+        ] = []
+
+        final_turn: (
+            CandidatePhaseBTurn | None
+        ) = None
+
+        for interaction_number in range(
+            1,
+            max_interactions + 1,
+        ):
+            turn_result = (
+                self.auditor_turn_service
+                .run(
+                    state=current_state,
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    max_turns=(
+                        model_max_turns
+                    ),
+                )
+            )
+
+            current_state = (
+                turn_result.state
+            )
+
+            turn = (
+                turn_result
+                .candidate_turn
+            )
+
+            preflight = (
+                preflight_phase_b_turn(
+                    repository_path=(
+                        repository_path
+                    ),
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    expected_task_id=(
+                        expected_task_id
+                    ),
+                    turn=turn,
+                )
+            )
+
+            intent = (
+                create_phase_b_transaction_intent(
+                    repository_path=(
+                        repository_path
+                    ),
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    expected_task_id=(
+                        expected_task_id
+                    ),
+                    turn=turn,
+                    preflight=(
+                        preflight
+                    ),
+                )
+            )
+
+            reconciled = (
+                reconcile_phase_b_transaction(
+                    repository_path=(
+                        repository_path
+                    ),
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    expected_task_id=(
+                        expected_task_id
+                    ),
+                    transaction_id=(
+                        intent.transaction_id
+                    ),
+                )
+            )
+
+            if not (
+                reconciled
+                .transaction
+                .committed
+            ):
+                raise (
+                    PhaseBOrchestrationError(
+                        "Phase B reconciliation "
+                        "returned without a "
+                        "committed transaction"
+                    )
+                )
+
+            committed_transaction_ids.append(
+                intent.transaction_id
+            )
+
+            final_turn = turn
+
+            if turn.phase_complete:
+                return (
+                    PhaseBOrchestrationRunResult(
+                        state=current_state,
+                        phase_complete_requested=(
+                            True
+                        ),
+                        interaction_count=(
+                            interaction_number
+                        ),
+                        recovered_transaction_ids=(
+                            recovered_transaction_ids
+                        ),
+                        committed_transaction_ids=(
+                            tuple(
+                                committed_transaction_ids
+                            )
+                        ),
+                        final_turn=turn,
+                    )
+                )
+
+        if final_turn is None:
+            raise PhaseBOrchestrationError(
+                "Phase B orchestration reached "
+                "an impossible empty loop state"
+            )
+
+        raise PhaseBInteractionLimitError(
+            "Phase B exceeded its interaction "
+            "limit without an action-free "
+            "phase_complete=true turn: "
+            f"{max_interactions}"
+        )
