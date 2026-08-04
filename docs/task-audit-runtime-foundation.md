@@ -4084,3 +4084,96 @@ The next layer will orchestrate:
 
 while recovering an already-created application transaction without invoking
 Development planning again.
+
+### Phase 3D-5b2c4 — Repair orchestration bridge
+
+The autonomous repair path now has a Controller-owned orchestration layer that
+connects Development repair planning to the crash-recoverable repair PLAN
+application transaction.
+
+The control flow is:
+
+    latest immutable Repair Request
+                ↓
+        application intent exists?
+          ├─ yes
+          │    ↓
+          │  reconcile existing application
+          │  without invoking Development again
+          │
+          └─ no
+               ↓
+          Development repair planning
+               ↓
+          validated RepairPlanProposal
+               ↓
+          create immutable application intent
+               ↓
+          reconcile PLAN + AutonomousState
+               ↓
+          immutable application commit
+
+The latest Repair Request is always selected from the contiguous authoritative
+Repair Request history.
+
+The application intent is the durable recovery boundary.
+
+Once `intent.json` exists for the latest Repair Request, the orchestration layer
+must not invoke Development repair planning again. Recovery resumes only through
+`reconcile_repair_plan_application()`.
+
+This prevents a crash after planning or partial PLAN application from producing
+a second semantic repair proposal for the same repair round.
+
+A committed application is also replayed through the same reconciliation API.
+The underlying application transaction treats the commit as proof that PLAN and
+AutonomousState application completed and does not overwrite legitimate later
+Development PLAN runtime progress.
+
+The orchestration layer explicitly fails closed if an application `commit.json`
+exists without its required `intent.json`. Such a state represents a corrupted
+transaction journal and must not trigger a new Development planning call.
+
+For a new repair application, the `AutonomousState` returned by the Development
+repair-planning invocation is passed forward into application reconciliation.
+This preserves invocation-level model budget and call accounting already owned
+and persisted by `AutonomousInvocationService`.
+
+The orchestration layer owns only sequencing and recovery selection. It does
+not directly:
+
+- write PLAN.json;
+- write autonomous-state.json;
+- merge or sanitize a proposed PLAN;
+- create ordinary PLAN revision requests;
+- execute Development repair stages;
+- mutate autonomous graph routing;
+- enforce the maximum repair-round policy;
+- create human verification requests;
+- run Task Audit;
+- grant TASK_COMPLETE.
+
+Direct PLAN and AutonomousState application authority remains isolated inside
+the repair PLAN application transaction.
+
+The completed repair control plane is now:
+
+    Task Audit blocker
+        ↓
+    immutable Repair Request
+        ↓
+    Development repair planning
+        ↓
+    Controller RepairPlanProposal validation
+        ↓
+    Repair orchestration bridge
+        ↓
+    immutable application intent
+        ↓
+    crash-recoverable PLAN/state application
+        ↓
+    immutable application commit
+
+The next layer is runtime routing: after a committed repair PLAN exists, the
+Controller must place autonomous execution back into a Development-ready state
+so the newly appended repair stages can execute before the next full Task Audit.
