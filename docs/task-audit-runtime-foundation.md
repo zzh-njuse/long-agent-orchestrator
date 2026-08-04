@@ -3661,3 +3661,97 @@ Subsequent adapters consume this decision:
 
     complete
         -> final completion-authority adapter
+
+### Phase 3D-5b2b — Immutable repair-request foundation
+
+A Controller-owned immutable repair-request layer now bridges a completed
+blocking Task Audit to later Development repair planning.
+
+The persisted sequence uses Controller-owned identifiers:
+
+    RRQ-000001
+    RRQ-000002
+    ...
+
+Each request is stored under:
+
+    audit/repair-requests/RRQ-NNNNNN/repair-request.json
+
+A repair request binds:
+
+    task_id
+    repair_round
+    requirement_revision_id
+    source_project_snapshot_id
+    source_audit_cycle
+    source_audit_result
+    blocking_requirements
+    full_reaudit_after_repair
+
+Each automated blocker preserves the authoritative Task Auditor references:
+
+    requirement_id
+    blocker_type
+    source
+    check_ids
+    evidence_ids
+
+Protocol v0.1 currently materializes these automated blocker types:
+
+    confirmed_gap
+    insufficient_evidence
+
+Creation is mechanically cross-checked against all three authoritative
+surfaces:
+
+    TaskAuditRuntimeDecision
+    Requirement State
+    immutable Audit Result
+
+The blocking Requirement set must match exactly. The Audit Result automated
+verdict must match Requirement State, and the Requirement Revision, Project
+Snapshot, Audit Cycle, and task identity must all agree.
+
+Repair-request persistence is immutable and resume-safe:
+
+- the same Audit Cycle with the same authoritative blocker payload reuses the
+  existing repair request;
+- a conflicting payload for an already represented Audit Cycle fails closed;
+- a later Audit Cycle receives the next contiguous RRQ identifier and repair
+  round;
+- malformed or non-contiguous persisted repair-request history fails closed.
+
+The repair request deliberately does not determine how to repair the product.
+It does not:
+
+- mutate AutonomousState;
+- modify PLAN.json;
+- create PLAN_REVISION_REQUEST.json;
+- choose files or implementation changes;
+- invoke Development;
+- grant TASK_COMPLETE.
+
+Its role is only to state which required Requirements currently prevent task
+completion and which authoritative audit facts support that conclusion.
+
+The architecture also defines `human_rejected` as a repair blocker. That path
+is intentionally not synthesized yet. A human rejection must first be captured
+through the dedicated Human Requirement verification and Human Evidence
+runtime. Until that foundation exists, a pure human-rejection repair blocker
+fails closed rather than manufacturing unsupported Evidence.
+
+The resulting control flow is:
+
+    Verified Gate
+        ↓
+    repair_required
+        ↓
+    immutable repair-request.json
+        ↓
+    future PLAN repair bridge
+        ↓
+    Development
+        ↓
+    fresh Project Snapshot
+        ↓
+    fresh full Task Audit
