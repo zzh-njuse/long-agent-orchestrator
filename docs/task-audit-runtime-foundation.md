@@ -3430,3 +3430,69 @@ completion routing.
 
 The next integration step may consume this Controller-owned decision to migrate
 vNext task-completion authority without reimplementing Gate semantics.
+
+### Phase 3D-5b0 — vNext Audit Cycle resume/bootstrap resolution
+
+The autonomous completion seam can be entered repeatedly after interruption or
+resume.
+
+It must not call `bootstrap_audit_runtime()` unconditionally because bootstrap
+always allocates:
+
+    fresh Project Snapshot
+        +
+    fresh Audit Cycle
+
+Blind bootstrap would bypass already-durable Phase B transaction and execution
+recovery state.
+
+The Controller now resolves Task Audit entry before future CLI integration.
+
+Resolution modes are:
+
+    legacy
+        no explicitly active Requirement Revision exists
+
+    resumed
+        the latest Audit Cycle belongs to the active Requirement Revision,
+        the live repository still exactly matches its Project Snapshot, and
+        current Requirement State matches the same audit identity
+
+    bootstrapped
+        a vNext Requirement Revision is active but no resumable current Audit
+        Cycle exists
+
+A fresh cycle is intentionally bootstrapped when:
+
+- no prior Audit Cycle exists;
+- the latest cycle belongs to a different Requirement Revision;
+- the live repository has drifted from the latest active-revision Project
+  Snapshot.
+
+Project drift represents a different product state and therefore requires a
+fresh complete audit rather than reuse of stale Evidence.
+
+The resolver considers only the highest existing Audit Cycle as the current
+resume candidate. It does not silently fall back to an older cycle.
+
+If the latest active-revision cycle still matches the live Project Snapshot but
+its current Requirement State is missing, malformed, or identity-inconsistent,
+resolution fails closed instead of hiding corruption by allocating another
+cycle.
+
+The resolver invokes no model and grants no completion authority.
+
+Its purpose is to preserve the meaning of existing durable recovery:
+
+    interruption
+        ↓
+    re-enter completion seam
+        ↓
+    same active REQREV + same live SNAP
+        ↓
+    resume same Audit Cycle
+        ↓
+    Phase B/PBTXN recovery remains reachable
+
+This layer is the prerequisite for routing vNext tasks through the complete Task
+Auditor runtime without creating a new Audit Cycle on every autonomous resume.
