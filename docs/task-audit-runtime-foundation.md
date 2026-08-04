@@ -3058,3 +3058,48 @@ The Phase B prompt likewise names the verified snapshot-only product view
 instead of describing the live repository as Auditor-visible.
 
 This slice still does not invoke the Task Auditor.
+
+### Phase 3D-2c — Single-turn Phase B Auditor invocation
+
+The Controller now has a dedicated service for exactly one independent Phase B
+Task Auditor invocation.
+
+Each call mechanically performs:
+
+    authoritative Phase B context reconstruction
+            ↓
+    fresh snapshot-only Phase B product view
+            ↓
+    authoritative Phase B prompt rendering
+            ↓
+    fresh structured Claude invocation
+            ↓
+    strict CandidatePhaseBTurn parsing
+
+The invocation uses:
+
+- `resume_session_id=None`;
+- Claude safe mode;
+- `Read`, `Glob`, and `Grep` only;
+- the isolated Phase B cwd;
+- the snapshot-only product view as the only additional product directory;
+- no environment-capability prompt;
+- the strict `CandidatePhaseBTurn` JSON Schema.
+
+The live product repository is never passed to the Auditor as an additional
+directory.
+
+The snapshot-only product view has one-invocation lifetime. The service removes
+it in a `finally` boundary after success, model failure, protocol failure, or a
+raised invocation exception.
+
+The service returns only the parsed non-authoritative candidate turn and
+invocation-level state.
+
+It does not preflight or persist candidate actions, execute product commands,
+create Evidence or Check Results, interpret `phase_complete=true` as audit
+completion, produce Requirement verdicts, or decide `TASK_COMPLETE`.
+
+A future Phase B orchestration loop will consume the candidate turn, reconcile
+Controller-owned state, rebuild authoritative context, and invoke another
+independent turn when necessary.
