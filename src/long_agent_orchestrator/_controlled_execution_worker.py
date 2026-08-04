@@ -10,6 +10,7 @@ Controller-approved argv without a shell.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import shutil
 import subprocess
@@ -241,6 +242,140 @@ def _construct_filesystem(
     )
 
 
+_PR_CAPBSET_DROP = 24
+_PR_SET_SECUREBITS = 28
+_PR_SET_NO_NEW_PRIVS = 38
+_PR_CAP_AMBIENT = 47
+_PR_CAP_AMBIENT_CLEAR_ALL = 4
+
+_SECBIT_NOROOT = 1 << 0
+_SECBIT_NOROOT_LOCKED = 1 << 1
+_SECBIT_NO_SETUID_FIXUP = 1 << 2
+_SECBIT_NO_SETUID_FIXUP_LOCKED = 1 << 3
+
+_LINUX_CAPABILITY_VERSION_3 = 0x20080522
+
+
+class _CapabilityHeader(ctypes.Structure):
+    _fields_ = [
+        ("version", ctypes.c_uint32),
+        ("pid", ctypes.c_int),
+    ]
+
+
+class _CapabilityData(ctypes.Structure):
+    _fields_ = [
+        ("effective", ctypes.c_uint32),
+        ("permitted", ctypes.c_uint32),
+        ("inheritable", ctypes.c_uint32),
+    ]
+
+
+def _prctl(
+    libc: ctypes.CDLL,
+    option: int,
+    arg2: int = 0,
+    arg3: int = 0,
+    arg4: int = 0,
+    arg5: int = 0,
+) -> None:
+    result = libc.prctl(
+        option,
+        arg2,
+        arg3,
+        arg4,
+        arg5,
+    )
+
+    if result == 0:
+        return
+
+    error_number = ctypes.get_errno()
+
+    raise OSError(
+        error_number,
+        os.strerror(error_number),
+    )
+
+
+def _clear_capability_sets(
+    libc: ctypes.CDLL,
+) -> None:
+    header = _CapabilityHeader(
+        version=_LINUX_CAPABILITY_VERSION_3,
+        pid=0,
+    )
+
+    data = (_CapabilityData * 2)()
+
+    result = libc.capset(
+        ctypes.byref(header),
+        ctypes.cast(
+            data,
+            ctypes.POINTER(_CapabilityData),
+        ),
+    )
+
+    if result == 0:
+        return
+
+    error_number = ctypes.get_errno()
+
+    raise OSError(
+        error_number,
+        os.strerror(error_number),
+    )
+
+
+def _drop_process_privileges() -> None:
+    """Permanently remove namespace-root privileges before candidate exec."""
+    libc = ctypes.CDLL(
+        None,
+        use_errno=True,
+    )
+
+    libc.prctl.restype = ctypes.c_int
+    libc.capset.restype = ctypes.c_int
+
+    securebits = (
+        _SECBIT_NOROOT
+        | _SECBIT_NOROOT_LOCKED
+        | _SECBIT_NO_SETUID_FIXUP
+        | _SECBIT_NO_SETUID_FIXUP_LOCKED
+    )
+
+    _prctl(
+        libc,
+        _PR_SET_SECUREBITS,
+        securebits,
+    )
+
+    _prctl(
+        libc,
+        _PR_CAP_AMBIENT,
+        _PR_CAP_AMBIENT_CLEAR_ALL,
+    )
+
+    capability_limit = int(
+        Path("/proc/sys/kernel/cap_last_cap").read_text(encoding="utf-8").strip()
+    )
+
+    for capability in range(capability_limit + 1):
+        _prctl(
+            libc,
+            _PR_CAPBSET_DROP,
+            capability,
+        )
+
+    _prctl(
+        libc,
+        _PR_SET_NO_NEW_PRIVS,
+        1,
+    )
+
+    _clear_capability_sets(libc)
+
+
 def _sandbox_environment() -> dict[str, str]:
     return {
         "PATH": ("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
@@ -308,6 +443,8 @@ def main() -> int:
         os.chdir("/workspace")
 
         os.umask(0o022)
+
+        _drop_process_privileges()
 
         os.execvpe(
             argv[0],

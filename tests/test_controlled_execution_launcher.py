@@ -250,6 +250,104 @@ else:
     os.name != "posix",
     reason=("linux namespace sandbox requires POSIX"),
 )
+def test_live_sandbox_drops_candidate_privileges(
+    tmp_path: Path,
+) -> None:
+    _require_live_provider()
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    code = """
+import pathlib
+import subprocess
+
+status_lines = {}
+
+for line in pathlib.Path(
+    "/proc/self/status"
+).read_text(
+    encoding="utf-8"
+).splitlines():
+    if ":" not in line:
+        continue
+
+    name, value = line.split(
+        ":",
+        1,
+    )
+
+    status_lines[name] = value.strip()
+
+for name in (
+    "CapInh",
+    "CapPrm",
+    "CapEff",
+    "CapBnd",
+    "CapAmb",
+    "NoNewPrivs",
+):
+    print(
+        name
+        + "="
+        + status_lines[name]
+    )
+
+target = pathlib.Path(
+    "/tmp/mount-probe"
+)
+target.mkdir()
+
+mount_result = subprocess.run(
+    [
+        "/usr/bin/mount",
+        "-t",
+        "tmpfs",
+        "tmpfs",
+        str(target),
+    ],
+    check=False,
+    capture_output=True,
+    text=True,
+)
+
+print(
+    "mount_failed="
+    + str(
+        mount_result.returncode != 0
+    )
+)
+"""
+
+    result = run_linux_namespace_command(
+        workspace=workspace,
+        argv=(
+            "/usr/bin/python3",
+            "-c",
+            code,
+        ),
+    )
+
+    assert result.status == "passed"
+    assert result.exit_code == 0
+
+    for name in (
+        "CapInh",
+        "CapPrm",
+        "CapEff",
+        "CapBnd",
+        "CapAmb",
+    ):
+        assert f"{name}=0000000000000000" in result.stdout
+
+    assert "NoNewPrivs=1" in result.stdout
+    assert "mount_failed=True" in result.stdout
+
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason=("linux namespace sandbox requires POSIX"),
+)
 def test_live_sandbox_reports_command_failure(
     tmp_path: Path,
 ) -> None:

@@ -2238,12 +2238,32 @@ The execution path is:
         ->
     sanitized environment
         ->
+    permanent candidate privilege drop
+        ->
     direct execvpe(argv)
 
 No shell command string is constructed for the candidate process.
 
 The sandbox worker uses a trusted Controller-side setup process before entering
 the chroot.
+
+The trusted worker may temporarily hold namespace-root privileges required to
+construct the sandbox. Those privileges do not cross the candidate execution
+boundary.
+
+Immediately before candidate `exec`, the worker permanently removes the
+candidate's inherited, permitted, effective, bounding, and ambient Linux
+capabilities and enables `NoNewPrivs`.
+
+The security boundary is therefore:
+
+    trusted namespace setup
+        ->
+    permanent capability removal
+        ->
+    NoNewPrivs
+        ->
+    untrusted candidate exec
 
 The candidate process receives no authoritative product-repository mount.
 
