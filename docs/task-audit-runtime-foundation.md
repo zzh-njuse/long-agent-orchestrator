@@ -3875,3 +3875,114 @@ before the Controller can accept it.
 
 The next layer will provide an immutable application transaction around an
 already validated repair proposal before authoritative PLAN.json is changed.
+
+### Phase 3D-5b2c2a — Crash-recoverable repair PLAN application
+
+A validated repair PLAN can now be applied through a dedicated
+Controller-owned transaction.
+
+The durable ordering is:
+
+    immutable application intent
+        ↓
+    authoritative PLAN.json
+        ↓
+    AutonomousState PLAN progress mirror
+        ↓
+    immutable commit marker
+
+The application intent binds:
+
+    repair_request_id
+    task_id
+    repair_round
+    repair request digest
+    repair PLAN proposal digest
+    base PLAN revision
+    resulting PLAN revision
+    exact Development-authored proposal
+    exact current PLAN
+    exact resulting PLAN
+    created_at
+
+The intent is persisted before either authoritative mutable file is changed.
+
+The application transaction reuses the strict repair PLAN proposal validator.
+It does not normalize, merge, or rewrite a Development-authored repair PLAN.
+
+Recovery is mechanical.
+
+If authoritative PLAN.json still equals the intent's current PLAN:
+
+    write the exact resulting PLAN
+
+If PLAN.json already equals the resulting PLAN:
+
+    reuse it
+
+If PLAN.json matches neither:
+
+    fail closed
+
+AutonomousState uses the same before/after model for its PLAN progress mirror.
+
+If state still reflects the previous PLAN:
+
+    synchronize and persist the resulting PLAN progress
+
+If state already reflects the resulting PLAN:
+
+    reuse it
+
+If state reflects neither:
+
+    fail closed
+
+The transaction verifies both authoritative files before writing the final
+commit marker.
+
+A state persistence failure after PLAN.json has already advanced is recoverable.
+The caller-owned AutonomousState object is not mutated until the durable state
+write succeeds. This prevents an interrupted transaction from leaving in-memory
+state ahead of autonomous-state.json.
+
+The transaction also requires an incomplete application to continue referencing
+the latest repair request. A newer repair request makes an uncommitted older
+application stale and it fails closed.
+
+After commit, the application transaction is considered complete. Later normal
+Development execution may legitimately mutate PLAN runtime fields, so replay of
+a committed application does not compare the live PLAN against the original
+resulting PLAN or attempt to roll Development progress backward.
+
+The immutable commit is bound to the intent through:
+
+    repair_request_id
+    task_id
+    repair_round
+    repair request digest
+    proposal digest
+    base PLAN revision
+    resulting PLAN revision
+
+A mismatched or tampered commit fails closed.
+
+This phase owns only the narrow mutation authority required to converge PLAN.json
+and its AutonomousState progress mirror. It does not:
+
+- invoke Development;
+- alter autonomous graph routing;
+- consume or enforce the autonomous repair-round limit;
+- create human input;
+- use the ordinary human PLAN revision workflow;
+- call merge_approved_plan();
+- modify Requirement State;
+- perform Task Audit;
+- grant TASK_COMPLETE.
+
+The surrounding task-level Controller lock must remain held across intent
+creation and reconciliation.
+
+The next runtime bridge will use a committed repair PLAN application as the
+durable prerequisite for routing execution into the newly appended Development
+repair stages.
