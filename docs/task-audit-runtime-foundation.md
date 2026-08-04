@@ -2989,3 +2989,40 @@ further interaction. It is not `audit-result.json`, Verified Gate approval, or
 
 This slice defines context and prompt construction only. It does not yet invoke
 the Phase B Auditor or implement the multi-turn orchestration loop.
+
+### Phase 3D-1d-2a — Snapshot-only Phase B product view
+
+Phase B inspection no longer needs to depend on exposing the live product
+repository directly to the independent Auditor.
+
+The existing verified Project Snapshot materializer is reused to construct the
+inspection bytes. After materialization and integrity verification, the
+Controller atomically moves that verified copy from the temporary controlled
+execution workspace name to a distinct:
+
+    phase-b-product-view/
+
+directory inside the Audit Cycle.
+
+This deliberately separates two filesystem lifecycles:
+
+    phase-b-product-view/
+        independent Auditor inspection
+
+    phase-b-execution-workspace/
+        controlled execution and crash recovery
+
+The product view contains only paths represented by the Project Snapshot.
+Consequently Controller-owned `.agent` state and Git metadata are absent.
+
+The copied regular files remain byte-independent from the authoritative live
+repository. Safe repository-internal relative symlinks retain the same rules as
+controlled-execution materialization.
+
+Publishing the inspection view releases the controlled-execution workspace
+path before returning, so later EXEC reconciliation can independently
+materialize the same frozen Project Snapshot without colliding with Auditor
+inspection state.
+
+This slice creates and cleans the snapshot-only product view only. The Phase B
+invocation profile is switched to that view in the following integration slice.
