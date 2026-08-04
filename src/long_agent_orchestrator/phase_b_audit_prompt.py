@@ -1,7 +1,7 @@
 """Prompt rendering for independent Task Audit Phase B.
 
 The prompt is rendered exclusively from Controller-reconstructed Phase B audit
-context plus the mechanically exposed product repository path.
+context plus the mechanically exposed snapshot-only product-view path.
 
 It does not load Development Agent plans, handoffs, stage results, completion
 claims, repair history, or conversational memory.
@@ -197,11 +197,11 @@ def _execution_facts(
 def build_phase_b_audit_prompt(
     *,
     context: PhaseBAuditContext,
-    product_repository: Path,
+    product_view: Path,
 ) -> str:
     """Render one authoritative independent Phase B Auditor prompt."""
-    repository = (
-        product_repository.resolve(
+    view = (
+        product_view.resolve(
             strict=True
         )
     )
@@ -301,8 +301,9 @@ def build_phase_b_audit_prompt(
         "runtime state, previous completion-audit conclusions, repair history, "
         "or Development conversation history as verification authority.\n"
         "\n"
-        "The product repository is exposed for inspection at:\n"
-        f"{repository}\n"
+        "The verified snapshot-only product view is exposed for "
+        "inspection at:\n"
+        f"{view}\n"
         "\n"
         "Your direct built-in product access is inspection-only. You may use "
         "the read-only tools made available by the Controller. You must not "

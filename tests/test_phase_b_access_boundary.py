@@ -81,6 +81,19 @@ def _setup_cycle(
         encoding="utf-8",
     )
 
+    agent_directory = (
+        repository / ".agent"
+    )
+    agent_directory.mkdir()
+
+    (
+        agent_directory
+        / "HANDOFF.md"
+    ).write_text(
+        "development-only history\n",
+        encoding="utf-8",
+    )
+
     _git(
         repository,
         "add",
@@ -156,13 +169,35 @@ def test_phase_b_profile_is_isolated_and_inspection_only(
     assert (
         profile.additional_directories
         == (
-            repository.resolve(),
+            profile.product_view.path,
         )
     )
+
     assert (
-        profile.product_repository
-        == repository.resolve()
+        repository.resolve()
+        not in profile.additional_directories
     )
+
+    assert (
+        profile.product_view.path
+        != repository.resolve()
+    )
+
+    assert (
+        profile.product_view
+        .project_snapshot_id
+        == "SNAP-000001"
+    )
+
+    assert not (
+        profile.product_view.path
+        / ".agent"
+    ).exists()
+
+    assert not (
+        profile.product_view.path
+        / ".git"
+    ).exists()
     assert (
         profile.working_directory
         == (

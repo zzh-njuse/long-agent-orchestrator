@@ -257,7 +257,7 @@ def test_prompt_contains_authoritative_inputs_and_raw_exec_facts(
 
     prompt = build_phase_b_audit_prompt(
         context=_context(),
-        product_repository=repository,
+        product_view=repository,
     )
 
     assert (
@@ -292,6 +292,16 @@ def test_prompt_contains_authoritative_inputs_and_raw_exec_facts(
         in prompt
     )
 
+    assert (
+        "verified snapshot-only product view"
+        in prompt
+    )
+
+    assert (
+        "The product repository is exposed"
+        not in prompt
+    )
+
 
 def test_prompt_preserves_semantic_separation(
     tmp_path: Path,
@@ -303,7 +313,7 @@ def test_prompt_preserves_semantic_separation(
 
     prompt = build_phase_b_audit_prompt(
         context=_context(),
-        product_repository=repository,
+        product_view=repository,
     )
 
     assert (
@@ -337,7 +347,7 @@ def test_prompt_explicitly_excludes_development_authority(
 
     prompt = build_phase_b_audit_prompt(
         context=_context(),
-        product_repository=repository,
+        product_view=repository,
     )
 
     for artifact in (
@@ -366,7 +376,7 @@ def test_prompt_does_not_render_full_snapshot_file_manifest(
 
     prompt = build_phase_b_audit_prompt(
         context=_context(),
-        product_repository=repository,
+        product_view=repository,
     )
 
     assert (

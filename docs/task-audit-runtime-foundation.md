@@ -3026,3 +3026,35 @@ inspection state.
 
 This slice creates and cleans the snapshot-only product view only. The Phase B
 invocation profile is switched to that view in the following integration slice.
+
+### Phase 3D-1d-2b — Snapshot-only Phase B access boundary
+
+The Phase B invocation profile now exposes the verified
+`phase-b-product-view/` rather than the live product repository.
+
+The live repository remains Controller input for Project Snapshot validation
+and materialization only. It is no longer placed in Phase B
+`additional_directories`.
+
+The mechanically available Phase B product-inspection surface is therefore:
+
+    isolated Phase B cwd
+            +
+    snapshot-only phase-b-product-view/
+            +
+    Read / Glob / Grep
+
+The product view contains only Project Snapshot paths. Controller-owned `.agent`
+state and Git metadata are not present in that filesystem view.
+
+`PhaseBInvocationProfile` carries the `PhaseBProductView` object so the future
+Phase B invocation service can clean up exactly the view it created.
+
+The product view is intentionally one-invocation state rather than durable
+audit state. The future single-turn Phase B service must clean it in a
+`finally` boundary after the model call, whether the call succeeds or fails.
+
+The Phase B prompt likewise names the verified snapshot-only product view
+instead of describing the live repository as Auditor-visible.
+
+This slice still does not invoke the Task Auditor.

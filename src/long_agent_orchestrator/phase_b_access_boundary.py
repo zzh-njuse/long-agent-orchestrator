@@ -24,8 +24,9 @@ from pathlib import Path
 from long_agent_orchestrator.audit_runtime import (
     audit_cycle_directory,
 )
-from long_agent_orchestrator.audit_snapshot_guard import (
-    assert_audit_cycle_snapshot_current,
+from long_agent_orchestrator.phase_b_product_view import (
+    PhaseBProductView,
+    materialize_phase_b_product_view,
 )
 
 _PHASE_B_WORKSPACE_DIRECTORY = (
@@ -61,7 +62,7 @@ class PhaseBInvocationProfile:
     audit_cycle: int
     project_snapshot_id: str
     working_directory: Path
-    product_repository: Path
+    product_view: PhaseBProductView
     safe_mode: bool
     additional_directories: tuple[
         Path,
@@ -244,12 +245,16 @@ def build_phase_b_invocation_profile(
 ) -> PhaseBInvocationProfile:
     """Build the fixed inspection-only Phase B invocation boundary.
 
-    Snapshot stability is asserted after workspace preparation so that the
-    profile is bound to the current auditable product state.
+    A verified snapshot-only product view is materialized after workspace
+    preparation. The live product repository is used only as Controller input
+    to that materialization and is not exposed through the invocation profile.
 
     The profile intentionally excludes Bash, Write, and Edit. Product command
     execution and audit-artifact persistence belong to later Controller-owned
     protocol layers.
+
+    The returned product view has one-invocation lifetime. The caller that
+    actually invokes Phase B must clean it up in a finally boundary.
     """
     workspace = (
         prepare_phase_b_workspace(
@@ -263,19 +268,13 @@ def build_phase_b_invocation_profile(
         )
     )
 
-    repository_resolved = (
-        repository_path.resolve(
-            strict=True
-        )
-    )
-
-    snapshot = (
-        assert_audit_cycle_snapshot_current(
-            repository_path=(
-                repository_resolved
-            ),
+    product_view = (
+        materialize_phase_b_product_view(
             task_directory=(
                 task_directory
+            ),
+            repository_path=(
+                repository_path
             ),
             audit_cycle=audit_cycle,
         )
@@ -284,16 +283,14 @@ def build_phase_b_invocation_profile(
     return PhaseBInvocationProfile(
         audit_cycle=audit_cycle,
         project_snapshot_id=(
-            snapshot
+            product_view
             .project_snapshot_id
         ),
         working_directory=workspace,
-        product_repository=(
-            repository_resolved
-        ),
+        product_view=product_view,
         safe_mode=True,
         additional_directories=(
-            repository_resolved,
+            product_view.path,
         ),
         permission_mode="default",
         allowed_tools=(
