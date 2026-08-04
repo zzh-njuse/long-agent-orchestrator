@@ -2114,6 +2114,16 @@ def _validate_planned_artifact(
                 evidence.artifacts
             ),
         }
+        if (
+            evidence.source_execution_id
+            is not None
+        ):
+            payload[
+                "source_execution_id"
+            ] = (
+                evidence.source_execution_id
+            )
+
 
     else:
         result = load_check_result(
@@ -2869,6 +2879,10 @@ def _persist_missing_planned_write(
             ),
             summary=(
                 observation.summary
+            ),
+            source_execution_id=(
+                observation
+                .source_execution_id
             ),
             details=(
                 observation.details

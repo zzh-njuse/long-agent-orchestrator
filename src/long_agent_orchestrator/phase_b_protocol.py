@@ -104,6 +104,23 @@ def _validate_check_id(
     return value
 
 
+def _validate_execution_id(
+    value: str,
+) -> str:
+    import re
+
+    if re.fullmatch(
+        r"EXEC-[0-9]{6}",
+        value,
+    ) is None:
+        raise ValueError(
+            "execution_id must use "
+            "EXEC-000001 format"
+        )
+
+    return value
+
+
 def _validate_evidence_id(
     value: str,
 ) -> str:
@@ -156,6 +173,15 @@ class CandidateTaskAuditorObservation(
     evidence_type: EvidenceType
     result: EvidenceResult
 
+    source_execution_id: (
+        str | None
+    ) = Field(
+        default=None,
+        exclude_if=(
+            lambda value: value is None
+        ),
+    )
+
     summary: str = Field(
         min_length=1,
     )
@@ -181,6 +207,21 @@ class CandidateTaskAuditorObservation(
         value: str,
     ) -> str:
         return _validate_check_id(
+            value
+        )
+
+    @field_validator(
+        "source_execution_id",
+    )
+    @classmethod
+    def _source_execution_id_valid(
+        cls,
+        value: str | None,
+    ) -> str | None:
+        if value is None:
+            return None
+
+        return _validate_execution_id(
             value
         )
 
@@ -232,6 +273,46 @@ class CandidateTaskAuditorObservation(
         return tuple(
             normalized
         )
+
+    @model_validator(
+        mode="after",
+    )
+    def _execution_source_contract(
+        self,
+    ) -> CandidateTaskAuditorObservation:
+        controlled_types = {
+            "test_execution",
+            "runtime_interaction",
+            "measurement",
+        }
+
+        if (
+            self.evidence_type
+            in controlled_types
+        ):
+            if (
+                self.source_execution_id
+                is None
+            ):
+                raise ValueError(
+                    "controlled-execution "
+                    "Observation requires "
+                    "source_execution_id"
+                )
+
+            return self
+
+        if (
+            self.source_execution_id
+            is not None
+        ):
+            raise ValueError(
+                "non-controlled Observation "
+                "must use "
+                "source_execution_id=null"
+            )
+
+        return self
 
 
 class CandidateControlledExecutionRequest(

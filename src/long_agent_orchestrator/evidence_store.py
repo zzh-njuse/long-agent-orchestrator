@@ -117,6 +117,11 @@ class EvidenceDocument(BaseModel):
         pattern=r"^SNAP-[0-9]{6}$",
     )
 
+    source_execution_id: str | None = Field(
+        default=None,
+        pattern=r"^EXEC-[0-9]{6}$",
+    )
+
     producer: EvidenceProducer
     type: EvidenceType
     result: EvidenceResult
@@ -394,6 +399,7 @@ def persist_evidence(
     result: EvidenceResult,
     created_at: str,
     summary: str,
+    source_execution_id: str | None = None,
     details: dict[str, JsonValue] | None = None,
     artifacts: list[str] | tuple[str, ...] | None = None,
 ) -> EvidenceDocument:
@@ -421,6 +427,9 @@ def persist_evidence(
             ),
             project_snapshot_id=(
                 project_snapshot_id
+            ),
+            source_execution_id=(
+                source_execution_id
             ),
             producer=producer,
             type=evidence_type,
@@ -478,6 +487,7 @@ def persist_reserved_evidence(
     result: EvidenceResult,
     created_at: str,
     summary: str,
+    source_execution_id: str | None = None,
     details: dict[str, JsonValue] | None = None,
     artifacts: list[str] | tuple[str, ...] | None = None,
 ) -> EvidenceDocument:
@@ -520,6 +530,9 @@ def persist_reserved_evidence(
             ),
             project_snapshot_id=(
                 project_snapshot_id
+            ),
+            source_execution_id=(
+                source_execution_id
             ),
             producer=producer,
             type=evidence_type,

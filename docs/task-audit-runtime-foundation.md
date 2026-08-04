@@ -2873,3 +2873,36 @@ reusing the same EXEC record and does not rerun the command.
 
 This slice still does not create executed Check Results or interpret execution
 output as Requirement evidence.
+
+### Phase 3D-1c-3c-3c-1 — Execution-backed Evidence provenance
+
+Task-Auditor Evidence may now carry a durable provenance edge back to one
+immutable controlled execution.
+
+`CandidateTaskAuditorObservation` uses `source_execution_id=EXEC-NNNNNN` for
+`test_execution`, `runtime_interaction`, and `measurement` observations.
+Static-inspection observations keep their previous serialized payload shape and
+do not require an EXEC source.
+
+Before an execution-backed Observation may enter a PBTXN, Controller preflight
+reloads the referenced EXEC and mechanically verifies:
+
+- execution identity;
+- task identity;
+- Audit Cycle;
+- Requirement Revision;
+- Project Snapshot;
+- Requirement identity;
+- Check identity;
+- requested execution method.
+
+No semantic conclusion is inferred from exit code, stdout, stderr, or execution
+status. Those remain raw factual execution data for the Auditor to interpret.
+
+Transaction reconciliation persists the validated EXEC identity into
+`Evidence.source_execution_id`, and transaction recovery includes that field in
+the semantic Evidence payload when present.
+
+This slice still does not enable executed Check Result proposals.
+`executed_result_not_available` remains the deliberate gate until Check Results
+are explicitly bound to execution-backed Evidence and immutable EXEC provenance.

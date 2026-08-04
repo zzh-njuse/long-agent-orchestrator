@@ -1400,6 +1400,10 @@ def _install_matching_artifact_loaders(
                 summary=(
                     observation.summary
                 ),
+                source_execution_id=(
+                    observation
+                    .source_execution_id
+                ),
                 details=(
                     observation.details
                 ),
@@ -1576,6 +1580,9 @@ def test_commit_marker_rejects_semantically_wrong_evidence(
             result=evidence.result,
             summary=(
                 "Different semantic observation."
+            ),
+            source_execution_id=(
+                evidence.source_execution_id
             ),
             details=evidence.details,
             artifacts=evidence.artifacts,
@@ -2595,3 +2602,128 @@ def test_reconcile_snapshot_drift_writes_nothing(
         )
 
     assert calls == []
+
+def test_execution_backed_observation_persists_exec_provenance_to_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "evidence_type": (
+                        "runtime_interaction"
+                    ),
+                    "result": "supports",
+                    "source_execution_id": (
+                        "EXEC-000001"
+                    ),
+                    "summary": (
+                        "Observed controlled "
+                        "runtime behavior."
+                    ),
+                    "details": {
+                        "observation": (
+                            "matched"
+                        )
+                    },
+                    "artifacts": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    preflight = PhaseBPreflightResult(
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        add_check_proposals=(),
+        observations=(
+            ResolvedPhaseBObservation(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                candidate=(
+                    turn.observations[
+                        0
+                    ]
+                ),
+            ),
+        ),
+        check_result_proposals=(),
+        phase_complete_requested=False,
+        execution_requests=(),
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+            created_at=(
+                "2026-08-04T12:30:00+00:00"
+            ),
+        )
+    )
+
+    write = (
+        intent.planned_writes[
+            0
+        ]
+    )
+
+    captured: dict[
+        str,
+        object,
+    ] = {}
+
+    def capture_evidence(
+        **kwargs: object,
+    ) -> object:
+        captured.update(
+            kwargs
+        )
+
+        return SimpleNamespace(
+            evidence_id=(
+                kwargs[
+                    "evidence_id"
+                ]
+            )
+        )
+
+    monkeypatch.setattr(
+        transaction,
+        "persist_reserved_evidence",
+        capture_evidence,
+    )
+
+    transaction._persist_missing_planned_write(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        intent=intent,
+        write=write,
+    )
+
+    assert (
+        captured[
+            "source_execution_id"
+        ]
+        == "EXEC-000001"
+    )

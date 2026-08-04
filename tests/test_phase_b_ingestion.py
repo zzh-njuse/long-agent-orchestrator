@@ -13,6 +13,7 @@ from long_agent_orchestrator.phase_b_ingestion import (
     preflight_phase_b_turn,
 )
 from long_agent_orchestrator.phase_b_protocol import (
+    PhaseBProtocolSchemaError,
     parse_candidate_phase_b_turn,
 )
 
@@ -450,7 +451,43 @@ def test_added_check_clause_validator_failure_is_reported(
     )
 
 
-def test_non_static_observation_is_not_accepted_without_execution_boundary(
+def test_controlled_observation_requires_execution_source_at_protocol_boundary(
+    tmp_path: Path,
+) -> None:
+    del tmp_path
+
+    with pytest.raises(
+        PhaseBProtocolSchemaError,
+        match="source_execution_id",
+    ):
+        parse_candidate_phase_b_turn(
+            {
+                "schema_version": 1,
+                "observations": [
+                    {
+                        "check_id": (
+                            "CHK-000001"
+                        ),
+                        "evidence_type": (
+                            "runtime_interaction"
+                        ),
+                        "result": (
+                            "supports"
+                        ),
+                        "summary": (
+                            "Observed runtime "
+                            "behavior."
+                        ),
+                        "details": {},
+                        "artifacts": [],
+                    }
+                ],
+                "phase_complete": False,
+            }
+        )
+
+
+def test_execution_observation_rejects_missing_execution_provenance(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -459,6 +496,23 @@ def test_non_static_observation_is_not_accepted_without_execution_boundary(
             monkeypatch,
             tmp_path,
         )
+    )
+
+    def missing_execution(
+        **kwargs: object,
+    ) -> object:
+        raise FileNotFoundError(
+            str(
+                kwargs[
+                    "execution_id"
+                ]
+            )
+        )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_execution_provenance",
+        missing_execution,
     )
 
     turn = parse_candidate_phase_b_turn(
@@ -470,11 +524,15 @@ def test_non_static_observation_is_not_accepted_without_execution_boundary(
                         "CHK-000001"
                     ),
                     "evidence_type": (
-                        "test_execution"
+                        "runtime_interaction"
                     ),
                     "result": "supports",
+                    "source_execution_id": (
+                        "EXEC-000001"
+                    ),
                     "summary": (
-                        "Tests passed."
+                        "Observed runtime "
+                        "behavior."
                     ),
                     "details": {},
                     "artifacts": [],
@@ -495,11 +553,275 @@ def test_non_static_observation_is_not_accepted_without_execution_boundary(
             turn=turn,
         )
 
-    assert (
-        exc_info.value.issues[0].type
-        == (
-            "unsupported_observation_evidence_type"
+    assert [
+        issue.type
+        for issue in (
+            exc_info.value.issues
         )
+    ] == [
+        "invalid_execution",
+    ]
+
+
+def test_execution_observation_accepts_exact_matching_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            SimpleNamespace(
+                execution_id=(
+                    kwargs[
+                        "execution_id"
+                    ]
+                ),
+                task_id="task-1",
+                audit_cycle=1,
+                requirement_revision_id=(
+                    "REQREV-000001"
+                ),
+                project_snapshot_id=(
+                    "SNAP-000001"
+                ),
+                requirement_id=(
+                    "REQ-001"
+                ),
+                check_id=(
+                    "CHK-000001"
+                ),
+                requested_method=(
+                    "runtime_interaction"
+                ),
+            )
+        ),
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "evidence_type": (
+                        "runtime_interaction"
+                    ),
+                    "result": "supports",
+                    "source_execution_id": (
+                        "EXEC-000001"
+                    ),
+                    "summary": (
+                        "Observed runtime "
+                        "behavior."
+                    ),
+                    "details": {},
+                    "artifacts": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    result = preflight_phase_b_turn(
+        repository_path=repository,
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        turn=turn,
+    )
+
+    assert (
+        result.observations[
+            0
+        ]
+        .candidate
+        .source_execution_id
+        == "EXEC-000001"
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "field",
+        "value",
+        "expected_issue",
+    ),
+    [
+        (
+            "task_id",
+            "other-task",
+            "execution_task_mismatch",
+        ),
+        (
+            "audit_cycle",
+            2,
+            "execution_cycle_mismatch",
+        ),
+        (
+            "requirement_id",
+            "REQ-999",
+            "execution_requirement_mismatch",
+        ),
+        (
+            "requirement_revision_id",
+            "REQREV-000999",
+            "execution_revision_mismatch",
+        ),
+        (
+            "project_snapshot_id",
+            "SNAP-000999",
+            "execution_snapshot_mismatch",
+        ),
+        (
+            "check_id",
+            "CHK-000002",
+            "execution_check_mismatch",
+        ),
+        (
+            "requested_method",
+            "test_execution",
+            "execution_method_mismatch",
+        ),
+    ],
+)
+def test_execution_observation_rejects_wrong_execution_binding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    field: str,
+    value: object,
+    expected_issue: str,
+) -> None:
+    repository, task, _ = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    values: dict[
+        str,
+        object,
+    ] = {
+        "execution_id": (
+            "EXEC-000001"
+        ),
+        "task_id": "task-1",
+        "audit_cycle": 1,
+        "requirement_revision_id": (
+            "REQREV-000001"
+        ),
+        "project_snapshot_id": (
+            "SNAP-000001"
+        ),
+        "requirement_id": "REQ-001",
+        "check_id": "CHK-000001",
+        "requested_method": (
+            "runtime_interaction"
+        ),
+    }
+
+    values[field] = value
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_execution_provenance",
+        lambda **kwargs: (
+            SimpleNamespace(
+                **values
+            )
+        ),
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "evidence_type": (
+                        "runtime_interaction"
+                    ),
+                    "result": "supports",
+                    "source_execution_id": (
+                        "EXEC-000001"
+                    ),
+                    "summary": (
+                        "Observed runtime "
+                        "behavior."
+                    ),
+                    "details": {},
+                    "artifacts": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    assert expected_issue in {
+        issue.type
+        for issue in (
+            exc_info.value.issues
+        )
+    }
+
+
+def test_static_observation_serialization_keeps_legacy_payload_shape(
+) -> None:
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "evidence_type": (
+                        "static_inspection"
+                    ),
+                    "result": "supports",
+                    "summary": (
+                        "Static evidence."
+                    ),
+                    "details": {},
+                    "artifacts": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    payload = turn.model_dump(
+        mode="json"
+    )[
+        "observations"
+    ][0]
+
+    assert (
+        "source_execution_id"
+        not in payload
     )
 
 

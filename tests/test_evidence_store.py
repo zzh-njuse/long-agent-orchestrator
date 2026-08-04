@@ -779,3 +779,139 @@ def test_reserved_evidence_continues_after_existing_evidence(
         "EVID-000001",
         "EVID-000002",
     )
+
+def test_execution_source_provenance_round_trip(
+    tmp_path: Path,
+) -> None:
+    task = tmp_path / "task"
+
+    created = persist_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        requirement_id="REQ-001",
+        requirement_revision_id=(
+            "REQREV-000001"
+        ),
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        producer="task_auditor",
+        evidence_type=(
+            "runtime_interaction"
+        ),
+        result="supports",
+        created_at=(
+            "2026-08-04T12:00:00+00:00"
+        ),
+        summary=(
+            "Observed controlled execution."
+        ),
+        source_execution_id=(
+            "EXEC-000001"
+        ),
+    )
+
+    assert (
+        created.source_execution_id
+        == "EXEC-000001"
+    )
+
+    loaded = load_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        evidence_id=(
+            created.evidence_id
+        ),
+    )
+
+    assert (
+        loaded.source_execution_id
+        == "EXEC-000001"
+    )
+
+
+def test_reserved_evidence_preserves_execution_source(
+    tmp_path: Path,
+) -> None:
+    task = tmp_path / "task"
+
+    created = persist_reserved_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        evidence_id="EVID-000001",
+        requirement_id="REQ-001",
+        requirement_revision_id=(
+            "REQREV-000001"
+        ),
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        producer="task_auditor",
+        evidence_type=(
+            "test_execution"
+        ),
+        result="supports",
+        created_at=(
+            "2026-08-04T12:00:00+00:00"
+        ),
+        summary=(
+            "Observed controlled test."
+        ),
+        source_execution_id=(
+            "EXEC-000123"
+        ),
+    )
+
+    assert (
+        created.source_execution_id
+        == "EXEC-000123"
+    )
+
+
+def test_evidence_without_execution_source_remains_valid(
+    tmp_path: Path,
+) -> None:
+    created = _persist(
+        tmp_path / "task"
+    )
+
+    assert (
+        created.source_execution_id
+        is None
+    )
+
+
+def test_execution_source_requires_exec_identity_format(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(
+        EvidenceSchemaError,
+        match="source_execution_id",
+    ):
+        persist_evidence(
+            task_directory=(
+                tmp_path / "task"
+            ),
+            audit_cycle=1,
+            requirement_id="REQ-001",
+            requirement_revision_id=(
+                "REQREV-000001"
+            ),
+            project_snapshot_id=(
+                "SNAP-000001"
+            ),
+            producer="task_auditor",
+            evidence_type=(
+                "runtime_interaction"
+            ),
+            result="supports",
+            created_at=(
+                "2026-08-04T12:00:00+00:00"
+            ),
+            summary=(
+                "Invalid provenance."
+            ),
+            source_execution_id=(
+                "EXEC-bad"
+            ),
+        )
