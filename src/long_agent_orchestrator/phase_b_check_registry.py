@@ -675,3 +675,187 @@ def register_phase_b_added_check(
     )
 
     return document
+
+
+
+def persist_reserved_phase_b_added_check(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    check_id: str,
+    requirement_id: str,
+    check_spec: CandidateCheckSpec,
+) -> PhaseBAddedCheckDocument:
+    """Persist one Controller-reserved Phase B-added Check identity.
+
+    This API is for durable transaction reconciliation.
+
+    The Check ID is not allocated here. It must already have been frozen in a
+    durable transaction intent, and it must equal the exact next contiguous
+    Check identity after the Phase A plan and existing Phase B-added Checks.
+
+    The surrounding task-level Controller lock must remain held from durable
+    reservation through this persistence call.
+    """
+    context = load_audit_context(
+        task_directory=task_directory,
+        audit_cycle=audit_cycle,
+    )
+
+    plan = load_audit_plan(
+        task_directory=task_directory,
+        audit_cycle=audit_cycle,
+        expected_task_id=(
+            expected_task_id
+        ),
+    )
+
+    requirements = (
+        parse_frozen_requirement_revision(
+            task_directory=task_directory,
+            requirement_revision_id=(
+                context
+                .requirement_revision_id
+            ),
+        )
+    )
+
+    requirement = requirements.get(
+        requirement_id
+    )
+
+    if requirement is None:
+        raise PhaseBCheckValidationError(
+            "unknown Requirement ID for "
+            "Phase B-added Check: "
+            f"{requirement_id}"
+        )
+
+    issues = (
+        validate_check_spec_against_requirement(
+            requirement_id=(
+                requirement_id
+            ),
+            check_number=1,
+            check=check_spec,
+            requirement=requirement,
+        )
+    )
+
+    if issues:
+        raise PhaseBCheckValidationError(
+            "Phase B-added Check clause "
+            "validation failed",
+            issues=issues,
+        )
+
+    existing = (
+        list_phase_b_added_checks(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
+    )
+
+    next_number = (
+        len(
+            _phase_a_check_ids(
+                plan
+            )
+        )
+        + len(
+            existing
+        )
+        + 1
+    )
+
+    if next_number > 999999:
+        raise PhaseBCheckRegistryError(
+            "Check ID space exhausted"
+        )
+
+    expected_check_id = (
+        f"CHK-{next_number:06d}"
+    )
+
+    if (
+        check_id
+        != expected_check_id
+    ):
+        raise PhaseBCheckConflictError(
+            "reserved check_id must be "
+            "the exact next contiguous "
+            "Phase B Check identity: "
+            f"expected {expected_check_id}, "
+            f"got {check_id}"
+        )
+
+    try:
+        document = (
+            PhaseBAddedCheckDocument(
+                schema_version=(
+                    SCHEMA_VERSION
+                ),
+                task_id=plan.task_id,
+                audit_cycle=audit_cycle,
+                requirement_revision_id=(
+                    context
+                    .requirement_revision_id
+                ),
+                project_snapshot_id=(
+                    context
+                    .project_snapshot_id
+                ),
+                check_id=check_id,
+                requirement_id=(
+                    requirement_id
+                ),
+                origin="phase_b_added",
+                check_spec=check_spec,
+            )
+        )
+    except ValidationError as exc:
+        raise PhaseBCheckSchemaError(
+            str(
+                exc
+            )
+        ) from exc
+
+    _validate_document_context(
+        task_directory=task_directory,
+        expected_task_id=(
+            expected_task_id
+        ),
+        document=document,
+    )
+
+    target = (
+        phase_b_added_check_path(
+            task_directory,
+            audit_cycle=(
+                audit_cycle
+            ),
+            check_id=check_id,
+        )
+    )
+
+    if target.exists():
+        raise PhaseBCheckConflictError(
+            "Phase B-added Check registration "
+            "is immutable and already exists: "
+            f"{target}"
+        )
+
+    atomic_write_json(
+        target,
+        document.model_dump(
+            mode="json"
+        ),
+    )
+
+    return document

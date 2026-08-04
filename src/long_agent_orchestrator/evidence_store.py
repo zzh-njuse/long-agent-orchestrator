@@ -465,6 +465,109 @@ def persist_evidence(
     return document
 
 
+def persist_reserved_evidence(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    evidence_id: str,
+    requirement_id: str,
+    requirement_revision_id: str,
+    project_snapshot_id: str,
+    producer: EvidenceProducer,
+    evidence_type: EvidenceType,
+    result: EvidenceResult,
+    created_at: str,
+    summary: str,
+    details: dict[str, JsonValue] | None = None,
+    artifacts: list[str] | tuple[str, ...] | None = None,
+) -> EvidenceDocument:
+    """Persist one Controller-reserved Evidence identity.
+
+    This API is for durable transaction reconciliation.
+
+    Unlike ``persist_evidence()``, it never chooses a new identity.
+
+    The supplied identity must be exactly the next task-global Evidence ID.
+    The surrounding task-level Controller lock must remain held from durable
+    reservation through this persistence call.
+    """
+    expected_evidence_id = (
+        _next_evidence_id(
+            task_directory
+        )
+    )
+
+    if (
+        evidence_id
+        != expected_evidence_id
+    ):
+        raise EvidenceConflictError(
+            "reserved evidence_id must be "
+            "the exact next task-global "
+            "Evidence identity: "
+            f"expected {expected_evidence_id}, "
+            f"got {evidence_id}"
+        )
+
+    try:
+        document = EvidenceDocument(
+            schema_version=SCHEMA_VERSION,
+            evidence_id=evidence_id,
+            audit_cycle=audit_cycle,
+            requirement_id=requirement_id,
+            requirement_revision_id=(
+                requirement_revision_id
+            ),
+            project_snapshot_id=(
+                project_snapshot_id
+            ),
+            producer=producer,
+            type=evidence_type,
+            result=result,
+            created_at=created_at,
+            summary=summary,
+            details=(
+                {}
+                if details is None
+                else details
+            ),
+            artifacts=(
+                []
+                if artifacts is None
+                else list(
+                    artifacts
+                )
+            ),
+        )
+    except ValidationError as exc:
+        raise EvidenceSchemaError(
+            str(
+                exc
+            )
+        ) from exc
+
+    target = evidence_path(
+        task_directory,
+        audit_cycle=audit_cycle,
+        evidence_id=evidence_id,
+    )
+
+    if target.exists():
+        raise EvidenceConflictError(
+            "Evidence is immutable and target "
+            f"already exists: {target}"
+        )
+
+    atomic_write_json(
+        target,
+        document.model_dump(
+            mode="json"
+        ),
+    )
+
+    return document
+
+
 def load_evidence(
     *,
     task_directory: Path,

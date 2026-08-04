@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from long_agent_orchestrator.evidence_store import (
+    EvidenceConflictError,
     EvidenceSchemaError,
     EvidenceStoreIntegrityError,
     audit_cycle_directory,
@@ -14,6 +15,7 @@ from long_agent_orchestrator.evidence_store import (
     load_evidence,
     next_evidence_id,
     persist_evidence,
+    persist_reserved_evidence,
 )
 
 
@@ -648,3 +650,132 @@ def test_next_evidence_id_preview_does_not_persist(
         task_directory=task,
         audit_cycle=1,
     ) == ()
+
+
+
+def test_reserved_evidence_persists_exact_next_identity(
+    tmp_path: Path,
+) -> None:
+    task = tmp_path / "task"
+
+    created = persist_reserved_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        evidence_id="EVID-000001",
+        requirement_id="REQ-001",
+        requirement_revision_id=(
+            "REQREV-000001"
+        ),
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        producer="task_auditor",
+        evidence_type=(
+            "static_inspection"
+        ),
+        result="supports",
+        created_at=(
+            "2026-08-04T12:00:00+00:00"
+        ),
+        summary=(
+            "Reserved Evidence."
+        ),
+    )
+
+    assert (
+        created.evidence_id
+        == "EVID-000001"
+    )
+
+    assert (
+        next_evidence_id(
+            task
+        )
+        == "EVID-000002"
+    )
+
+
+def test_reserved_evidence_rejects_non_next_identity(
+    tmp_path: Path,
+) -> None:
+    task = tmp_path / "task"
+
+    with pytest.raises(
+        EvidenceConflictError,
+        match=(
+            "exact next task-global "
+            "Evidence identity"
+        ),
+    ):
+        persist_reserved_evidence(
+            task_directory=task,
+            audit_cycle=1,
+            evidence_id=(
+                "EVID-000002"
+            ),
+            requirement_id="REQ-001",
+            requirement_revision_id=(
+                "REQREV-000001"
+            ),
+            project_snapshot_id=(
+                "SNAP-000001"
+            ),
+            producer="task_auditor",
+            evidence_type=(
+                "static_inspection"
+            ),
+            result="supports",
+            created_at=(
+                "2026-08-04T12:00:00+00:00"
+            ),
+            summary=(
+                "Wrong reservation."
+            ),
+        )
+
+    assert list_evidence(
+        task_directory=task,
+        audit_cycle=1,
+    ) == ()
+
+
+def test_reserved_evidence_continues_after_existing_evidence(
+    tmp_path: Path,
+) -> None:
+    task = tmp_path / "task"
+
+    first = _persist(
+        task
+    )
+
+    second = persist_reserved_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        evidence_id="EVID-000002",
+        requirement_id="REQ-001",
+        requirement_revision_id=(
+            "REQREV-000001"
+        ),
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        producer="task_auditor",
+        evidence_type=(
+            "static_inspection"
+        ),
+        result="supports",
+        created_at=(
+            "2026-08-04T12:01:00+00:00"
+        ),
+        summary=(
+            "Second Evidence."
+        ),
+    )
+
+    assert (
+        first.evidence_id,
+        second.evidence_id,
+    ) == (
+        "EVID-000001",
+        "EVID-000002",
+    )

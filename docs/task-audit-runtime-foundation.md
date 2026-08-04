@@ -1820,6 +1820,24 @@ The next bounded goal is Phase 3D-1b-2b:
 
 The reconciler must be idempotent.
 
+Reserved identities are now a separate Controller persistence boundary.
+
+For transaction reconciliation:
+
+    persist_reserved_phase_b_added_check(...)
+        accepts the exact CHK identity frozen by PBTXN
+
+    persist_reserved_evidence(...)
+        accepts the exact EVID identity frozen by PBTXN
+
+Neither API may silently allocate a replacement identity.
+
+A reserved identity must equal the exact next legal identity in its existing
+authoritative sequence. A mismatch fails closed.
+
+The normal non-transaction APIs retain their existing automatic allocation
+behavior for callers outside the transaction reconciler.
+
 For each planned write:
 
     artifact absent

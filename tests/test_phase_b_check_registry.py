@@ -17,10 +17,12 @@ from long_agent_orchestrator.audit_runtime import (
     create_audit_context,
 )
 from long_agent_orchestrator.phase_b_check_registry import (
+    PhaseBCheckConflictError,
     PhaseBCheckIntegrityError,
     PhaseBCheckValidationError,
     list_phase_b_added_checks,
     load_phase_b_added_check,
+    persist_reserved_phase_b_added_check,
     phase_b_added_check_path,
     register_phase_b_added_check,
 )
@@ -621,3 +623,134 @@ def test_added_check_sequence_gap_is_integrity_error(
             audit_cycle=1,
             expected_task_id="task-1",
         )
+
+
+
+def test_reserved_phase_b_check_persists_exact_next_identity(
+    tmp_path: Path,
+) -> None:
+    task = _setup_cycle(
+        tmp_path
+    )
+
+    created = (
+        persist_reserved_phase_b_added_check(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-000004",
+            requirement_id="REQ-001",
+            check_spec=_added_spec(),
+        )
+    )
+
+    assert (
+        created.check_id
+        == "CHK-000004"
+    )
+
+    assert tuple(
+        item.check_id
+        for item in (
+            list_phase_b_added_checks(
+                task_directory=task,
+                audit_cycle=1,
+                expected_task_id=(
+                    "task-1"
+                ),
+            )
+        )
+    ) == (
+        "CHK-000004",
+    )
+
+
+def test_reserved_phase_b_check_rejects_non_next_identity(
+    tmp_path: Path,
+) -> None:
+    task = _setup_cycle(
+        tmp_path
+    )
+
+    with pytest.raises(
+        PhaseBCheckConflictError,
+        match=(
+            "exact next contiguous "
+            "Phase B Check identity"
+        ),
+    ):
+        persist_reserved_phase_b_added_check(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-000005",
+            requirement_id="REQ-001",
+            check_spec=_added_spec(),
+        )
+
+    assert (
+        list_phase_b_added_checks(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+        )
+        == ()
+    )
+
+
+def test_reserved_phase_b_checks_remain_contiguous(
+    tmp_path: Path,
+) -> None:
+    task = _setup_cycle(
+        tmp_path
+    )
+
+    first = (
+        persist_reserved_phase_b_added_check(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-000004",
+            requirement_id="REQ-001",
+            check_spec=_added_spec(),
+        )
+    )
+
+    second = (
+        persist_reserved_phase_b_added_check(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            check_id="CHK-000005",
+            requirement_id="REQ-001",
+            check_spec=(
+                CandidateCheckSpec(
+                    covers=(
+                        "FAIL-1",
+                    ),
+                    applies_preconditions=(
+                        "PRE-1",
+                    ),
+                    verification_constraints=(
+                        "VC-1",
+                    ),
+                    role="challenge",
+                    preferred_method=(
+                        "static_inspection"
+                    ),
+                    intent=(
+                        "Inspect another "
+                        "implementation-discovered path."
+                    ),
+                )
+            ),
+        )
+    )
+
+    assert (
+        first.check_id,
+        second.check_id,
+    ) == (
+        "CHK-000004",
+        "CHK-000005",
+    )
