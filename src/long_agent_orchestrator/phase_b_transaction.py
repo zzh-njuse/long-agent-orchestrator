@@ -18,13 +18,12 @@ oriented:
 An intent without a commit marker is an incomplete transaction. Ordinary Phase
 B processing must fail closed until that transaction is reconciled.
 
-This module does not create Phase B Checks, Evidence, or Check Results.
+Reconciliation creates or reuses exactly the artifacts and controlled
+executions frozen by the durable transaction intent.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,6 +38,9 @@ from pydantic import (
     model_validator,
 )
 
+from long_agent_orchestrator.audit_execution_workspace import (
+    audit_execution_workspace_path,
+)
 from long_agent_orchestrator.audit_plan import (
     AuditPlanDocument,
     load_audit_plan,
@@ -56,13 +58,25 @@ from long_agent_orchestrator.check_result import (
     persist_check_result,
 )
 from long_agent_orchestrator.controlled_execution_provenance import (
+    ControlledExecutionProvenanceDocument,
+    execution_provenance_path,
+    load_execution_provenance,
     next_execution_id,
+)
+from long_agent_orchestrator.controlled_execution_service import (
+    execute_candidate_controlled_request,
 )
 from long_agent_orchestrator.evidence_store import (
     evidence_path,
     load_evidence,
     next_evidence_id,
     persist_reserved_evidence,
+)
+from long_agent_orchestrator.phase_b_candidate_digest import (
+    candidate_phase_b_turn_digest,
+)
+from long_agent_orchestrator.phase_b_candidate_digest import (
+    canonical_phase_b_payload_digest as _canonical_digest,
 )
 from long_agent_orchestrator.phase_b_check_registry import (
     list_phase_b_added_checks,
@@ -198,37 +212,6 @@ def _validate_timestamp(
         raise ValueError(
             f"{field_name} must include timezone information"
         )
-
-
-def _canonical_digest(
-    payload: object,
-) -> str:
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(
-            ",",
-            ":",
-        ),
-    ).encode(
-        "utf-8"
-    )
-
-    return hashlib.sha256(
-        encoded
-    ).hexdigest()
-
-
-def candidate_phase_b_turn_digest(
-    turn: CandidatePhaseBTurn,
-) -> str:
-    """Return the deterministic digest of one exact candidate Phase B turn."""
-    return _canonical_digest(
-        turn.model_dump(
-            mode="json"
-        )
-    )
 
 
 class PhaseBPlannedWrite(
@@ -2216,11 +2199,28 @@ def commit_phase_b_transaction(
         ),
     )
 
-    if state.intent.planned_executions:
-        raise PhaseBControlledExecutionPendingError(
-            "cannot commit Phase B transaction "
-            "while controlled executions are pending"
+    for planned_execution in (
+        state.intent.planned_executions
+    ):
+        document = (
+            _load_matching_planned_execution(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                intent=state.intent,
+                planned_execution=(
+                    planned_execution
+                ),
+            )
         )
+
+        if document is None:
+            raise PhaseBControlledExecutionPendingError(
+                "missing reserved controlled "
+                "execution provenance: "
+                f"{planned_execution.execution_id}"
+            )
 
     for write in (
         state.intent.planned_writes
@@ -2314,6 +2314,16 @@ class PhaseBTransactionReconcileResult:
 
     transaction: PhaseBTransactionState
 
+    created_execution_ids: tuple[
+        str,
+        ...
+    ]
+
+    reused_execution_ids: tuple[
+        str,
+        ...
+    ]
+
     created_artifact_ids: tuple[
         str,
         ...
@@ -2325,6 +2335,226 @@ class PhaseBTransactionReconcileResult:
     ]
 
     commit_created: bool
+
+
+def _validate_planned_execution_candidate_binding(
+    *,
+    intent: PhaseBTransactionIntent,
+    planned_execution: PhaseBPlannedExecution,
+) -> None:
+    """Revalidate one durable EXEC reservation against the stored candidate."""
+
+    index = (
+        planned_execution
+        .source_action_index
+        - 1
+    )
+
+    if (
+        index < 0
+        or index
+        >= len(
+            intent
+            .candidate_turn
+            .execution_requests
+        )
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "planned execution references "
+            "missing candidate action"
+        )
+
+    request = (
+        intent
+        .candidate_turn
+        .execution_requests[
+            index
+        ]
+    )
+
+    if (
+        request.check_id
+        != planned_execution.check_id
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "planned execution Check does "
+            "not match candidate action"
+        )
+
+    actual_digest = (
+        _canonical_digest(
+            request.model_dump(
+                mode="json"
+            )
+        )
+    )
+
+    if (
+        actual_digest
+        != planned_execution
+        .candidate_payload_digest
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "planned execution candidate "
+            "payload digest does not match "
+            "stored candidate action"
+        )
+
+
+def _validate_execution_document(
+    *,
+    intent: PhaseBTransactionIntent,
+    planned_execution: PhaseBPlannedExecution,
+    document: ControlledExecutionProvenanceDocument,
+) -> None:
+    """Require one immutable EXEC fact to match its durable PBTXN reservation."""
+
+    _validate_planned_execution_candidate_binding(
+        intent=intent,
+        planned_execution=(
+            planned_execution
+        ),
+    )
+
+    request = (
+        intent
+        .candidate_turn
+        .execution_requests[
+            planned_execution
+            .source_action_index
+            - 1
+        ]
+    )
+
+    expected = (
+        planned_execution.execution_id,
+        intent.task_id,
+        intent.audit_cycle,
+        intent.requirement_revision_id,
+        intent.project_snapshot_id,
+        planned_execution.requirement_id,
+        planned_execution.check_id,
+        intent.candidate_digest,
+        planned_execution
+        .source_action_index,
+        request.request,
+        request.requested_method,
+        request.argv,
+    )
+
+    actual = (
+        document.execution_id,
+        document.task_id,
+        document.audit_cycle,
+        document.requirement_revision_id,
+        document.project_snapshot_id,
+        document.requirement_id,
+        document.check_id,
+        document.candidate_digest,
+        document.execution_request_index,
+        document.candidate_request,
+        document.requested_method,
+        document.requested_argv,
+    )
+
+    if actual != expected:
+        raise PhaseBTransactionIntegrityError(
+            "controlled execution provenance "
+            "does not match transaction intent: "
+            f"{planned_execution.execution_id}"
+        )
+
+
+def _load_matching_planned_execution(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    intent: PhaseBTransactionIntent,
+    planned_execution: PhaseBPlannedExecution,
+) -> (
+    ControlledExecutionProvenanceDocument
+    | None
+):
+    path = execution_provenance_path(
+        task_directory,
+        audit_cycle=audit_cycle,
+        execution_id=(
+            planned_execution
+            .execution_id
+        ),
+    )
+
+    if not path.exists():
+        return None
+
+    document = (
+        load_execution_provenance(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            execution_id=(
+                planned_execution
+                .execution_id
+            ),
+        )
+    )
+
+    _validate_execution_document(
+        intent=intent,
+        planned_execution=(
+            planned_execution
+        ),
+        document=document,
+    )
+
+    return document
+
+
+def _assert_execution_workspace_recoverable(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+) -> None:
+    """Reject ambiguous recovery after execution may already have occurred."""
+
+    workspace = (
+        audit_execution_workspace_path(
+            task_directory,
+            audit_cycle,
+        )
+    )
+
+    if workspace.is_symlink():
+        raise PhaseBTransactionIntegrityError(
+            "controlled execution workspace "
+            "became a symlink"
+        )
+
+    if not workspace.exists():
+        return
+
+    if not workspace.is_dir():
+        raise PhaseBTransactionIntegrityError(
+            "controlled execution workspace "
+            "is not a directory"
+        )
+
+    try:
+        has_contents = any(
+            workspace.iterdir()
+        )
+    except OSError as exc:
+        raise PhaseBTransactionIntegrityError(
+            "cannot inspect controlled "
+            "execution workspace"
+        ) from exc
+
+    if has_contents:
+        raise PhaseBTransactionIntegrityError(
+            "unresolved controlled execution "
+            "workspace contains residual state"
+        )
 
 
 def _validate_planned_write_candidate_binding(
@@ -2734,14 +2964,17 @@ def reconcile_phase_b_transaction(
     intent = state.intent
 
 
-    if intent.planned_executions:
-        raise PhaseBControlledExecutionPendingError(
-            "controlled execution reconciliation "
-            "is not available yet"
+    # Validate the complete durable action plan before execution or writes.
+    for planned_execution in (
+        intent.planned_executions
+    ):
+        _validate_planned_execution_candidate_binding(
+            intent=intent,
+            planned_execution=(
+                planned_execution
+            ),
         )
 
-    # Validate the complete durable write plan before touching any missing
-    # authoritative artifact.
     for write in (
         intent.planned_writes
     ):
@@ -2760,6 +2993,109 @@ def reconcile_phase_b_transaction(
         audit_cycle=audit_cycle,
         intent=intent,
     )
+
+    created_executions: list[
+        str
+    ] = []
+
+    reused_executions: list[
+        str
+    ] = []
+
+    for planned_execution in (
+        intent.planned_executions
+    ):
+        existing_execution = (
+            _load_matching_planned_execution(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                intent=intent,
+                planned_execution=(
+                    planned_execution
+                ),
+            )
+        )
+
+        if existing_execution is not None:
+            reused_executions.append(
+                planned_execution
+                .execution_id
+            )
+            continue
+
+        # A residual workspace is ambiguous only when reconciliation
+        # would otherwise start an execution whose provenance is absent.
+        # Matching immutable EXEC provenance is safe to reuse without rerun.
+        _assert_execution_workspace_recoverable(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+        )
+
+        # An EXEC is a factual side effect. Re-check the frozen product
+        # immediately before starting each absent reserved execution.
+        _assert_reconcile_snapshot_current(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            intent=intent,
+        )
+
+        execute_candidate_controlled_request(
+            repository_path=(
+                repository_path
+            ),
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            turn=(
+                intent.candidate_turn
+            ),
+            execution_request_index=(
+                planned_execution
+                .source_action_index
+            ),
+            expected_execution_id=(
+                planned_execution
+                .execution_id
+            ),
+        )
+
+        persisted_execution = (
+            _load_matching_planned_execution(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                intent=intent,
+                planned_execution=(
+                    planned_execution
+                ),
+            )
+        )
+
+        if persisted_execution is None:
+            raise PhaseBTransactionIntegrityError(
+                "controlled execution service "
+                "returned without durable provenance: "
+                f"{planned_execution.execution_id}"
+            )
+
+        created_executions.append(
+            planned_execution
+            .execution_id
+        )
 
     created: list[
         str
@@ -2897,6 +3233,16 @@ def reconcile_phase_b_transaction(
         PhaseBTransactionReconcileResult(
             transaction=(
                 final_state
+            ),
+            created_execution_ids=(
+                tuple(
+                    created_executions
+                )
+            ),
+            reused_execution_ids=(
+                tuple(
+                    reused_executions
+                )
             ),
             created_artifact_ids=(
                 tuple(

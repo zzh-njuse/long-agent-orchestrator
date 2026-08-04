@@ -18,7 +18,6 @@ This is deliberately not yet the Phase B orchestration loop.
 
 It does not:
 
-- remove the Phase B preflight execution gate;
 - create Evidence;
 - create an executed Check Result;
 - interpret Requirement semantics;
@@ -63,6 +62,9 @@ from long_agent_orchestrator.controlled_execution_provenance import (
     next_execution_id,
     persist_execution_provenance,
 )
+from long_agent_orchestrator.phase_b_candidate_digest import (
+    candidate_phase_b_turn_digest,
+)
 from long_agent_orchestrator.phase_b_check_registry import (
     PhaseBAddedCheckDocument,
     list_phase_b_added_checks,
@@ -70,9 +72,6 @@ from long_agent_orchestrator.phase_b_check_registry import (
 from long_agent_orchestrator.phase_b_protocol import (
     CandidateControlledExecutionRequest,
     CandidatePhaseBTurn,
-)
-from long_agent_orchestrator.phase_b_transaction import (
-    candidate_phase_b_turn_digest,
 )
 
 _DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -277,6 +276,7 @@ def execute_candidate_controlled_request(
     expected_task_id: str,
     turn: CandidatePhaseBTurn,
     execution_request_index: int,
+    expected_execution_id: str,
     timeout_seconds: float = (_DEFAULT_TIMEOUT_SECONDS),
     max_output_characters: int = (_DEFAULT_MAX_OUTPUT_CHARACTERS),
 ) -> ControlledExecutionProvenanceDocument:
@@ -284,6 +284,9 @@ def execute_candidate_controlled_request(
 
     ``execution_request_index`` is 1-based and binds the resulting EXEC record
     to the exact request position inside the exact CandidatePhaseBTurn.
+
+    ``expected_execution_id`` is owned by the durable Controller transaction.
+    This service never allocates a different identity for the request.
 
     A command failure or timeout is a factual execution outcome and is persisted
     as provenance rather than raised as a service error.
@@ -333,11 +336,32 @@ def execute_candidate_controlled_request(
             f"cannot execute an already-finalized Check: {request.check_id}"
         )
 
-    approved = approve_controlled_execution_argv(request.argv)
+    next_persistable_execution_id = (
+        next_execution_id(
+            task_directory
+        )
+    )
 
-    execution_id = next_execution_id(task_directory)
+    if (
+        expected_execution_id
+        != next_persistable_execution_id
+    ):
+        raise ControlledExecutionBindingError(
+            "reserved execution_id is not "
+            "the next persistable EXEC identity: "
+            f"expected {next_persistable_execution_id}, "
+            f"got {expected_execution_id}"
+        )
 
-    candidate_digest = candidate_phase_b_turn_digest(turn)
+    approved = approve_controlled_execution_argv(
+        request.argv
+    )
+
+    candidate_digest = (
+        candidate_phase_b_turn_digest(
+            turn
+        )
+    )
 
     workspace = materialize_audit_execution_workspace(
         task_directory=task_directory,
@@ -378,7 +402,9 @@ def execute_candidate_controlled_request(
 
     document = ControlledExecutionProvenanceDocument(
         schema_version=1,
-        execution_id=execution_id,
+        execution_id=(
+            expected_execution_id
+        ),
         task_id=plan.task_id,
         audit_cycle=audit_cycle,
         requirement_revision_id=(context.requirement_revision_id),

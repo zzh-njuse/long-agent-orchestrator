@@ -292,6 +292,218 @@ def _execution_turn_and_preflight(
     return turn, preflight
 
 
+def _matching_execution_document(
+    intent: object,
+    planned_execution: object,
+    *,
+    candidate_request: str | None = None,
+) -> object:
+    request = (
+        intent.candidate_turn
+        .execution_requests[
+            planned_execution
+            .source_action_index
+            - 1
+        ]
+    )
+
+    return SimpleNamespace(
+        execution_id=(
+            planned_execution
+            .execution_id
+        ),
+        task_id=(
+            intent.task_id
+        ),
+        audit_cycle=(
+            intent.audit_cycle
+        ),
+        requirement_revision_id=(
+            intent
+            .requirement_revision_id
+        ),
+        project_snapshot_id=(
+            intent
+            .project_snapshot_id
+        ),
+        requirement_id=(
+            planned_execution
+            .requirement_id
+        ),
+        check_id=(
+            planned_execution
+            .check_id
+        ),
+        candidate_digest=(
+            intent.candidate_digest
+        ),
+        execution_request_index=(
+            planned_execution
+            .source_action_index
+        ),
+        candidate_request=(
+            request.request
+            if candidate_request is None
+            else candidate_request
+        ),
+        requested_method=(
+            request.requested_method
+        ),
+        requested_argv=(
+            request.argv
+        ),
+    )
+
+
+def _install_fake_execution_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    task: Path,
+    intent: object,
+) -> tuple[
+    dict[
+        str,
+        object,
+    ],
+    list[
+        str,
+    ],
+]:
+    documents: dict[
+        str,
+        object,
+    ] = {}
+
+    calls: list[
+        str
+    ] = []
+
+    def provenance_path(
+        task_directory: Path,
+        *,
+        audit_cycle: int,
+        execution_id: str,
+    ) -> Path:
+        assert task_directory == task
+
+        return (
+            task
+            / "audit"
+            / f"cycle-{audit_cycle:03d}"
+            / "executions"
+            / f"{execution_id}.json"
+        )
+
+    monkeypatch.setattr(
+        transaction,
+        "execution_provenance_path",
+        provenance_path,
+    )
+
+    def load_execution(
+        *,
+        task_directory: Path,
+        audit_cycle: int,
+        execution_id: str,
+    ) -> object:
+        assert task_directory == task
+        assert audit_cycle == (
+            intent.audit_cycle
+        )
+
+        return documents[
+            execution_id
+        ]
+
+    monkeypatch.setattr(
+        transaction,
+        "load_execution_provenance",
+        load_execution,
+    )
+
+    def execute(
+        **kwargs: object,
+    ) -> object:
+        source_index = int(
+            kwargs[
+                "execution_request_index"
+            ]
+        )
+
+        planned_execution = (
+            intent
+            .planned_executions[
+                source_index
+                - 1
+            ]
+        )
+
+        assert (
+            kwargs[
+                "expected_execution_id"
+            ]
+            == planned_execution
+            .execution_id
+        )
+
+        assert (
+            kwargs[
+                "turn"
+            ]
+            == intent.candidate_turn
+        )
+
+        document = (
+            _matching_execution_document(
+                intent,
+                planned_execution,
+            )
+        )
+
+        documents[
+            planned_execution
+            .execution_id
+        ] = document
+
+        target = provenance_path(
+            task,
+            audit_cycle=(
+                intent.audit_cycle
+            ),
+            execution_id=(
+                planned_execution
+                .execution_id
+            ),
+        )
+
+        target.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        target.write_text(
+            "{}\n",
+            encoding="utf-8",
+        )
+
+        calls.append(
+            planned_execution
+            .execution_id
+        )
+
+        return document
+
+    monkeypatch.setattr(
+        transaction,
+        "execute_candidate_controlled_request",
+        execute,
+    )
+
+    return (
+        documents,
+        calls,
+    )
+
+
 def test_candidate_digest_is_deterministic(
 ) -> None:
     turn, _ = (
@@ -632,7 +844,7 @@ def test_execution_reservation_is_task_global_across_audit_cycles(
     )
 
 
-def test_pending_execution_blocks_reconcile_and_commit(
+def test_direct_commit_requires_reserved_execution_provenance(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -661,8 +873,209 @@ def test_pending_execution_blocks_reconcile_and_commit(
     with pytest.raises(
         PhaseBControlledExecutionPendingError,
         match=(
-            "controlled execution "
-            "reconciliation"
+            "missing reserved controlled "
+            "execution provenance"
+        ),
+    ):
+        commit_phase_b_transaction(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+
+
+def test_reconcile_executes_reserved_execution_then_reuses_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _execution_turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    (
+        _documents,
+        calls,
+    ) = _install_fake_execution_runtime(
+        monkeypatch,
+        task,
+        intent,
+    )
+
+    first = (
+        transaction
+        .reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    assert calls == [
+        "EXEC-000001",
+    ]
+
+    assert (
+        first.created_execution_ids
+        == (
+            "EXEC-000001",
+        )
+    )
+
+    assert (
+        first.reused_execution_ids
+        == ()
+    )
+
+    assert (
+        first.created_artifact_ids
+        == ()
+    )
+
+    assert (
+        first.transaction.committed
+        is True
+    )
+
+    calls.clear()
+
+    second = (
+        transaction
+        .reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    assert calls == []
+
+    assert (
+        second.created_execution_ids
+        == ()
+    )
+
+    assert (
+        second.reused_execution_ids
+        == (
+            "EXEC-000001",
+        )
+    )
+
+    assert (
+        second.commit_created
+        is False
+    )
+
+
+def test_reconcile_rejects_conflicting_existing_execution_without_rerun(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _execution_turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    (
+        documents,
+        calls,
+    ) = _install_fake_execution_runtime(
+        monkeypatch,
+        task,
+        intent,
+    )
+
+    planned_execution = (
+        intent.planned_executions[
+            0
+        ]
+    )
+
+    documents[
+        planned_execution
+        .execution_id
+    ] = (
+        _matching_execution_document(
+            intent,
+            planned_execution,
+            candidate_request=(
+                "conflicting request"
+            ),
+        )
+    )
+
+    path = (
+        transaction
+        .execution_provenance_path(
+            task,
+            audit_cycle=1,
+            execution_id=(
+                planned_execution
+                .execution_id
+            ),
+        )
+    )
+
+    path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    path.write_text(
+        "{}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        PhaseBTransactionIntegrityError,
+        match=(
+            "does not match transaction intent"
         ),
     ):
         transaction.reconcile_phase_b_transaction(
@@ -675,14 +1088,190 @@ def test_pending_execution_blocks_reconcile_and_commit(
             ),
         )
 
+    assert calls == []
+
+
+def test_reconcile_reuses_matching_execution_despite_residual_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _execution_turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    (
+        documents,
+        calls,
+    ) = _install_fake_execution_runtime(
+        monkeypatch,
+        task,
+        intent,
+    )
+
+    planned_execution = (
+        intent.planned_executions[
+            0
+        ]
+    )
+
+    documents[
+        planned_execution
+        .execution_id
+    ] = (
+        _matching_execution_document(
+            intent,
+            planned_execution,
+        )
+    )
+
+    provenance_path = (
+        transaction
+        .execution_provenance_path(
+            task,
+            audit_cycle=1,
+            execution_id=(
+                planned_execution
+                .execution_id
+            ),
+        )
+    )
+
+    provenance_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    provenance_path.write_text(
+        "{}\n",
+        encoding="utf-8",
+    )
+
+    workspace = (
+        task
+        / "audit"
+        / "cycle-001"
+        / "phase-b-execution-workspace"
+    )
+
+    workspace.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    (
+        workspace
+        / "residual-after-durable-provenance"
+    ).write_text(
+        "cleanup did not complete\n",
+        encoding="utf-8",
+    )
+
+    result = (
+        transaction
+        .reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    assert calls == []
+
+    assert (
+        result.created_execution_ids
+        == ()
+    )
+
+    assert (
+        result.reused_execution_ids
+        == (
+            "EXEC-000001",
+        )
+    )
+
+    assert (
+        result.transaction.committed
+        is True
+    )
+
+
+def test_reconcile_residual_execution_workspace_fails_closed_before_rerun(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _execution_turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    workspace = (
+        task
+        / "audit"
+        / "cycle-001"
+        / "phase-b-execution-workspace"
+    )
+
+    workspace.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    (
+        workspace
+        / "ambiguous-execution-state"
+    ).write_text(
+        "execution may already have occurred\n",
+        encoding="utf-8",
+    )
+
     with pytest.raises(
-        PhaseBControlledExecutionPendingError,
+        PhaseBTransactionIntegrityError,
         match=(
-            "controlled executions "
-            "are pending"
+            "unresolved controlled execution "
+            "workspace"
         ),
     ):
-        commit_phase_b_transaction(
+        transaction.reconcile_phase_b_transaction(
+            repository_path=repository,
             task_directory=task,
             audit_cycle=1,
             expected_task_id="task-1",
@@ -691,15 +1280,6 @@ def test_pending_execution_blocks_reconcile_and_commit(
             ),
         )
 
-    assert not (
-        phase_b_transaction_commit_path(
-            task,
-            audit_cycle=1,
-            transaction_id=(
-                intent.transaction_id
-            ),
-        )
-    ).exists()
 
 
 def test_incomplete_transaction_blocks_next_intent(

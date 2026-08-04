@@ -2838,7 +2838,38 @@ Execution reservations are deliberately separate from `planned_writes`.
 An EXEC record contains factual runtime output and therefore cannot be modeled
 as a deterministic precomputed CHK/EVID/Check Result write.
 
-Until the next integration slice teaches PBTXN reconciliation how to execute or
-reuse reserved EXEC records, both reconciliation and direct commit fail closed
-whenever `planned_executions` is non-empty. This prevents a Phase B transaction
-from committing before its requested controlled executions actually occurred.
+At the end of the reservation-only slice, reconciliation and direct commit
+failed closed whenever `planned_executions` was non-empty. That temporary gate
+prevented a Phase B transaction from committing before its requested controlled
+executions actually occurred.
+
+### Phase 3D-1c-3c-3b-2 — Controlled execution reconciliation
+
+PBTXN reconciliation now owns the recovery boundary for reserved controlled
+executions.
+
+For each `planned_execution`:
+
+1. if the reserved EXEC document already exists, reconciliation strictly
+   revalidates its task, cycle, Requirement Revision, Project Snapshot,
+   Requirement, Check, candidate-turn digest, request index, request text,
+   method, and requested argv before reusing it;
+2. if the reserved EXEC document is absent, reconciliation invokes the
+   controlled-execution service with the exact reserved `EXEC-NNNNNN`
+   identity;
+3. the service refuses to execute unless that identity is the next persistable
+   task-global EXEC identity;
+4. reconciliation reloads the immutable EXEC document after service return and
+   revalidates it before any ordinary Phase B authoritative write;
+5. when a reserved EXEC is absent, a non-empty residual execution workspace
+   fails closed rather than silently rerunning an execution whose factual
+   persistence boundary is ambiguous;
+6. when matching immutable EXEC provenance already exists, reconciliation
+   reuses that fact even if disposable workspace cleanup did not finish.
+
+Execution reconciliation happens before ordinary `planned_writes`. A crash
+after durable EXEC persistence but before PBTXN commit therefore resumes by
+reusing the same EXEC record and does not rerun the command.
+
+This slice still does not create executed Check Results or interpret execution
+output as Requirement evidence.

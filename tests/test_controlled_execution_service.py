@@ -447,6 +447,7 @@ def test_phase_a_request_executes_and_persists_provenance(
         expected_task_id="task-1",
         turn=_turn(),
         execution_request_index=1,
+        expected_execution_id="EXEC-000001",
     )
 
     assert document.execution_id == ("EXEC-000001")
@@ -472,6 +473,43 @@ def test_phase_a_request_executes_and_persists_provenance(
     assert document.status == "passed"
     assert len(persisted) == 1
 
+    assert not workspace.exists()
+
+
+def test_reserved_execution_id_must_match_next_persistable_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    (
+        repository,
+        task,
+        workspace,
+        persisted,
+    ) = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    with pytest.raises(
+        ControlledExecutionBindingError,
+        match=(
+            "reserved execution_id is not "
+            "the next persistable EXEC identity"
+        ),
+    ):
+        execute_candidate_controlled_request(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=_turn(),
+            execution_request_index=1,
+            expected_execution_id=(
+                "EXEC-000002"
+            ),
+        )
+
+    assert persisted == []
     assert not workspace.exists()
 
 
@@ -507,6 +545,7 @@ def test_phase_b_added_check_is_resolved(
         expected_task_id="task-1",
         turn=_turn(check_id="CHK-000002"),
         execution_request_index=1,
+        expected_execution_id="EXEC-000001",
     )
 
     assert document.requirement_id == ("REQ-002")
@@ -539,6 +578,7 @@ def test_unknown_check_fails_before_execution(
             expected_task_id="task-1",
             turn=_turn(check_id="CHK-999999"),
             execution_request_index=1,
+            expected_execution_id="EXEC-000001",
         )
 
     assert not workspace.exists()
@@ -578,6 +618,7 @@ def test_finalized_check_fails_before_execution(
             expected_task_id="task-1",
             turn=_turn(),
             execution_request_index=1,
+            expected_execution_id="EXEC-000001",
         )
 
     assert not workspace.exists()
@@ -616,6 +657,9 @@ def test_invalid_request_index_is_rejected(
             expected_task_id="task-1",
             turn=_turn(),
             execution_request_index=index,
+            expected_execution_id=(
+                "EXEC-000001"
+            ),
         )
 
     assert not workspace.exists()
@@ -666,6 +710,7 @@ def test_failed_command_is_still_durable_provenance(
         expected_task_id="task-1",
         turn=_turn(),
         execution_request_index=1,
+        expected_execution_id="EXEC-000001",
     )
 
     assert document.status == "failed"
@@ -709,6 +754,7 @@ def test_launcher_exception_creates_no_provenance_and_cleans_workspace(
             expected_task_id="task-1",
             turn=_turn(),
             execution_request_index=1,
+            expected_execution_id="EXEC-000001",
         )
 
     assert persisted == []
@@ -764,6 +810,7 @@ def test_launcher_argv_drift_is_rejected(
             expected_task_id="task-1",
             turn=_turn(),
             execution_request_index=1,
+            expected_execution_id="EXEC-000001",
         )
 
     # An execution occurred but authoritative provenance could not be bound.
@@ -814,6 +861,7 @@ def test_live_controlled_execution_vertical_slice(
         expected_task_id="live-task",
         turn=turn,
         execution_request_index=1,
+        expected_execution_id="EXEC-000001",
     )
 
     loaded = load_execution_provenance(
