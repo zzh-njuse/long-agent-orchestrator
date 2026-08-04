@@ -237,11 +237,24 @@ class CandidateTaskAuditorObservation(
 class CandidateControlledExecutionRequest(
     BaseModel
 ):
-    """Semantic request for Controller-owned verification execution.
+    """Non-authoritative request for Controller-owned execution.
 
-    The Auditor does not receive unrestricted Bash through this schema.
-    It describes what should be exercised. A later Controller execution layer
-    decides whether and how that request can safely be performed.
+    The Auditor supplies two separate things:
+
+    ``request``
+        Natural-language explanation of what behavior should be exercised.
+
+    ``argv``
+        A structured candidate command invocation.
+
+    The Controller never translates ``request`` into a command.
+
+    ``argv`` is still non-authoritative and untrusted. A later Controller-owned
+    execution boundary mechanically validates it before execution.
+
+    The candidate protocol deliberately provides no shell string, cwd,
+    environment variables, stdin payload, timeout control, or product-repo
+    write permission.
     """
 
     model_config = ConfigDict(
@@ -255,7 +268,18 @@ class CandidateControlledExecutionRequest(
         ControlledExecutionMethod
     )
 
+    executor: Literal[
+        "command"
+    ] = "command"
+
     request: str = Field(
+        min_length=1,
+    )
+
+    argv: tuple[
+        str,
+        ...
+    ] = Field(
         min_length=1,
     )
 
@@ -282,6 +306,40 @@ class CandidateControlledExecutionRequest(
         return _nonblank(
             value,
             field_name="request",
+        )
+
+    @field_validator(
+        "argv",
+    )
+    @classmethod
+    def _argv_valid(
+        cls,
+        value: tuple[
+            str,
+            ...
+        ],
+    ) -> tuple[
+        str,
+        ...
+    ]:
+        normalized: list[
+            str
+        ] = []
+
+        for index, argument in enumerate(
+            value
+        ):
+            normalized.append(
+                _nonblank(
+                    argument,
+                    field_name=(
+                        f"argv[{index}]"
+                    ),
+                )
+            )
+
+        return tuple(
+            normalized
         )
 
 

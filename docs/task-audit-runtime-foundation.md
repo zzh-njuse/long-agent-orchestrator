@@ -1850,41 +1850,126 @@ A process crash after any prefix of the write set therefore leaves a
 recoverable incomplete PBTXN. Reconciliation resumes from the first absent
 artifact.
 
+### Phase 3D-1c-1 — Controlled execution request boundary
+
+Inspection of the existing External Verifier establishes an important
+distinction.
+
+The existing verification runner already provides useful execution mechanics:
+
+    shell = false
+    argv parsing
+    timeout
+    cwd control
+    stdout/stderr capture
+    exit code capture
+    bounded output
+    shell-interpreter rejection
+    restricted Git subcommands
+
+Those mechanics may be reused.
+
+They are not, by themselves, a sufficient security boundary for a Task-Auditor
+generated command.
+
+For example, an allowed Python, Node, test-runner, or project-native process can
+still write files even when shell operators and destructive executables are
+blocked.
+
+Therefore Phase B controlled execution MUST NOT run Auditor-proposed commands
+directly in the authoritative product repository.
+
+The execution architecture is:
+
+    Task Auditor
+        ->
+    semantic execution purpose
+        +
+    structured candidate argv
+        ->
+    Controller mechanical validation
+        ->
+    disposable Audit Execution Workspace
+        ->
+    controlled command runner
+        ->
+    factual External Verifier execution record
+        ->
+    Task Auditor semantic interpretation
+
+The Controller does not translate natural language into executable commands.
+
+`CandidateControlledExecutionRequest` therefore contains:
+
+    check_id
+    requested_method
+    executor = command
+    request
+    argv
+
+`request` remains a non-authoritative natural-language description of the
+behavior the Auditor wants exercised.
+
+`argv` is the Auditor's non-authoritative structured execution proposal.
+
+The candidate protocol deliberately exposes no:
+
+    shell command string
+    cwd
+    environment-variable override
+    stdin payload
+    timeout override
+    repository-write authorization
+
+The Controller will own all of those execution-policy decisions.
+
+An argv proposal is not considered safe merely because it passed Pydantic
+schema validation.
+
+The later executor must independently validate executable policy and execute
+only inside a disposable workspace representing the audited Project Snapshot.
+
+The authoritative product repository remains inspection-only to the Task
+Auditor.
+
+Execution facts belong to External Verifier provenance.
+
+The Task Auditor later interprets those facts relative to the authoritative
+Requirement and may produce Task-Auditor Evidence.
+
+This preserves the authority split:
+
+    Auditor chooses what to challenge and proposes how
+    Controller enforces mechanical policy
+    External Verifier proves what actually executed
+    Auditor judges semantic meaning
+    Controller enforces final state transitions
+
 ## Immediate Next Step
 
-Phase 3D-1b is now mechanically complete for the currently supported Phase B
-action subset:
+Phase 3D-1c-1 defines the candidate execution boundary.
 
-    whole-turn preflight
-        ->
-    durable PBTXN intent
-        ->
-    reserved identities
-        ->
-    idempotent authoritative reconciliation
-        ->
-    commit marker
+The next bounded goal is Phase 3D-1c-2:
 
-The next bounded goal is Phase 3D-1c:
-
-    controlled execution request protocol
+    materialize disposable Audit Execution Workspace
         ->
-    Controller-owned safe executor
+    prove it represents the current Project Snapshot
         ->
-    execution provenance
+    ensure it cannot alias authoritative product files
         ->
-    Evidence
-        ->
-    executed Check Result
+    execute only inside that workspace
 
-Until that executor exists:
+Only after that isolation boundary exists should Phase B preflight stop
+returning:
 
-    test_execution
-    runtime_interaction
-    measurement
-    executed Check Results
+    controlled_execution_not_available
 
-remain intentionally unsupported during Phase B ingestion.
+The existing verification runner may supply command execution mechanics, but
+must not receive the authoritative product repository as cwd for
+Auditor-proposed execution.
+
+Executed Check Result ingestion remains disabled until execution provenance is
+persisted and mechanically bindable to the Check.
 
 Do not invoke the full Phase B model loop yet.
 Do not begin audit-result verdict aggregation yet.

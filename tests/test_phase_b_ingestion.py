@@ -528,6 +528,11 @@ def test_execution_request_is_explicitly_not_available_yet(
                     "request": (
                         "Run the focused test."
                     ),
+                    "argv": [
+                        "pytest",
+                        "-q",
+                        "tests/test_focused.py",
+                    ],
                 }
             ],
             "phase_complete": False,

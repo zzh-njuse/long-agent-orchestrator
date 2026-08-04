@@ -84,6 +84,13 @@ def test_candidate_turn_accepts_all_non_authoritative_action_types(
                         "Run the focused regression "
                         "for the public behavior."
                     ),
+                    "argv": [
+                        "uv",
+                        "run",
+                        "pytest",
+                        "-q",
+                        "tests/test_public_behavior.py",
+                    ],
                 }
             ],
             "check_result_proposals": [
@@ -332,6 +339,10 @@ def test_execution_request_cannot_request_static_inspection(
                         "request": (
                             "Inspect the source."
                         ),
+                        "argv": [
+                            "pytest",
+                            "-q",
+                        ],
                     }
                 ],
                 "phase_complete": False,
@@ -358,6 +369,10 @@ def test_execution_request_contains_no_shell_command_surface(
                         "request": (
                             "Run the focused test."
                         ),
+                        "argv": [
+                            "pytest",
+                            "-q",
+                        ],
                         "command": (
                             "rm -rf ."
                         ),
@@ -635,3 +650,176 @@ def test_observation_rejects_invalid_artifacts(
                 "phase_complete": False,
             }
         )
+
+
+def test_execution_request_requires_structured_argv(
+) -> None:
+    with pytest.raises(
+        PhaseBProtocolSchemaError,
+    ):
+        parse_candidate_phase_b_turn(
+            {
+                "schema_version": 1,
+                "execution_requests": [
+                    {
+                        "check_id": (
+                            "CHK-000001"
+                        ),
+                        "requested_method": (
+                            "test_execution"
+                        ),
+                        "request": (
+                            "Run the focused test."
+                        ),
+                    }
+                ],
+                "phase_complete": False,
+            }
+        )
+
+
+def test_execution_request_accepts_command_argv_without_shell_string(
+) -> None:
+    turn = (
+        parse_candidate_phase_b_turn(
+            {
+                "schema_version": 1,
+                "execution_requests": [
+                    {
+                        "check_id": (
+                            "CHK-000001"
+                        ),
+                        "requested_method": (
+                            "test_execution"
+                        ),
+                        "executor": (
+                            "command"
+                        ),
+                        "request": (
+                            "Run the focused "
+                            "Requirement test."
+                        ),
+                        "argv": [
+                            "uv",
+                            "run",
+                            "pytest",
+                            "-q",
+                            (
+                                "tests/"
+                                "test_requirement.py"
+                            ),
+                        ],
+                    }
+                ],
+                "phase_complete": False,
+            }
+        )
+    )
+
+    request = (
+        turn.execution_requests[
+            0
+        ]
+    )
+
+    assert (
+        request.executor
+        == "command"
+    )
+
+    assert request.argv == (
+        "uv",
+        "run",
+        "pytest",
+        "-q",
+        "tests/test_requirement.py",
+    )
+
+
+def test_execution_request_rejects_blank_argv_argument(
+) -> None:
+    with pytest.raises(
+        PhaseBProtocolSchemaError,
+    ):
+        parse_candidate_phase_b_turn(
+            {
+                "schema_version": 1,
+                "execution_requests": [
+                    {
+                        "check_id": (
+                            "CHK-000001"
+                        ),
+                        "requested_method": (
+                            "test_execution"
+                        ),
+                        "request": (
+                            "Run a test."
+                        ),
+                        "argv": [
+                            "pytest",
+                            "   ",
+                        ],
+                    }
+                ],
+                "phase_complete": False,
+            }
+        )
+
+
+def test_execution_request_rejects_controller_surface_fields(
+) -> None:
+    forbidden_fields = (
+        (
+            "cwd",
+            "/tmp/example",
+        ),
+        (
+            "timeout_seconds",
+            999,
+        ),
+        (
+            "environment",
+            {
+                "X": "Y",
+            },
+        ),
+        (
+            "command",
+            "pytest -q",
+        ),
+    )
+
+    for field_name, field_value in (
+        forbidden_fields
+    ):
+        payload = {
+            "schema_version": 1,
+            "execution_requests": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "requested_method": (
+                        "test_execution"
+                    ),
+                    "request": (
+                        "Run a test."
+                    ),
+                    "argv": [
+                        "pytest",
+                        "-q",
+                    ],
+                    field_name: (
+                        field_value
+                    ),
+                }
+            ],
+            "phase_complete": False,
+        }
+
+        with pytest.raises(
+            PhaseBProtocolSchemaError,
+        ):
+            parse_candidate_phase_b_turn(
+                payload
+            )
