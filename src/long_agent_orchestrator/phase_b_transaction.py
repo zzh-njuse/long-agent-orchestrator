@@ -2,8 +2,9 @@
 
 Phase B candidate output is preflighted before this module is entered.
 
-This journal then freezes the exact authoritative write set before any CHK,
-EVID, or Check Result artifact is created.
+This journal then freezes the exact authoritative write set and controlled
+execution reservations before any CHK, EVID, Check Result, or EXEC artifact is
+created.
 
 The transaction model is intentionally recovery-oriented rather than rollback-
 oriented:
@@ -54,6 +55,9 @@ from long_agent_orchestrator.check_result import (
     load_check_result,
     persist_check_result,
 )
+from long_agent_orchestrator.controlled_execution_provenance import (
+    next_execution_id,
+)
 from long_agent_orchestrator.evidence_store import (
     evidence_path,
     load_evidence,
@@ -84,6 +88,10 @@ _TRANSACTION_ID_RE = re.compile(
     r"^PBTXN-(?P<number>[0-9]{6})$"
 )
 
+_AUDIT_CYCLE_DIR_RE = re.compile(
+    r"^cycle-[0-9]{3,6}$"
+)
+
 _DIGEST_RE = re.compile(
     r"^[0-9a-f]{64}$"
 )
@@ -95,6 +103,33 @@ _CHECK_ID_RE = re.compile(
 _EVIDENCE_ID_RE = re.compile(
     r"^EVID-[0-9]{6}$"
 )
+
+_EXECUTION_ID_RE = re.compile(
+    r"^EXEC-(?P<number>[0-9]{6})$"
+)
+
+
+def _execution_id_number(
+    execution_id: str,
+) -> int:
+    """Return the numeric component of one strict EXEC identity."""
+
+    match = _EXECUTION_ID_RE.fullmatch(
+        execution_id
+    )
+
+    if match is None:
+        raise ValueError(
+            "execution_id must use "
+            "EXEC-000001 format"
+        )
+
+    return int(
+        match.group(
+            "number"
+        )
+    )
+
 
 PhaseBPlannedWriteKind = Literal[
     "phase_b_added_check",
@@ -113,6 +148,12 @@ class PhaseBTransactionError(
     ValueError
 ):
     """Base error for Phase B transaction journal operations."""
+
+
+class PhaseBControlledExecutionPendingError(
+    PhaseBTransactionError
+):
+    """Transaction contains EXEC work not yet supported by reconciliation."""
 
 
 class PhaseBTransactionSchemaError(
@@ -295,6 +336,40 @@ class PhaseBPlannedWrite(
         return self
 
 
+class PhaseBPlannedExecution(
+    BaseModel
+):
+    """One exact controlled execution reserved by a Phase B transaction."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    execution_id: str = Field(
+        pattern=r"^EXEC-[0-9]{6}$",
+    )
+
+    requirement_id: str = Field(
+        pattern=(
+            r"^[A-Za-z0-9]"
+            r"[A-Za-z0-9._-]*$"
+        ),
+    )
+
+    check_id: str = Field(
+        pattern=r"^CHK-[0-9]{6}$",
+    )
+
+    source_action_index: int = Field(
+        ge=1,
+    )
+
+    candidate_payload_digest: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+    )
+
+
 class PhaseBTransactionIntent(
     BaseModel
 ):
@@ -341,6 +416,11 @@ class PhaseBTransactionIntent(
 
     planned_writes: tuple[
         PhaseBPlannedWrite,
+        ...
+    ] = ()
+
+    planned_executions: tuple[
+        PhaseBPlannedExecution,
         ...
     ] = ()
 
@@ -404,6 +484,145 @@ class PhaseBTransactionIntent(
                 "planned_writes operation_index "
                 "must be contiguous from 1"
             )
+
+        if (
+            len(
+                self.planned_executions
+            )
+            != len(
+                self.candidate_turn
+                .execution_requests
+            )
+        ):
+            raise ValueError(
+                "planned execution count must match "
+                "candidate execution request count"
+            )
+
+        expected_execution_indexes = tuple(
+            range(
+                1,
+                len(
+                    self.planned_executions
+                )
+                + 1,
+            )
+        )
+
+        actual_execution_indexes = tuple(
+            execution.source_action_index
+            for execution in (
+                self.planned_executions
+            )
+        )
+
+        if (
+            actual_execution_indexes
+            != expected_execution_indexes
+        ):
+            raise ValueError(
+                "planned execution source_action_index "
+                "must be contiguous from 1"
+            )
+
+        execution_ids = tuple(
+            execution.execution_id
+            for execution in (
+                self.planned_executions
+            )
+        )
+
+        if (
+            len(
+                execution_ids
+            )
+            != len(
+                set(
+                    execution_ids
+                )
+            )
+        ):
+            raise ValueError(
+                "planned executions must not "
+                "reuse execution_id"
+            )
+
+        execution_numbers = tuple(
+            _execution_id_number(
+                execution_id
+            )
+            for execution_id in (
+                execution_ids
+            )
+        )
+
+        if execution_numbers:
+            expected_execution_numbers = tuple(
+                range(
+                    execution_numbers[
+                        0
+                    ],
+                    execution_numbers[
+                        0
+                    ]
+                    + len(
+                        execution_numbers
+                    ),
+                )
+            )
+
+            if (
+                execution_numbers
+                != expected_execution_numbers
+            ):
+                raise ValueError(
+                    "planned execution IDs must "
+                    "form one contiguous sequence"
+                )
+
+        for planned_execution in (
+            self.planned_executions
+        ):
+            index = (
+                planned_execution
+                .source_action_index
+                - 1
+            )
+
+            request = (
+                self.candidate_turn
+                .execution_requests[
+                    index
+                ]
+            )
+
+            if (
+                request.check_id
+                != planned_execution
+                .check_id
+            ):
+                raise ValueError(
+                    "planned execution Check does "
+                    "not match candidate action"
+                )
+
+            actual_request_digest = (
+                _canonical_digest(
+                    request.model_dump(
+                        mode="json"
+                    )
+                )
+            )
+
+            if (
+                actual_request_digest
+                != planned_execution
+                .candidate_payload_digest
+            ):
+                raise ValueError(
+                    "planned execution payload does "
+                    "not match candidate action"
+                )
 
         artifact_ids = tuple(
             write.artifact_id
@@ -656,6 +875,161 @@ def _load_intent(
         ) from exc
 
 
+def _reserved_execution_numbers(
+    task_directory: Path,
+) -> tuple[
+    int,
+    ...
+]:
+    """Return task-global durable PBTXN EXEC reservations.
+
+    Persisted EXEC documents are tracked by controlled-execution provenance.
+    This scan covers the other half of the identity space: EXEC identities
+    durably reserved by PBTXN intents but not necessarily executed yet.
+
+    Duplicate reservations across transactions fail closed.
+    """
+
+    root = (
+        task_directory
+        / "audit"
+    )
+
+    if not root.exists():
+        return ()
+
+    identities: dict[
+        str,
+        Path,
+    ] = {}
+
+    numbers: list[
+        int
+    ] = []
+
+    for cycle_directory in sorted(
+        root.iterdir()
+    ):
+        if not cycle_directory.is_dir():
+            continue
+
+        if (
+            _AUDIT_CYCLE_DIR_RE
+            .fullmatch(
+                cycle_directory.name
+            )
+            is None
+        ):
+            continue
+
+        transaction_root = (
+            cycle_directory
+            / "phase-b-transactions"
+        )
+
+        if not transaction_root.exists():
+            continue
+
+        for transaction_directory in sorted(
+            transaction_root.iterdir()
+        ):
+            if not transaction_directory.is_dir():
+                continue
+
+            if (
+                _TRANSACTION_ID_RE
+                .fullmatch(
+                    transaction_directory.name
+                )
+                is None
+            ):
+                continue
+
+            intent_path = (
+                transaction_directory
+                / "intent.json"
+            )
+
+            intent = _load_intent(
+                intent_path
+            )
+
+            for planned_execution in (
+                intent.planned_executions
+            ):
+                execution_id = (
+                    planned_execution
+                    .execution_id
+                )
+
+                previous = identities.get(
+                    execution_id
+                )
+
+                if previous is not None:
+                    raise PhaseBTransactionIntegrityError(
+                        "duplicate durable EXEC reservation "
+                        f"{execution_id}: "
+                        f"{previous} and {intent_path}"
+                    )
+
+                identities[
+                    execution_id
+                ] = intent_path
+
+                numbers.append(
+                    _execution_id_number(
+                        execution_id
+                    )
+                )
+
+    return tuple(
+        numbers
+    )
+
+
+def _next_unreserved_execution_id(
+    task_directory: Path,
+) -> str:
+    """Allocate after both persisted EXECs and durable PBTXN reservations."""
+
+    persisted_next_number = (
+        _execution_id_number(
+            next_execution_id(
+                task_directory
+            )
+        )
+    )
+
+    reserved_numbers = (
+        _reserved_execution_numbers(
+            task_directory
+        )
+    )
+
+    reserved_next_number = (
+        max(
+            reserved_numbers,
+            default=0,
+        )
+        + 1
+    )
+
+    next_number = max(
+        persisted_next_number,
+        reserved_next_number,
+    )
+
+    if next_number > 999999:
+        raise PhaseBTransactionError(
+            "EXEC ID space exhausted"
+        )
+
+    return (
+        f"EXEC-{next_number:06d}"
+    )
+
+
 def _load_commit(
     path: Path,
 ) -> (
@@ -692,6 +1066,70 @@ def _load_commit(
                 )
             )
         ) from exc
+
+
+def _current_check_requirement_bindings(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    expected_task_id: str,
+    plan: AuditPlanDocument,
+) -> dict[
+    str,
+    str,
+]:
+    """Return authoritative current-cycle Check → Requirement bindings."""
+
+    bindings: dict[
+        str,
+        str,
+    ] = {}
+
+    for (
+        requirement_id,
+        requirement_plan,
+    ) in plan.requirements.items():
+        for check in (
+            requirement_plan.checks
+        ):
+            if check.check_id in bindings:
+                raise PhaseBTransactionIntegrityError(
+                    "duplicate Check identity "
+                    "in audit-plan.json: "
+                    f"{check.check_id}"
+                )
+
+            bindings[
+                check.check_id
+            ] = requirement_id
+
+    added_checks = (
+        list_phase_b_added_checks(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+        )
+    )
+
+    for added in added_checks:
+        if added.check_id in bindings:
+            raise PhaseBTransactionIntegrityError(
+                "duplicate current-cycle "
+                "Check identity: "
+                f"{added.check_id}"
+            )
+
+        bindings[
+            added.check_id
+        ] = (
+            added.requirement_id
+        )
+
+    return bindings
 
 
 def _validate_intent_runtime_context(
@@ -749,6 +1187,50 @@ def _validate_intent_runtime_context(
             "transaction Project Snapshot "
             "does not match audit context"
         )
+
+    check_requirements = (
+        _current_check_requirement_bindings(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            expected_task_id=(
+                expected_task_id
+            ),
+            plan=plan,
+        )
+    )
+
+    for planned_execution in (
+        intent.planned_executions
+    ):
+        authoritative_requirement_id = (
+            check_requirements.get(
+                planned_execution
+                .check_id
+            )
+        )
+
+        if (
+            authoritative_requirement_id
+            is None
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "planned execution references "
+                "unknown current-cycle Check: "
+                f"{planned_execution.check_id}"
+            )
+
+        if (
+            planned_execution
+            .requirement_id
+            != authoritative_requirement_id
+        ):
+            raise PhaseBTransactionIntegrityError(
+                "planned execution Requirement "
+                "does not match authoritative Check: "
+                f"{planned_execution.check_id}"
+            )
 
     return plan
 
@@ -1015,6 +1497,21 @@ def _assert_preflight_matches_turn(
         )
 
     if (
+        tuple(
+            item.candidate
+            for item in (
+                preflight
+                .execution_requests
+            )
+        )
+        != turn.execution_requests
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "preflight execution requests do not "
+            "match candidate turn"
+        )
+
+    if (
         preflight.phase_complete_requested
         != turn.phase_complete
     ):
@@ -1254,6 +1751,84 @@ def _build_planned_writes(
     )
 
 
+def _build_planned_executions(
+    *,
+    task_directory: Path,
+    preflight: PhaseBPreflightResult,
+) -> tuple[
+    PhaseBPlannedExecution,
+    ...
+]:
+    if not preflight.execution_requests:
+        return ()
+
+    first_execution_id = (
+        _next_unreserved_execution_id(
+            task_directory
+        )
+    )
+
+    first_number = (
+        _execution_id_number(
+            first_execution_id
+        )
+    )
+
+    count = len(
+        preflight.execution_requests
+    )
+
+    if (
+        first_number
+        + count
+        - 1
+        > 999999
+    ):
+        raise PhaseBTransactionError(
+            "EXEC ID space exhausted"
+        )
+
+    planned: list[
+        PhaseBPlannedExecution
+    ] = []
+
+    for source_index, resolved in enumerate(
+        preflight.execution_requests,
+        start=1,
+    ):
+        request = resolved.candidate
+
+        planned.append(
+            PhaseBPlannedExecution(
+                execution_id=(
+                    f"EXEC-{first_number:06d}"
+                ),
+                requirement_id=(
+                    resolved.requirement_id
+                ),
+                check_id=(
+                    request.check_id
+                ),
+                source_action_index=(
+                    source_index
+                ),
+                candidate_payload_digest=(
+                    _canonical_digest(
+                        request.model_dump(
+                            mode="json"
+                        )
+                    )
+                ),
+            )
+        )
+
+        first_number += 1
+
+    return tuple(
+        planned
+    )
+
+
 def create_phase_b_transaction_intent(
     *,
     repository_path: Path,
@@ -1414,6 +1989,14 @@ def create_phase_b_transaction_intent(
                         expected_task_id
                     ),
                     turn=turn,
+                    preflight=preflight,
+                )
+            ),
+            planned_executions=(
+                _build_planned_executions(
+                    task_directory=(
+                        task_directory
+                    ),
                     preflight=preflight,
                 )
             ),
@@ -1632,6 +2215,12 @@ def commit_phase_b_transaction(
             transaction_id
         ),
     )
+
+    if state.intent.planned_executions:
+        raise PhaseBControlledExecutionPendingError(
+            "cannot commit Phase B transaction "
+            "while controlled executions are pending"
+        )
 
     for write in (
         state.intent.planned_writes
@@ -2143,6 +2732,13 @@ def reconcile_phase_b_transaction(
     )
 
     intent = state.intent
+
+
+    if intent.planned_executions:
+        raise PhaseBControlledExecutionPendingError(
+            "controlled execution reconciliation "
+            "is not available yet"
+        )
 
     # Validate the complete durable write plan before touching any missing
     # authoritative artifact.

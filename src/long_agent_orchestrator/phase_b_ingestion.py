@@ -18,11 +18,13 @@ The purpose of this boundary is batch atomicity at the protocol layer: one bad
 action rejects the whole candidate turn before any CHK, EVID, or Check Result
 artifact can be created.
 
-Controlled execution is intentionally not implemented here. Therefore:
+Controlled execution is split across Controller boundaries. Therefore:
 
 - static-inspection observations are eligible for preflight;
-- execution requests are rejected as not-yet-supported;
-- executed Check Result proposals are rejected as not-yet-supported.
+- execution requests are resolved to authoritative current-cycle Checks but
+  are not executed by this module;
+- executed Check Result proposals remain rejected until execution records can
+  be consumed by the Check Result path.
 
 A later persistence layer may consume only a successfully returned preflight
 result.
@@ -59,6 +61,7 @@ from long_agent_orchestrator.phase_b_check_registry import (
 )
 from long_agent_orchestrator.phase_b_protocol import (
     CandidateCheckResultProposal,
+    CandidateControlledExecutionRequest,
     CandidatePhaseBAddedCheck,
     CandidatePhaseBTurn,
     CandidateTaskAuditorObservation,
@@ -83,7 +86,6 @@ PhaseBPreflightIssueType = Literal[
     "invalid_static_inspection_result",
     "duplicate_check_result_proposal",
     "observation_result_same_turn",
-    "controlled_execution_not_available",
     "executed_result_not_available",
     "unknown_related_check",
     "invalid_evidence",
@@ -175,6 +177,17 @@ class ResolvedPhaseBObservation:
     frozen=True,
     slots=True,
 )
+class ResolvedPhaseBExecutionRequest:
+    """Execution request with Controller-resolved Requirement identity."""
+
+    requirement_id: str
+    candidate: CandidateControlledExecutionRequest
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
 class ResolvedPhaseBCheckResultProposal:
     """Result proposal with Controller-resolved Requirement identity."""
 
@@ -207,6 +220,11 @@ class PhaseBPreflightResult:
     ]
 
     phase_complete_requested: bool
+
+    execution_requests: tuple[
+        ResolvedPhaseBExecutionRequest,
+        ...
+    ] = ()
 
 
 @dataclass(
@@ -578,6 +596,10 @@ def preflight_phase_b_turn(
         ResolvedPhaseBCheckResultProposal
     ] = []
 
+    resolved_execution_requests: list[
+        ResolvedPhaseBExecutionRequest
+    ] = []
+
     result_target_counts: dict[
         str,
         int,
@@ -828,59 +850,44 @@ def preflight_phase_b_turn(
                     ),
                 )
             )
-        else:
-            if _check_is_finalized(
-                task_directory=(
-                    task_directory
-                ),
-                audit_cycle=audit_cycle,
-                check_id=(
-                    request.check_id
-                ),
-            ):
-                issues.append(
-                    PhaseBPreflightIssue(
-                        action_kind=(
-                            "execution_request"
-                        ),
-                        action_index=index,
-                        type=(
-                            "check_already_finalized"
-                        ),
-                        check_id=(
-                            request.check_id
-                        ),
-                        requirement_id=(
-                            authoritative
-                            .requirement_id
-                        ),
-                    )
-                )
+            continue
 
-        issues.append(
-            PhaseBPreflightIssue(
-                action_kind=(
-                    "execution_request"
-                ),
-                action_index=index,
-                type=(
-                    "controlled_execution_not_available"
-                ),
-                check_id=(
-                    request.check_id
-                ),
-                requirement_id=(
-                    None
-                    if authoritative is None
-                    else (
+        if _check_is_finalized(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            check_id=(
+                request.check_id
+            ),
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "execution_request"
+                    ),
+                    action_index=index,
+                    type=(
+                        "check_already_finalized"
+                    ),
+                    check_id=(
+                        request.check_id
+                    ),
+                    requirement_id=(
                         authoritative
                         .requirement_id
-                    )
+                    ),
+                )
+            )
+            continue
+
+        resolved_execution_requests.append(
+            ResolvedPhaseBExecutionRequest(
+                requirement_id=(
+                    authoritative
+                    .requirement_id
                 ),
-                detail=(
-                    request
-                    .requested_method
-                ),
+                candidate=request,
             )
         )
 
@@ -1100,5 +1107,8 @@ def preflight_phase_b_turn(
         ),
         phase_complete_requested=(
             turn.phase_complete
+        ),
+        execution_requests=tuple(
+            resolved_execution_requests
         ),
     )

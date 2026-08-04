@@ -503,15 +503,17 @@ def test_non_static_observation_is_not_accepted_without_execution_boundary(
     )
 
 
-def test_execution_request_is_explicitly_not_available_yet(
+def test_execution_request_preflight_resolves_requirement_without_execution(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    repository, task, _ = (
-        _install_runtime(
-            monkeypatch,
-            tmp_path,
-        )
+    (
+        repository,
+        task,
+        snapshot_calls,
+    ) = _install_runtime(
+        monkeypatch,
+        tmp_path,
     )
 
     turn = parse_candidate_phase_b_turn(
@@ -523,15 +525,16 @@ def test_execution_request_is_explicitly_not_available_yet(
                         "CHK-000001"
                     ),
                     "requested_method": (
-                        "test_execution"
+                        "runtime_interaction"
                     ),
+                    "executor": "command",
                     "request": (
-                        "Run the focused test."
+                        "Read the frozen "
+                        "project file."
                     ),
                     "argv": [
-                        "pytest",
-                        "-q",
-                        "tests/test_focused.py",
+                        "cat",
+                        "README.md",
                     ],
                 }
             ],
@@ -539,23 +542,43 @@ def test_execution_request_is_explicitly_not_available_yet(
         }
     )
 
-    with pytest.raises(
-        PhaseBPreflightValidationError,
-    ) as exc_info:
-        preflight_phase_b_turn(
-            repository_path=repository,
-            task_directory=task,
-            audit_cycle=1,
-            expected_task_id="task-1",
-            turn=turn,
-        )
+    result = preflight_phase_b_turn(
+        repository_path=repository,
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        turn=turn,
+    )
 
     assert (
-        exc_info.value.issues[-1].type
-        == (
-            "controlled_execution_not_available"
+        len(
+            result.execution_requests
         )
+        == 1
     )
+
+    resolved = (
+        result.execution_requests[
+            0
+        ]
+    )
+
+    assert (
+        resolved.requirement_id
+        == "REQ-001"
+    )
+
+    assert (
+        resolved.candidate
+        == turn.execution_requests[
+            0
+        ]
+    )
+
+    assert snapshot_calls == [
+        "checked",
+        "checked",
+    ]
 
 
 def test_executed_result_is_not_available_before_execution_records(

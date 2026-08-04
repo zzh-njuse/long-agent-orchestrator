@@ -12,12 +12,14 @@ import long_agent_orchestrator.phase_b_transaction as transaction
 from long_agent_orchestrator.phase_b_ingestion import (
     PhaseBPreflightResult,
     ResolvedPhaseBCheckResultProposal,
+    ResolvedPhaseBExecutionRequest,
     ResolvedPhaseBObservation,
 )
 from long_agent_orchestrator.phase_b_protocol import (
     parse_candidate_phase_b_turn,
 )
 from long_agent_orchestrator.phase_b_transaction import (
+    PhaseBControlledExecutionPendingError,
     PhaseBIncompleteTransactionError,
     PhaseBTransactionIntegrityError,
     candidate_phase_b_turn_digest,
@@ -234,6 +236,62 @@ def _turn_and_preflight(
     return turn, preflight
 
 
+def _execution_turn_and_preflight(
+) -> tuple[
+    object,
+    PhaseBPreflightResult,
+]:
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "execution_requests": [
+                {
+                    "check_id": (
+                        "CHK-000001"
+                    ),
+                    "requested_method": (
+                        "runtime_interaction"
+                    ),
+                    "executor": "command",
+                    "request": (
+                        "Read the frozen "
+                        "project file."
+                    ),
+                    "argv": [
+                        "cat",
+                        "README.md",
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    preflight = PhaseBPreflightResult(
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        add_check_proposals=(),
+        observations=(),
+        check_result_proposals=(),
+        phase_complete_requested=False,
+        execution_requests=(
+            ResolvedPhaseBExecutionRequest(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                candidate=(
+                    turn.execution_requests[
+                        0
+                    ]
+                ),
+            ),
+        ),
+    )
+
+    return turn, preflight
+
+
 def test_candidate_digest_is_deterministic(
 ) -> None:
     turn, _ = (
@@ -365,6 +423,282 @@ def test_intent_reserves_exact_write_identities_before_authoritative_writes(
         / "audit"
         / "cycle-001"
         / "checks"
+    ).exists()
+
+
+def test_intent_reserves_execution_identity_before_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _execution_turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+            created_at=(
+                "2026-08-04T10:00:00+00:00"
+            ),
+        )
+    )
+
+    assert (
+        len(
+            intent.planned_executions
+        )
+        == 1
+    )
+
+    planned = (
+        intent.planned_executions[
+            0
+        ]
+    )
+
+    assert (
+        planned.execution_id
+        == "EXEC-000001"
+    )
+
+    assert (
+        planned.requirement_id
+        == "REQ-001"
+    )
+
+    assert (
+        planned.check_id
+        == "CHK-000001"
+    )
+
+    assert (
+        planned.source_action_index
+        == 1
+    )
+
+    assert (
+        len(
+            planned
+            .candidate_payload_digest
+        )
+        == 64
+    )
+
+    assert not (
+        task
+        / "audit"
+        / "cycle-001"
+        / "executions"
+        / "EXEC-000001.json"
+    ).exists()
+
+
+def test_planned_execution_requirement_tamper_fails_closed_on_reload(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _execution_turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    path = (
+        phase_b_transaction_intent_path(
+            task,
+            audit_cycle=1,
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+    )
+
+    payload = json.loads(
+        path.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    payload[
+        "planned_executions"
+    ][0][
+        "requirement_id"
+    ] = "REQ-999"
+
+    path.write_text(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        PhaseBTransactionIntegrityError,
+        match=(
+            "Requirement does not match "
+            "authoritative Check"
+        ),
+    ):
+        load_phase_b_transaction(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+
+
+def test_execution_reservation_is_task_global_across_audit_cycles(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _execution_turn_and_preflight()
+    )
+
+    first = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    second = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=2,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    assert (
+        first.planned_executions[
+            0
+        ].execution_id
+        == "EXEC-000001"
+    )
+
+    assert (
+        second.planned_executions[
+            0
+        ].execution_id
+        == "EXEC-000002"
+    )
+
+
+def test_pending_execution_blocks_reconcile_and_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = (
+        _install_runtime(
+            monkeypatch,
+            tmp_path,
+        )
+    )
+
+    turn, preflight = (
+        _execution_turn_and_preflight()
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    with pytest.raises(
+        PhaseBControlledExecutionPendingError,
+        match=(
+            "controlled execution "
+            "reconciliation"
+        ),
+    ):
+        transaction.reconcile_phase_b_transaction(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+
+    with pytest.raises(
+        PhaseBControlledExecutionPendingError,
+        match=(
+            "controlled executions "
+            "are pending"
+        ),
+    ):
+        commit_phase_b_transaction(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
+
+    assert not (
+        phase_b_transaction_commit_path(
+            task,
+            audit_cycle=1,
+            transaction_id=(
+                intent.transaction_id
+            ),
+        )
     ).exists()
 
 

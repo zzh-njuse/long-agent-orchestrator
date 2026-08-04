@@ -2814,3 +2814,31 @@ Phase 3B still does not implement:
 - Verified Gate;
 - repair loop;
 - TASK_COMPLETE authority.
+
+### Phase 3D-1c-3c-3b-1 — Durable Phase B execution reservation
+
+Controlled execution is now admitted through the Phase B protocol boundary
+without yet being executed by transaction reconciliation.
+
+The Controller now:
+
+1. resolves every execution request to an authoritative current-cycle Check
+   and Requirement during Phase B preflight;
+2. preserves those resolved requests in `PhaseBPreflightResult`;
+3. reserves task-global `EXEC-NNNNNN` identities inside the immutable PBTXN
+   intent before any execution occurs;
+4. binds every reservation to the exact candidate execution-request index and
+   candidate payload digest;
+5. revalidates every persisted reservation against the authoritative
+   current-cycle Check → Requirement binding;
+6. allocates task-global EXEC identities after both already-persisted EXEC
+   records and durable reservations in PBTXN intents across all Audit Cycles.
+
+Execution reservations are deliberately separate from `planned_writes`.
+An EXEC record contains factual runtime output and therefore cannot be modeled
+as a deterministic precomputed CHK/EVID/Check Result write.
+
+Until the next integration slice teaches PBTXN reconciliation how to execute or
+reuse reserved EXEC records, both reconciliation and direct commit fail closed
+whenever `planned_executions` is non-empty. This prevents a Phase B transaction
+from committing before its requested controlled executions actually occurred.
