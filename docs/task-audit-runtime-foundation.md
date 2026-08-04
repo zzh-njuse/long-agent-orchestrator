@@ -3238,3 +3238,58 @@ This phase does not yet persist `audit-result.json` or update
 `requirement-state.json`. Those state transitions remain a separate integration
 step so immutable audit verdict persistence and mutable Requirement State
 updates can be tested independently.
+
+### Phase 3D-4b1 — Immutable Audit Result persistence and Requirement State application
+
+An already Controller-validated `AuditResultDocument` can now be durably
+applied to one current Audit Cycle.
+
+The operation requires the surrounding task-level Controller lock and uses this
+write order:
+
+    validate Audit Result / Requirement State context
+            ↓
+    create or reuse exact immutable audit-result.json
+            ↓
+    mechanically apply automated Requirement verdicts
+            ↓
+    atomically save mutable requirement-state.json
+
+The immutable path is:
+
+    audit/cycle-NNN/audit-result.json
+
+If an Audit Result already exists, it may only be reused when its fully parsed
+document is exactly equal to the validated result being applied. Different
+content fails closed.
+
+This ordering deliberately supports crash recovery.
+
+If the process crashes after `audit-result.json` is durable but before
+`requirement-state.json` is updated, retrying the operation:
+
+1. reloads and revalidates the existing immutable Audit Result;
+2. requires exact equality with the intended result;
+3. reapplies the automated statuses to current Requirement State;
+4. preserves the current human-verification side;
+5. atomically saves Requirement State only when its derived value changes.
+
+Automated verdicts map directly onto the existing mechanical Requirement State
+status vocabulary:
+
+    verified              -> verified
+    confirmed_gap         -> confirmed_gap
+    insufficient_evidence -> insufficient_evidence
+    not_required          -> not_required
+
+`set_automated_status()` remains responsible for deriving `final_status`.
+
+For hybrid Requirements, applying the automated verdict preserves any existing
+human status.
+
+For manual Requirements, `not_required` preserves the pending/verified/rejected
+human side.
+
+This phase still does not invoke the final Task Auditor verdict call, perform
+human verification, call `task_requirements_complete()`, or grant
+`TASK_COMPLETE`.
