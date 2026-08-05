@@ -4638,3 +4638,118 @@ The resulting supported vNext loop is:
     PLAN exhausted
         ↓
     fresh Task Audit Cycle
+
+### Phase 3D-5b2c9 — Human Verification Request foundation
+
+The final Human Requirement verification path now has a dedicated immutable,
+Controller-owned request artifact.
+
+It is intentionally separate from the existing Development human-input
+protocol.
+
+The authority chain begins as:
+
+    Verified Gate
+        ↓
+    TaskAuditRuntimeDecision
+        ↓
+    human_required
+        ↓
+    Human Verification Request
+
+A Human Verification Request is bound to exactly one:
+
+- task;
+- Requirement Revision;
+- Project Snapshot;
+- Audit Cycle.
+
+The request contains only Required manual/hybrid Requirements whose human
+verification side is still pending.
+
+For manual Requirements:
+
+    automated_status = not_required
+    human_status = pending
+
+For hybrid Requirements:
+
+    automated_status = verified
+    human_status = pending
+
+A hybrid Requirement therefore cannot reach final human verification while an
+automated blocker remains.
+
+The immutable request is stored under the Audit Cycle:
+
+    audit/cycle-NNN/human-verification/request.json
+
+Its deterministic identifier is:
+
+    HVRQ-NNNNNN
+
+where the numeric suffix is the Audit Cycle number.
+
+Creation is idempotent for the same Audit Cycle and exact request identity.
+An existing incompatible request fails closed instead of being overwritten.
+
+The request layer validates that TaskAuditRuntimeDecision.pending_requirement_ids
+exactly matches current Required pending Requirement State.
+
+Optional Requirements are not included in the final human gate.
+
+This protocol deliberately does not reuse:
+
+    pending-human-input.json
+    human-response.json
+    human-resolution.json
+    DECISIONS.md
+    HANDOFF.md Human decision
+
+Those artifacts belong to Development stage decisions and PLAN revision
+handling and have different authority semantics.
+
+The Human Verification Request layer does not:
+
+- wait for human input;
+- consume a human response;
+- create Human Evidence;
+- mutate Requirement State;
+- invoke Development;
+- create Repair Requests;
+- grant TASK_COMPLETE.
+
+The remaining Human Verification chain is:
+
+    Human Verification Request
+        ↓
+    structured Human Verification Response
+        ↓
+    Controller identity/schema validation
+        ↓
+    Human Evidence
+        ↓
+    mechanical human_status update
+        ↓
+    Verified Gate re-evaluation
+
+A human rejection must eventually produce:
+
+    human_status = rejected
+        ↓
+    final_status = blocked
+        ↓
+    Verified Gate = blocked
+        ↓
+    repair_required
+
+Human acceptance must produce:
+
+    human_status = verified
+        ↓
+    final_status mechanically recalculated
+        ↓
+    Verified Gate re-evaluation
+
+Human input therefore supplies verification facts but does not directly own
+TASK_COMPLETE authority.
