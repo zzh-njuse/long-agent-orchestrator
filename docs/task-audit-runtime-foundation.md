@@ -4986,3 +4986,120 @@ The resulting human rejection repair chain is now:
     Development repair stages
         ↓
     full re-audit
+
+### Phase 3D-5b2c12 — Human Verification waiting runtime
+
+Final Human Requirement verification is now connected to the autonomous
+runtime waiting state without reusing Development human-decision semantics.
+
+When Task Audit produces:
+
+    human_required
+
+the completion runtime now:
+
+    create/reuse immutable HVRQ
+        ↓
+    AutonomousState.status = waiting_input
+        ↓
+    pending_input_type = requirement_verification
+        ↓
+    pending_human_verification_cycle = exact Audit Cycle
+
+The exact Audit Cycle is persisted in AutonomousState.
+
+The runtime therefore never guesses the active Human Verification request by
+scanning for the newest audit directory.
+
+Requirement verification is deliberately separate from the existing
+Development human-input protocol.
+
+The existing HumanInputType remains:
+
+    stage_decision
+    plan_revision
+
+and continues to own:
+
+- pending-human-input.json;
+- human-response.json;
+- HumanResolution;
+- DECISIONS.md;
+- HANDOFF.md Human decision semantics.
+
+The new AutonomousState PendingInputType adds:
+
+    requirement_verification
+
+only as an outer runtime routing state.
+
+Production waiting-input dispatch now behaves as:
+
+    waiting_input
+        ├── stage_decision
+        │       → existing Development HumanInput runtime
+        │
+        ├── plan_revision
+        │       → existing Development HumanInput runtime
+        │
+        └── requirement_verification
+                → dedicated Human Verification runtime
+
+The dedicated Human Verification runtime checks the exact audit-bound
+response path.
+
+If no immutable response exists:
+
+    keep waiting_input
+        ↓
+    stop the current autonomous loop
+
+If the response exists:
+
+    Human Verification Response
+        ↓
+    Human Verification application
+        ↓
+    Human Evidence
+        ↓
+    Requirement State
+
+The runtime then returns the autonomous task to:
+
+    status = paused
+    handoff_ready = false
+    last_stage_result = plan_exhausted
+
+and clears the Human Verification waiting metadata.
+
+The graph continues, causing the task to enter Task Audit / Verified Gate
+again.
+
+This preserves the authority chain:
+
+    human response
+        ↓
+    Human Evidence
+        ↓
+    Requirement State
+        ↓
+    Verified Gate
+        ├── blocked → repair_required
+        ├── pending → human_required
+        └── allowed → complete
+
+The Human Verification waiting runtime does not decide repair or completion.
+
+It does not:
+
+- create Repair Requests;
+- invoke Repair Runtime;
+- grant TASK_COMPLETE;
+- mutate Development HumanResolution;
+- write DECISIONS.md;
+- write HANDOFF.md.
+
+The only remaining user-facing integration is a dedicated command or transport
+for creating the immutable Human Verification Response.
+
+Final Controller TASK_COMPLETE authority remains intentionally unmigrated.

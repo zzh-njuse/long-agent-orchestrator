@@ -13,7 +13,8 @@ Current authority intentionally remains narrow:
         -> run/recover the repair runtime chain
 
     human_required
-        -> fail closed until Human Requirement verification runtime exists
+        -> create/reuse immutable Human Verification Request
+        -> enter dedicated requirement_verification waiting-input state
 
     complete
         -> fail closed until final Controller TASK_COMPLETE authority migrates
@@ -29,6 +30,10 @@ from typing import Literal
 
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+)
+from long_agent_orchestrator.human_verification_request import (
+    HumanVerificationRequestDocument,
+    create_human_verification_request,
 )
 from long_agent_orchestrator.repair_request import (
     RepairRequestDocument,
@@ -50,6 +55,7 @@ from long_agent_orchestrator.task_audit_runtime_decision import (
 TaskAuditCompletionRuntimeMode = Literal[
     "legacy",
     "repair",
+    "human",
 ]
 
 
@@ -98,6 +104,11 @@ class TaskAuditCompletionRuntimeResult:
         RepairRuntimeRunResult
         | None
     )
+
+    human_verification_request: (
+        HumanVerificationRequestDocument
+        | None
+    ) = None
 
     @property
     def is_legacy(
@@ -203,12 +214,52 @@ class TaskAuditCompletionRuntimeService:
             decision.action
             == "human_required"
         ):
-            raise (
-                TaskAuditCompletionAuthorityPendingError(
-                    "Task Audit requires Human "
-                    "Requirement verification, but "
-                    "that runtime authority has not "
-                    "migrated yet"
+            request = (
+                create_human_verification_request(
+                    task_directory=(
+                        self.coordinator
+                        .runtime
+                        .task_directory
+                    ),
+                    decision=decision,
+                )
+            )
+
+            waiting_state = (
+                current_state.model_copy(
+                    deep=True
+                )
+            )
+
+            waiting_state.status = (
+                "waiting_input"
+            )
+            waiting_state.handoff_ready = False
+            waiting_state.last_stage_result = (
+                "human_verification_pending_input"
+            )
+            waiting_state.pending_input_type = (
+                "requirement_verification"
+            )
+            waiting_state.pending_human_verification_cycle = (
+                decision.audit_cycle
+            )
+            waiting_state.failure_kind = None
+            waiting_state.last_error = None
+
+            return (
+                TaskAuditCompletionRuntimeResult(
+                    state=waiting_state,
+                    mode="human",
+                    coordinator=(
+                        coordinator_result
+                    ),
+                    decision=decision,
+                    repair_request=None,
+                    repair_runtime=None,
+                    human_verification_request=(
+                        request
+                    ),
                 )
             )
 

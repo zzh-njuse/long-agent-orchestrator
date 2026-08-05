@@ -23,7 +23,11 @@ from long_agent_orchestrator.effort import (
 AutonomousStatus = Literal[
     "running", "paused", "completed", "blocked", "waiting_input"
 ]
-PendingInputType = Literal["stage_decision", "plan_revision"]
+PendingInputType = Literal[
+    "stage_decision",
+    "plan_revision",
+    "requirement_verification",
+]
 
 SCHEMA_VERSION = 1
 
@@ -73,6 +77,7 @@ class AutonomousState(BaseModel):
     # ── 人工决策 ──
     # 旧状态缺少此字段时按现有 stage_decision 语义读取。
     pending_input_type: PendingInputType = "stage_decision"
+    pending_human_verification_cycle: int | None = None
     last_decision_source: str | None = None  # "human" 或 "fallback"
 
     # ── 运行中可观测性 ──

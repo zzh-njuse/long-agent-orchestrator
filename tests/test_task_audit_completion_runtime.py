@@ -529,7 +529,6 @@ def test_repair_decision_creates_request_before_repair_runtime(
 @pytest.mark.parametrize(
     "action",
     [
-        "human_required",
         "complete",
     ],
 )
@@ -829,3 +828,136 @@ def test_development_progressed_replay_remains_valid_repair_result(
         .development_ready
         is False
     )
+
+
+def test_human_required_creates_hvrq_and_enters_dedicated_waiting_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = (
+        tmp_path
+        / "repo"
+    )
+
+    state = _state(
+        repository
+    )
+
+    events: list[str] = []
+
+    gate = object()
+
+    request = _repair_request()
+
+    service, _, repair = (
+        _service(
+            tmp_path=tmp_path,
+            state=state,
+            coordinator_result=(
+                _coordinator_result(
+                    state=state,
+                    legacy=False,
+                    gate=gate,
+                )
+            ),
+            repair_result=(
+                _repair_result(
+                    state=state,
+                    request=request,
+                )
+            ),
+            events=events,
+        )
+    )
+
+    decision = _decision(
+        "human_required"
+    )
+
+    monkeypatch.setattr(
+        runtime,
+        "decide_task_audit_runtime",
+        lambda observed_gate: (
+            decision
+            if observed_gate is gate
+            else pytest.fail(
+                "wrong gate"
+            )
+        ),
+    )
+
+    created_request = object()
+
+    create_calls: list[
+        dict[str, object]
+    ] = []
+
+    def create_hvrq(
+        **kwargs: object,
+    ) -> object:
+        create_calls.append(
+            kwargs
+        )
+        return created_request
+
+    monkeypatch.setattr(
+        runtime,
+        "create_human_verification_request",
+        create_hvrq,
+    )
+
+    result = service.run(
+        state=state,
+        model_max_turns=7,
+        phase_b_max_interactions=6,
+    )
+
+    assert result.mode == "human"
+
+    assert (
+        result.human_verification_request
+        is created_request
+    )
+
+    assert result.repair_request is None
+    assert result.repair_runtime is None
+
+    assert (
+        result.state.status
+        == "waiting_input"
+    )
+
+    assert (
+        result.state.pending_input_type
+        == "requirement_verification"
+    )
+
+    assert (
+        result.state.pending_human_verification_cycle
+        == decision.audit_cycle
+    )
+
+    assert (
+        result.state.last_stage_result
+        == "human_verification_pending_input"
+    )
+
+    assert (
+        result.state.handoff_ready
+        is False
+    )
+
+    assert result.state.failure_kind is None
+    assert result.state.last_error is None
+
+    assert create_calls == [
+        {
+            "task_directory": (
+                tmp_path
+                / "task"
+            ),
+            "decision": decision,
+        }
+    ]
+
+    assert repair.calls == []

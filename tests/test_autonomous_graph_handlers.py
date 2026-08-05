@@ -803,3 +803,248 @@ def test_completion_handler_does_not_continue_non_repair_handoff(
         result.loop_directive
         == "break"
     )
+
+
+def test_requirement_verification_waiting_is_dedicated(
+    tmp_path: Path,
+) -> None:
+    from long_agent_orchestrator.human_verification_runtime import (
+        HumanVerificationWaitingResult,
+    )
+
+    def forbidden_stage_handler(
+        **_: object,
+    ) -> WaitingInputResult:
+        raise AssertionError(
+            "Development human-input runtime "
+            "must not receive requirement verification"
+        )
+
+    calls: list[
+        dict[str, object]
+    ] = []
+
+    def human_handler(
+        **kwargs: object,
+    ) -> HumanVerificationWaitingResult:
+        calls.append(
+            kwargs
+        )
+        return (
+            HumanVerificationWaitingResult(
+                action="waiting"
+            )
+        )
+
+    handlers = (
+        create_autonomous_runtime_action_handlers(
+            task_directory=tmp_path,
+            repository_path=(
+                tmp_path / "repository"
+            ),
+            waiting_input_handler=(
+                forbidden_stage_handler
+            ),
+            human_verification_waiting_handler=(
+                human_handler
+            ),
+        )
+    )
+
+    result = (
+        run_autonomous_graph_control_step(
+            autonomous_state=_state(
+                pending_input_type=(
+                    "requirement_verification"
+                ),
+                pending_human_verification_cycle=7,
+                last_stage_result=(
+                    "human_verification_pending_input"
+                ),
+            ),
+            stages_started=1,
+            max_stages=3,
+            task_directory=tmp_path,
+            action_handlers=handlers,
+        )
+    )
+
+    assert result.loop_directive == "break"
+    assert (
+        result.autonomous_state.status
+        == "waiting_input"
+    )
+
+    assert calls == [
+        {
+            "task_directory": tmp_path,
+            "task_id": (
+                "waiting-input-graph-task"
+            ),
+            "audit_cycle": 7,
+        }
+    ]
+
+
+def test_requirement_verification_without_cycle_blocks(
+    tmp_path: Path,
+) -> None:
+    saved_states: list[
+        AutonomousState
+    ] = []
+
+    def fake_save_state(
+        state: AutonomousState,
+        task_directory: Path,
+    ) -> Path:
+        saved_states.append(
+            state.model_copy(
+                deep=True
+            )
+        )
+        return (
+            task_directory
+            / "autonomous-state.json"
+        )
+
+    handlers = (
+        create_autonomous_runtime_action_handlers(
+            task_directory=tmp_path,
+            repository_path=(
+                tmp_path / "repository"
+            ),
+            save_state_handler=(
+                fake_save_state
+            ),
+        )
+    )
+
+    result = (
+        run_autonomous_graph_control_step(
+            autonomous_state=_state(
+                pending_input_type=(
+                    "requirement_verification"
+                ),
+                pending_human_verification_cycle=None,
+                last_stage_result=(
+                    "human_verification_pending_input"
+                ),
+            ),
+            stages_started=1,
+            max_stages=3,
+            task_directory=tmp_path,
+            action_handlers=handlers,
+        )
+    )
+
+    assert result.loop_directive == "break"
+    assert (
+        result.autonomous_state.status
+        == "blocked"
+    )
+    assert (
+        "no exact audit cycle"
+        in (
+            result.autonomous_state
+            .last_error
+            or ""
+        )
+    )
+    assert len(saved_states) == 1
+
+
+def test_resolved_requirement_verification_returns_to_gate(
+    tmp_path: Path,
+) -> None:
+    from long_agent_orchestrator.human_verification_runtime import (
+        HumanVerificationWaitingResult,
+    )
+
+    saved_states: list[
+        AutonomousState
+    ] = []
+
+    def human_handler(
+        **_: object,
+    ) -> HumanVerificationWaitingResult:
+        return (
+            HumanVerificationWaitingResult(
+                action="resolved"
+            )
+        )
+
+    def fake_save_state(
+        state: AutonomousState,
+        task_directory: Path,
+    ) -> Path:
+        saved_states.append(
+            state.model_copy(
+                deep=True
+            )
+        )
+        return (
+            task_directory
+            / "autonomous-state.json"
+        )
+
+    handlers = (
+        create_autonomous_runtime_action_handlers(
+            task_directory=tmp_path,
+            repository_path=(
+                tmp_path / "repository"
+            ),
+            human_verification_waiting_handler=(
+                human_handler
+            ),
+            save_state_handler=(
+                fake_save_state
+            ),
+        )
+    )
+
+    result = (
+        run_autonomous_graph_control_step(
+            autonomous_state=_state(
+                pending_input_type=(
+                    "requirement_verification"
+                ),
+                pending_human_verification_cycle=4,
+                last_stage_result=(
+                    "human_verification_pending_input"
+                ),
+            ),
+            stages_started=3,
+            max_stages=3,
+            task_directory=tmp_path,
+            action_handlers=handlers,
+        )
+    )
+
+    assert result.loop_directive == "continue"
+
+    state = result.autonomous_state
+
+    assert state.status == "paused"
+    assert state.handoff_ready is False
+
+    assert (
+        state.last_stage_result
+        == "plan_exhausted"
+    )
+
+    assert (
+        state.pending_input_type
+        == "stage_decision"
+    )
+
+    assert (
+        state.pending_human_verification_cycle
+        is None
+    )
+
+    assert (
+        state.last_decision_source
+        == "human"
+    )
+
+    assert len(saved_states) == 1
