@@ -5103,3 +5103,124 @@ The only remaining user-facing integration is a dedicated command or transport
 for creating the immutable Human Verification Response.
 
 Final Controller TASK_COMPLETE authority remains intentionally unmigrated.
+
+### Phase 3D-5b2c13 — Human Verification CLI transport
+
+Final Human Requirement verification now has a dedicated user-facing CLI
+transport.
+
+The command is:
+
+    autonomous-verify
+
+It is deliberately separate from:
+
+    autonomous-answer
+
+because the two commands belong to different protocols.
+
+Development human input continues to use:
+
+    autonomous-answer
+        ↓
+    pending-human-input.json
+        ↓
+    human-response.json
+        ↓
+    HumanResolution
+        ↓
+    Development / plan-revision semantics
+
+Final Requirement verification instead uses:
+
+    autonomous-verify
+        ↓
+    immutable HVRQ
+        ↓
+    immutable Human Verification Response
+
+The command accepts repeated explicit Requirement assignments:
+
+    --decision REQUIREMENT_ID=verified
+    --decision REQUIREMENT_ID=rejected
+
+and one required summary per Requirement:
+
+    --summary REQUIREMENT_ID=TEXT
+
+A submission must cover exactly the Requirement IDs present in the active HVRQ.
+
+Partial responses are rejected.
+
+Unknown extra Requirement IDs are rejected.
+
+Duplicate Requirement assignments are rejected.
+
+Human verdicts are restricted to:
+
+    verified
+    rejected
+
+The command first requires AutonomousState to be exactly:
+
+    status = waiting_input
+    pending_input_type = requirement_verification
+    pending_human_verification_cycle = N
+
+It then loads the immutable HVRQ for that exact Audit Cycle.
+
+The response inherits the HVRQ identity:
+
+    task_id
+    request_id
+    audit_cycle
+    requirement_revision_id
+    project_snapshot_id
+
+The resulting Human Verification Response is immutable.
+
+An exact already-submitted response is treated idempotently.
+
+A conflicting submission fails closed.
+
+The command uses the task-level autonomous lock so that response creation cannot
+race with autonomous-resume while both operate on the same audit-bound Human
+Verification state.
+
+The CLI command only records human-authored verification facts.
+
+It does not:
+
+- apply Human Evidence;
+- mutate Requirement State;
+- create Repair Requests;
+- invoke Repair Runtime;
+- mutate PLAN;
+- grant TASK_COMPLETE.
+
+After successful submission, the user resumes the task normally:
+
+    autonomous-resume
+
+The production graph then performs:
+
+    response.json
+        ↓
+    Human Verification application
+        ↓
+    Human Evidence
+        ↓
+    Requirement State
+        ↓
+    Verified Gate
+        ├── blocked → repair_required
+        ├── pending → human_required
+        └── allowed → complete
+
+This preserves the final authority boundary:
+
+    Human supplies verification facts.
+    Controller interprets those facts mechanically.
+    Human never grants TASK_COMPLETE directly.
+
+The remaining migration is final Controller TASK_COMPLETE authority.

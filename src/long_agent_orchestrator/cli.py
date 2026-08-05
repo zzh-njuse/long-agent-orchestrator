@@ -109,6 +109,17 @@ from long_agent_orchestrator.human_input_runtime import (
     create_pending_for_stage,
     handle_waiting_input,
 )
+from long_agent_orchestrator.human_verification_request import (
+    load_human_verification_request,
+)
+from long_agent_orchestrator.human_verification_response import (
+    HumanVerificationResponseDocument,
+    HumanVerificationResponseEntry,
+    HumanVerificationResponseStatus,
+    human_verification_response_path,
+    load_human_verification_response,
+    persist_human_verification_response,
+)
 from long_agent_orchestrator.phase_a_planning_service import (
     PhaseAPlanningService,
 )
@@ -2959,6 +2970,346 @@ def _run_autonomous_answer(
         release_human_input_lock(lock_fd)
 
 
+def _parse_requirement_assignments(
+    values: list[str],
+    *,
+    option_name: str,
+) -> dict[str, str]:
+    """Parse repeated REQUIREMENT_ID=value CLI assignments."""
+
+    result: dict[str, str] = {}
+
+    for raw in values:
+        requirement_id, separator, value = (
+            raw.partition("=")
+        )
+
+        requirement_id = (
+            requirement_id.strip()
+        )
+        value = value.strip()
+
+        if (
+            not separator
+            or not requirement_id
+            or not value
+        ):
+            raise ValueError(
+                f"{option_name} must use "
+                "REQUIREMENT_ID=value syntax; "
+                f"got {raw!r}"
+            )
+
+        if requirement_id in result:
+            raise ValueError(
+                f"{option_name} contains duplicate "
+                "Requirement ID: "
+                f"{requirement_id}"
+            )
+
+        result[requirement_id] = value
+
+    return result
+
+
+def _run_autonomous_verify(
+    arguments: argparse.Namespace,
+) -> int:
+    """Submit one immutable final Human Requirement verification response.
+
+    This command is deliberately separate from autonomous-answer.
+
+    It does not use pending-human-input.json, HumanResolution, DECISIONS.md,
+    or HANDOFF.md. It only creates the immutable audit-bound Human
+    Verification Response.
+
+    The task-level autonomous lock serializes this write against
+    autonomous-resume.
+    """
+
+    task_id = str(
+        arguments.task_id
+    ).strip()
+
+    state_root = (
+        Path(
+            arguments.state_root
+        )
+        .expanduser()
+        .resolve()
+    )
+
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            f"Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    raw_decisions = (
+        _parse_requirement_assignments(
+            list(arguments.decision),
+            option_name="--decision",
+        )
+    )
+
+    summaries = (
+        _parse_requirement_assignments(
+            list(arguments.summary),
+            option_name="--summary",
+        )
+    )
+
+    allowed_statuses: dict[
+        str,
+        HumanVerificationResponseStatus,
+    ] = {
+        "verified": "verified",
+        "rejected": "rejected",
+    }
+
+    decisions: dict[
+        str,
+        HumanVerificationResponseStatus,
+    ] = {}
+
+    for (
+        requirement_id,
+        raw_status,
+    ) in raw_decisions.items():
+        status = (
+            allowed_statuses.get(
+                raw_status.lower()
+            )
+        )
+
+        if status is None:
+            raise ValueError(
+                "--decision status must be "
+                "'verified' or 'rejected' for "
+                f"{requirement_id}; "
+                f"got {raw_status!r}"
+            )
+
+        decisions[
+            requirement_id
+        ] = status
+
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        state = load_autonomous_state(
+            task_directory
+        )
+
+        if state is None:
+            raise ValueError(
+                "Autonomous task state does "
+                "not exist"
+            )
+
+        if state.task_id != task_id:
+            raise ValueError(
+                "Autonomous task state task_id "
+                "does not match requested task"
+            )
+
+        if (
+            state.status
+            != "waiting_input"
+            or state.pending_input_type
+            != "requirement_verification"
+        ):
+            raise ValueError(
+                "Task is not waiting for final "
+                "Human Requirement verification"
+            )
+
+        audit_cycle = (
+            state
+            .pending_human_verification_cycle
+        )
+
+        if audit_cycle is None:
+            raise ValueError(
+                "Human Requirement verification "
+                "waiting state has no exact "
+                "Audit Cycle"
+            )
+
+        request = (
+            load_human_verification_request(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=(
+                    audit_cycle
+                ),
+                expected_task_id=(
+                    task_id
+                ),
+            )
+        )
+
+        expected_ids = tuple(
+            sorted(
+                item.requirement_id
+                for item in (
+                    request.requirements
+                )
+            )
+        )
+
+        decision_ids = tuple(
+            sorted(
+                decisions
+            )
+        )
+
+        summary_ids = tuple(
+            sorted(
+                summaries
+            )
+        )
+
+        if decision_ids != expected_ids:
+            raise ValueError(
+                "--decision must cover exactly "
+                "the HVRQ Requirement IDs; "
+                f"expected {expected_ids}, "
+                f"got {decision_ids}"
+            )
+
+        if summary_ids != expected_ids:
+            raise ValueError(
+                "--summary must cover exactly "
+                "the HVRQ Requirement IDs; "
+                f"expected {expected_ids}, "
+                f"got {summary_ids}"
+            )
+
+        entries = tuple(
+            HumanVerificationResponseEntry(
+                requirement_id=(
+                    requirement_id
+                ),
+                status=(
+                    decisions[
+                        requirement_id
+                    ]
+                ),
+                summary=(
+                    summaries[
+                        requirement_id
+                    ]
+                ),
+            )
+            for requirement_id in (
+                expected_ids
+            )
+        )
+
+        response_path = (
+            human_verification_response_path(
+                task_directory,
+                audit_cycle=(
+                    audit_cycle
+                ),
+            )
+        )
+
+        if response_path.is_file():
+            existing = (
+                load_human_verification_response(
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    expected_task_id=(
+                        task_id
+                    ),
+                )
+            )
+
+            if (
+                existing.request_id
+                != request.request_id
+                or existing.responses
+                != entries
+            ):
+                raise ValueError(
+                    "Human Verification Response "
+                    "is immutable and an existing "
+                    "response conflicts with this "
+                    "submission"
+                )
+
+            print(
+                "Human verification already "
+                "submitted."
+            )
+
+            return 0
+
+        document = (
+            HumanVerificationResponseDocument(
+                request_id=(
+                    request.request_id
+                ),
+                task_id=(
+                    request.task_id
+                ),
+                audit_cycle=(
+                    request.audit_cycle
+                ),
+                requirement_revision_id=(
+                    request
+                    .requirement_revision_id
+                ),
+                project_snapshot_id=(
+                    request
+                    .project_snapshot_id
+                ),
+                responses=entries,
+                created_at=(
+                    _utc_now_iso()
+                ),
+            )
+        )
+
+        persist_human_verification_response(
+            task_directory=(
+                task_directory
+            ),
+            document=document,
+        )
+
+        print(
+            "Human verification submitted."
+        )
+
+        print(
+            "Run autonomous-resume to apply "
+            "Human Evidence and continue "
+            "through Verified Gate."
+        )
+
+        return 0
+
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
+
 def _run_start(
     arguments: argparse.Namespace,
 ) -> int:
@@ -3489,6 +3840,51 @@ def build_parser() -> argparse.ArgumentParser:
         help="Human answer message",
     )
 
+    autonomous_verify_parser = commands.add_parser(
+        "autonomous-verify",
+        help=(
+            "Submit final Human Requirement "
+            "verification for the active HVRQ"
+        ),
+    )
+    autonomous_verify_parser.add_argument(
+        "--task-id",
+        required=True,
+        help="Persistent task identifier",
+    )
+    autonomous_verify_parser.add_argument(
+        "--state-root",
+        type=Path,
+        default=_default_state_root(),
+        help=(
+            "Directory containing autonomous "
+            "task state (default: %(default)s)"
+        ),
+    )
+    autonomous_verify_parser.add_argument(
+        "--decision",
+        action="append",
+        required=True,
+        metavar="REQUIREMENT_ID=STATUS",
+        help=(
+            "Human verdict for one HVRQ "
+            "Requirement; STATUS is verified "
+            "or rejected. Repeat for every "
+            "Requirement."
+        ),
+    )
+    autonomous_verify_parser.add_argument(
+        "--summary",
+        action="append",
+        required=True,
+        metavar="REQUIREMENT_ID=TEXT",
+        help=(
+            "Human verification summary for "
+            "one HVRQ Requirement. Repeat for "
+            "every Requirement."
+        ),
+    )
+
     return parser
 
 
@@ -3531,6 +3927,9 @@ def main(
 
         if arguments.command == "autonomous-answer":
             return _run_autonomous_answer(arguments)
+
+        if arguments.command == "autonomous-verify":
+            return _run_autonomous_verify(arguments)
 
         raise RuntimeError(f"Unsupported command: {arguments.command}")
     except (
