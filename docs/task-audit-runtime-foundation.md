@@ -5224,3 +5224,159 @@ This preserves the final authority boundary:
     Human never grants TASK_COMPLETE directly.
 
 The remaining migration is final Controller TASK_COMPLETE authority.
+
+### Phase 3D-5b2c14 — Controller TASK_COMPLETE authority
+
+Final TASK_COMPLETE authority has migrated from model-authored completion claims
+to Controller-owned mechanical Requirement verification.
+
+The fundamental invariant is now:
+
+    PLAN_COMPLETE != TASK_COMPLETE
+
+Development exhausting PLAN means only:
+
+    PLAN exhausted
+        ↓
+    whole-task audit required
+
+It does not authorize task completion.
+
+For vNext tasks, the completion chain is:
+
+    Development
+        ↓
+    PLAN exhausted
+        ↓
+    Task Audit Coordinator
+        ↓
+    immutable Audit Result
+        ↓
+    Requirement State
+        ↓
+    Verified Gate
+        ↓
+    TaskAuditRuntimeDecision
+        ├── repair_required
+        ├── human_required
+        └── complete
+
+Only:
+
+    action = complete
+
+may enter the final Controller TASK_COMPLETE authority.
+
+Even then, the runtime decision is not accepted blindly.
+
+The Controller independently reloads authoritative Requirement State and
+revalidates the exact:
+
+    task audit cycle
+    Requirement Revision
+    Project Snapshot
+
+It then mechanically checks:
+
+    required_blocking_requirement_ids == ()
+    required_pending_requirement_ids == ()
+    task_requirements_complete == true
+
+Therefore every Required Requirement must have:
+
+    final_status = verified
+
+before TASK_COMPLETE can be granted.
+
+Optional Requirements do not independently block whole-task completion.
+
+The final authority does not depend on:
+
+- PLAN exhaustion;
+- Development task_complete claims;
+- STAGE_RESULT completion claims;
+- completion-audit prose;
+- test counts;
+- Task Auditor natural-language justification;
+- the model-authored <LONG_AGENT_TASK_COMPLETE> marker.
+
+Those mechanisms may still exist for legacy compatibility, but they are not
+vNext completion authority.
+
+When the final mechanical gate succeeds, the Controller returns:
+
+    status = completed
+    last_stage_result = task_complete
+    handoff_ready = true
+
+and clears obsolete pending-input, failure and recovery state.
+
+The completion-authority layer does not persist AutonomousState directly.
+
+The outer autonomous graph composition boundary remains responsible for the
+durable state write.
+
+This preserves the authority separation:
+
+    Task Auditor
+        → evaluates Requirement evidence
+
+    Requirement State
+        → records current mechanical status
+
+    Verified Gate
+        → decides whether completion is permitted
+
+    Controller TASK_COMPLETE authority
+        → independently revalidates the gate inputs
+        → grants final runtime completion
+
+No model, human, PLAN stage, or textual marker can directly grant
+TASK_COMPLETE for a vNext task.
+
+The complete vNext authority chain is now:
+
+    EXEC raw facts
+        ↓
+    Evidence
+        ↓
+    Check Result
+        ↓
+    Task Auditor requirement verdicts
+        ↓
+    immutable Audit Result
+        ↓
+    mutable Requirement State
+        ↓
+    Verified Gate
+        ↓
+    Runtime Decision
+        ├── repair_required
+        │       ↓
+        │   Repair Request
+        │       ↓
+        │   Repair Runtime
+        │       ↓
+        │   Development
+        │       ↓
+        │   re-audit
+        │
+        ├── human_required
+        │       ↓
+        │   HVRQ
+        │       ↓
+        │   Human Verification Response
+        │       ↓
+        │   Human Evidence
+        │       ↓
+        │   Requirement State
+        │       ↓
+        │   re-audit
+        │
+        └── complete
+                ↓
+            Controller mechanical revalidation
+                ↓
+            TASK_COMPLETE
+
+This completes the core Task Auditor / Controller authority migration.

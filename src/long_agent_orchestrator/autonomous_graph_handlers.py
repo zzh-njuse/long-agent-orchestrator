@@ -374,11 +374,23 @@ def create_autonomous_runtime_action_handlers(
                 == "stage_complete"
             )
 
-            if (
+            should_persist_completion_state = (
+                updated_state.status
+                == "completed"
+                and updated_state.last_stage_result
+                == "task_complete"
+            )
+
+            should_persist_human_waiting_state = (
                 updated_state.status
                 == "waiting_input"
                 and updated_state.pending_input_type
                 == "requirement_verification"
+            )
+
+            if (
+                should_persist_completion_state
+                or should_persist_human_waiting_state
             ):
                 save_state_handler(
                     updated_state,

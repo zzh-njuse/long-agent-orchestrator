@@ -23,7 +23,6 @@ from long_agent_orchestrator.repair_runtime_service import (
     RepairRuntimeService,
 )
 from long_agent_orchestrator.task_audit_completion_runtime import (
-    TaskAuditCompletionAuthorityPendingError,
     TaskAuditCompletionRuntimeContextError,
     TaskAuditCompletionRuntimeService,
 )
@@ -526,97 +525,6 @@ def test_repair_decision_creates_request_before_repair_runtime(
     ]
 
 
-@pytest.mark.parametrize(
-    "action",
-    [
-        "complete",
-    ],
-)
-def test_unmigrated_authority_fails_closed_before_repair(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    action: str,
-) -> None:
-    repository = (
-        tmp_path
-        / "repo"
-    )
-
-    state = _state(
-        repository
-    )
-
-    events: list[str] = []
-
-    gate = object()
-
-    request = _repair_request()
-
-    service, _, repair = (
-        _service(
-            tmp_path=tmp_path,
-            state=state,
-            coordinator_result=(
-                _coordinator_result(
-                    state=state,
-                    legacy=False,
-                    gate=gate,
-                )
-            ),
-            repair_result=(
-                _repair_result(
-                    state=state,
-                    request=request,
-                )
-            ),
-            events=events,
-        )
-    )
-
-    monkeypatch.setattr(
-        runtime,
-        "decide_task_audit_runtime",
-        lambda observed_gate: (
-            _decision(
-                action
-            )
-            if observed_gate
-            is gate
-            else (
-                pytest.fail(
-                    "wrong gate"
-                )
-            )
-        ),
-    )
-
-    def fail_request(
-        **_kwargs: object,
-    ) -> RepairRequestDocument:
-        raise AssertionError(
-            "unmigrated authority must "
-            "not create repair request"
-        )
-
-    monkeypatch.setattr(
-        runtime,
-        "create_repair_request",
-        fail_request,
-    )
-
-    with pytest.raises(
-        TaskAuditCompletionAuthorityPendingError,
-        match=(
-            "authority has not migrated yet"
-        ),
-    ):
-        service.run(
-            state=state,
-            model_max_turns=7,
-            phase_b_max_interactions=6,
-        )
-
-    assert repair.calls == []
 
 
 def test_vnext_without_gate_fails_closed(
@@ -956,6 +864,126 @@ def test_human_required_creates_hvrq_and_enters_dedicated_waiting_state(
                 tmp_path
                 / "task"
             ),
+            "decision": decision,
+        }
+    ]
+
+    assert repair.calls == []
+
+
+def test_complete_routes_through_controller_completion_authority(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = (
+        tmp_path
+        / "repo"
+    )
+
+    state = _state(
+        repository
+    )
+
+    events: list[str] = []
+
+    gate = object()
+    request = _repair_request()
+
+    service, _, repair = (
+        _service(
+            tmp_path=tmp_path,
+            state=state,
+            coordinator_result=(
+                _coordinator_result(
+                    state=state,
+                    legacy=False,
+                    gate=gate,
+                )
+            ),
+            repair_result=(
+                _repair_result(
+                    state=state,
+                    request=request,
+                )
+            ),
+            events=events,
+        )
+    )
+
+    decision = _decision(
+        "complete"
+    )
+
+    monkeypatch.setattr(
+        runtime,
+        "decide_task_audit_runtime",
+        lambda observed_gate: (
+            decision
+            if observed_gate is gate
+            else pytest.fail(
+                "wrong gate"
+            )
+        ),
+    )
+
+    completed_state = (
+        state.model_copy(
+            deep=True
+        )
+    )
+    completed_state.status = "completed"
+    completed_state.handoff_ready = True
+    completed_state.last_stage_result = (
+        "task_complete"
+    )
+
+    calls: list[
+        dict[str, object]
+    ] = []
+
+    def fake_complete(
+        **kwargs: object,
+    ) -> AutonomousState:
+        calls.append(
+            kwargs
+        )
+        return completed_state
+
+    monkeypatch.setattr(
+        runtime,
+        "apply_task_completion_authority",
+        fake_complete,
+    )
+
+    result = service.run(
+        state=state,
+        model_max_turns=7,
+        phase_b_max_interactions=6,
+    )
+
+    assert result.mode == "complete"
+
+    assert (
+        result.state
+        is completed_state
+    )
+
+    assert result.decision is decision
+    assert result.repair_request is None
+    assert result.repair_runtime is None
+
+    assert (
+        result.human_verification_request
+        is None
+    )
+
+    assert calls == [
+        {
+            "task_directory": (
+                tmp_path
+                / "task"
+            ),
+            "state": state,
             "decision": decision,
         }
     ]

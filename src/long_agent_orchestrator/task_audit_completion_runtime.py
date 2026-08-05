@@ -17,7 +17,8 @@ Current authority intentionally remains narrow:
         -> enter dedicated requirement_verification waiting-input state
 
     complete
-        -> fail closed until final Controller TASK_COMPLETE authority migrates
+        -> mechanically revalidate Requirement State
+        -> return Controller-authorized TASK_COMPLETE state
 
 This module does not invoke the legacy CompletionAuditService and does not
 grant TASK_COMPLETE.
@@ -51,11 +52,15 @@ from long_agent_orchestrator.task_audit_runtime_decision import (
     TaskAuditRuntimeDecision,
     decide_task_audit_runtime,
 )
+from long_agent_orchestrator.task_completion_authority import (
+    apply_task_completion_authority,
+)
 
 TaskAuditCompletionRuntimeMode = Literal[
     "legacy",
     "repair",
     "human",
+    "complete",
 ]
 
 
@@ -69,12 +74,6 @@ class TaskAuditCompletionRuntimeContextError(
     TaskAuditCompletionRuntimeError
 ):
     """Task Audit runtime checkpoints are missing or inconsistent."""
-
-
-class TaskAuditCompletionAuthorityPendingError(
-    TaskAuditCompletionRuntimeError
-):
-    """The requested action belongs to a later authority-migration phase."""
 
 
 @dataclass(
@@ -267,12 +266,29 @@ class TaskAuditCompletionRuntimeService:
             decision.action
             == "complete"
         ):
-            raise (
-                TaskAuditCompletionAuthorityPendingError(
-                    "Verified Gate allows completion, "
-                    "but final Controller "
-                    "TASK_COMPLETE authority has not "
-                    "migrated yet"
+            completed_state = (
+                apply_task_completion_authority(
+                    task_directory=(
+                        self.coordinator
+                        .runtime
+                        .task_directory
+                    ),
+                    state=current_state,
+                    decision=decision,
+                )
+            )
+
+            return (
+                TaskAuditCompletionRuntimeResult(
+                    state=completed_state,
+                    mode="complete",
+                    coordinator=(
+                        coordinator_result
+                    ),
+                    decision=decision,
+                    repair_request=None,
+                    repair_runtime=None,
+                    human_verification_request=None,
                 )
             )
 

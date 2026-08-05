@@ -1048,3 +1048,109 @@ def test_resolved_requirement_verification_returns_to_gate(
     )
 
     assert len(saved_states) == 1
+
+
+def test_controller_completed_state_is_persisted_at_graph_boundary(
+    tmp_path: Path,
+) -> None:
+    saved_states: list[
+        AutonomousState
+    ] = []
+
+    def completion_handler(
+        **kwargs: object,
+    ) -> tuple[
+        AutonomousState,
+        object,
+    ]:
+        input_state = kwargs[
+            "state"
+        ]
+
+        assert isinstance(
+            input_state,
+            AutonomousState,
+        )
+
+        completed = (
+            input_state.model_copy(
+                deep=True
+            )
+        )
+
+        completed.status = "completed"
+        completed.handoff_ready = True
+        completed.last_stage_result = (
+            "task_complete"
+        )
+
+        return completed, None
+
+    def fake_save_state(
+        state: AutonomousState,
+        task_directory: Path,
+    ) -> Path:
+        saved_states.append(
+            state.model_copy(
+                deep=True
+            )
+        )
+
+        return (
+            task_directory
+            / "autonomous-state.json"
+        )
+
+    handlers = (
+        create_autonomous_runtime_action_handlers(
+            task_directory=tmp_path,
+            repository_path=(
+                tmp_path / "repository"
+            ),
+            completion_audit_handler=(
+                completion_handler
+            ),
+            claude_executable=(
+                "fake-claude"
+            ),
+            max_turns=7,
+            save_state_handler=(
+                fake_save_state
+            ),
+        )
+    )
+
+    result = (
+        run_autonomous_graph_control_step(
+            autonomous_state=_state(
+                status="paused",
+                plan_required=True,
+                last_stage_result=(
+                    "plan_exhausted"
+                ),
+            ),
+            stages_started=1,
+            max_stages=3,
+            task_directory=tmp_path,
+            action_handlers=handlers,
+        )
+    )
+
+    assert result.loop_directive == "break"
+
+    assert (
+        result.autonomous_state.status
+        == "completed"
+    )
+
+    assert (
+        result.autonomous_state.last_stage_result
+        == "task_complete"
+    )
+
+    assert len(saved_states) == 1
+
+    assert (
+        saved_states[0].status
+        == "completed"
+    )
