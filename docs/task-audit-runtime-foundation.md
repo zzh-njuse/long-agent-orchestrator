@@ -4753,3 +4753,125 @@ Human acceptance must produce:
 
 Human input therefore supplies verification facts but does not directly own
 TASK_COMPLETE authority.
+
+### Phase 3D-5b2c10 — Human Verification Response and Evidence application
+
+Final Human Requirement verification now has a durable response/application
+transaction.
+
+The runtime chain is:
+
+    immutable Human Verification Request
+        ↓
+    immutable Human Verification Response
+        ↓
+    Human Evidence
+        ↓
+    Requirement State
+        ↓
+    immutable Human Verification application commit
+
+The Human Verification Response is the durable human-authored intent.
+
+It is bound to the exact:
+
+- task;
+- HVRQ;
+- Audit Cycle;
+- Requirement Revision;
+- Project Snapshot;
+- requested Requirement set.
+
+Every requested Requirement receives exactly one explicit human status:
+
+    verified
+    rejected
+
+The response is immutable and exact retries are idempotent.
+
+Human Evidence reuses the existing Evidence Store instead of introducing a
+parallel evidence system.
+
+Human acceptance maps to:
+
+    producer = human
+    type = human_observation
+    result = supports
+
+Human rejection maps to:
+
+    producer = human
+    type = human_observation
+    result = contradicts
+
+Human Evidence is bound to the same Requirement Revision, Project Snapshot,
+Audit Cycle and Requirement ID as the response.
+
+The Evidence details also retain the originating HVRQ identity and human
+verification status.
+
+Application ordering is:
+
+    response.json
+        ↓
+    Human Evidence
+        ↓
+    Requirement State
+        ↓
+    commit.json
+
+This ordering is crash-recoverable.
+
+If the process crashes after one or more Human Evidence records are written,
+replay discovers and strictly reuses the existing Evidence associated with the
+same HVRQ Requirement.
+
+Requirement State is updated only after all Human Evidence records exist.
+
+Human status is applied mechanically through:
+
+    set_human_status()
+
+Therefore:
+
+    verified
+        → final_status mechanically recalculated
+
+    rejected
+        → final_status = blocked
+
+The application commit records the exact Requirement-to-Evidence mapping.
+
+The Human Verification response layer does not:
+
+- create Evidence;
+- mutate Requirement State;
+- create Repair Requests;
+- invoke Development;
+- grant TASK_COMPLETE.
+
+The Human Verification application layer owns only:
+
+- Human Evidence persistence/recovery;
+- mechanical human_status application;
+- Requirement State persistence;
+- immutable application commit.
+
+It does not own:
+
+- Repair Request creation;
+- repair planning/runtime;
+- AutonomousState mutation;
+- TASK_COMPLETE.
+
+The remaining blocker bridge is now:
+
+    human_status = rejected
+        ↓
+    final_status = blocked
+        ↓
+    Verified Gate = blocked
+        ↓
+    repair_required
+        ↓
+    Repair Request(source=human, evidence_ids=Human Evidence)
