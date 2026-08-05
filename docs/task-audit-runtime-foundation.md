@@ -4410,3 +4410,92 @@ legacy fallback with TaskAuditRuntimeDecision handling so that
 
 `human_required` and final Controller completion authority remain separate
 later phases.
+
+### Phase 3D-5b2c7 — Task Audit completion runtime adapter
+
+The vNext completion seam now has a Controller-owned runtime adapter between
+TaskAuditCoordinator and autonomous repair execution.
+
+The authority chain is:
+
+    TaskAuditCoordinator
+        ↓
+    Verified Gate
+        ↓
+    TaskAuditRuntimeDecision
+        ↓
+    repair_required
+        ↓
+    immutable Repair Request
+        ↓
+    RepairRuntimeService
+
+`TaskAuditCompletionRuntimeService` does not invoke the legacy
+CompletionAuditService. Legacy compatibility remains an explicit result mode
+that the outer runtime adapter can delegate to later.
+
+For a legacy Task Audit resolution:
+
+    mode = legacy
+    gate_decision = null
+        ↓
+    no runtime decision translation
+    no Repair Request
+    no repair runtime execution
+
+For a vNext repair decision:
+
+    gate_decision
+        ↓
+    decide_task_audit_runtime()
+        ↓
+    repair_required
+        ↓
+    create_repair_request()
+        ↓
+    RepairRuntimeService.run()
+
+Repair Request creation occurs before repair planning and is idempotent for the
+same Audit Cycle.
+
+The repair runtime must consume the exact Repair Request created or reused for
+the current Task Audit decision. A mismatch fails closed.
+
+Crash/replay behavior remains compatible with repair runtime routing. If the
+repair PLAN has already progressed into Development, the adapter accepts the
+repair runtime result without resetting Development state.
+
+Two authorities intentionally remain unmigrated:
+
+    human_required
+        -> fail closed
+
+    complete
+        -> fail closed
+
+A Verified Gate allowing completion therefore still does not grant
+TASK_COMPLETE.
+
+The adapter itself does not:
+
+- bootstrap Audit Cycles;
+- run legacy Completion Audit;
+- persist PLAN.json directly;
+- mutate autonomous state directly;
+- create human-input requests;
+- grant TASK_COMPLETE.
+
+Audit Cycle bootstrap/resume remains owned by TaskAuditCoordinator through
+`resolve_vnext_audit_cycle()`.
+
+The next integration phase is the outer autonomous completion adapter:
+
+    cli._run_completion_audit_once()
+        ↓
+    TaskAuditCompletionRuntimeService
+        ├─ legacy -> existing CompletionAuditService
+        └─ repair -> return repair-routed AutonomousState
+
+At that point the current unconditional `bootstrap_audit_runtime()` call in
+the CLI completion seam must be removed because resumable vNext cycle
+resolution is already owned by TaskAuditCoordinator.
