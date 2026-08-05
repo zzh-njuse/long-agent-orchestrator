@@ -1,129 +1,36 @@
-"""Integration seam tests for vNext audit bootstrap before legacy completion audit."""
+"""Integration tests for the autonomous completion runtime seam."""
 
-import subprocess
+from __future__ import annotations
+
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import long_agent_orchestrator.cli as cli
-from long_agent_orchestrator.audit_runtime import (
-    ActiveRequirementRevisionError,
-    activate_requirement_revision,
-    audit_context_path,
-)
-from long_agent_orchestrator.requirement_revision import (
-    create_requirement_revision,
-)
-from long_agent_orchestrator.requirement_state import (
-    load_requirement_state,
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousState,
 )
 
 
-def _git(
+def _state(
     repository: Path,
-    *args: str,
-) -> str:
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repository),
-            *args,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    return result.stdout.strip()
-
-
-def _make_repo(
-    tmp_path: Path,
-) -> Path:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-
-    _git(
-        repo,
-        "init",
-        "-q",
-    )
-    _git(
-        repo,
-        "config",
-        "user.email",
-        "test@example.com",
-    )
-    _git(
-        repo,
-        "config",
-        "user.name",
-        "Test User",
-    )
-
-    (repo / "README.md").write_text(
-        "# test\n",
-        encoding="utf-8",
-    )
-
-    _git(
-        repo,
-        "add",
-        "README.md",
-    )
-    _git(
-        repo,
-        "commit",
-        "-q",
-        "-m",
-        "initial",
-    )
-
-    return repo
-
-
-def _activate_requirement(
-    *,
-    repo: Path,
-    task: Path,
-) -> None:
-    source = repo / "requirements.md"
-
-    source.write_text(
-        """\
-# Authoritative Requirements
-
-## Functional Requirements
-
-### REQ-001 — Example
-
-Required: yes
-Verification: auto
-
-Requirement:
-Perform the required behavior.
-
-Acceptance:
-- The behavior is externally observable.
-
-Failure Behavior:
-- The operation fails safely.
-""",
-        encoding="utf-8",
-    )
-
-    revision = create_requirement_revision(
-        repository_path=repo,
-        task_directory=task,
-        source_paths=[source],
-    )
-
-    activate_requirement_revision(
-        task_directory=task,
-        requirement_revision_id=(
-            revision.requirement_revision_id
+) -> AutonomousState:
+    return AutonomousState(
+        task_id="task-1",
+        repository_path=str(
+            repository
+        ),
+        task_description=(
+            "completion runtime integration test"
+        ),
+        base_commit="deadbeef",
+        status="paused",
+        plan_required=True,
+        handoff_ready=False,
+        last_stage_result=(
+            "plan_exhausted"
         ),
     )
 
@@ -132,222 +39,389 @@ class _FakeCompletionAuditService:
     def __init__(
         self,
         *,
-        on_run: Any,
+        events: list[str],
     ) -> None:
-        self._on_run = on_run
+        self.events = events
+        self.calls: list[
+            tuple[int, int]
+        ] = []
 
     def run_once(
         self,
         *,
-        state: Any,
+        state: AutonomousState,
         max_turns: int,
         human_wait_minutes: int,
-    ) -> tuple[Any, None]:
-        self._on_run(
-            state=state,
-            max_turns=max_turns,
-            human_wait_minutes=human_wait_minutes,
+    ) -> tuple[
+        AutonomousState,
+        None,
+    ]:
+        self.events.append(
+            "legacy_completion_audit"
         )
+
+        self.calls.append(
+            (
+                max_turns,
+                human_wait_minutes,
+            )
+        )
+
         return state, None
 
 
-def test_legacy_completion_audit_still_runs_without_active_revision(
+class _FakeTaskAuditCompletionRuntime:
+    def __init__(
+        self,
+        *,
+        returned_state: AutonomousState,
+        is_legacy: bool,
+        events: list[str],
+    ) -> None:
+        self.returned_state = (
+            returned_state
+        )
+        self.is_legacy = is_legacy
+        self.events = events
+        self.calls: list[
+            tuple[int, int]
+        ] = []
+
+    def run(
+        self,
+        *,
+        state: AutonomousState,
+        model_max_turns: int,
+        phase_b_max_interactions: int,
+    ) -> Any:
+        self.events.append(
+            "task_audit"
+        )
+
+        self.calls.append(
+            (
+                model_max_turns,
+                phase_b_max_interactions,
+            )
+        )
+
+        assert state is self.returned_state
+
+        return SimpleNamespace(
+            state=state,
+            is_legacy=(
+                self.is_legacy
+            ),
+        )
+
+
+def test_completion_factory_shares_one_invocation_runtime(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo = _make_repo(tmp_path)
-    task = tmp_path / "task"
+    repository = (
+        tmp_path
+        / "repository"
+    )
+
+    task_directory = (
+        tmp_path
+        / "task"
+    )
+
+    repository.mkdir()
+    task_directory.mkdir()
+
+    service = (
+        cli
+        ._create_task_audit_completion_runtime_service(
+            task_directory=(
+                task_directory
+            ),
+            repository_path=repository,
+            claude_executable=(
+                "fake-claude"
+            ),
+        )
+    )
+
+    phase_a_invocation = (
+        service
+        .coordinator
+        .phase_a
+        .invocation
+    )
+
+    phase_b_invocation = (
+        service
+        .coordinator
+        .phase_b
+        .auditor_turn_service
+        .invocation
+    )
+
+    final_invocation = (
+        service
+        .coordinator
+        .final_verdict
+        .invocation
+    )
+
+    repair_invocation = (
+        service
+        .repair_runtime
+        .orchestration
+        .planning
+        .invocation
+    )
+
+    assert (
+        phase_a_invocation
+        is phase_b_invocation
+    )
+
+    assert (
+        phase_a_invocation
+        is final_invocation
+    )
+
+    assert (
+        phase_a_invocation
+        is repair_invocation
+    )
+
+    assert (
+        service.coordinator.runtime
+        is phase_a_invocation.runtime
+    )
+
+
+def test_legacy_completion_delegates_only_after_task_audit_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = (
+        tmp_path
+        / "repository"
+    )
+
+    task_directory = (
+        tmp_path
+        / "task"
+    )
+
+    repository.mkdir()
+    task_directory.mkdir()
+
+    state = _state(
+        repository
+    )
 
     events: list[str] = []
 
-    real_bootstrap = (
-        cli.bootstrap_audit_runtime
+    task_audit = (
+        _FakeTaskAuditCompletionRuntime(
+            returned_state=state,
+            is_legacy=True,
+            events=events,
+        )
     )
 
-    def tracked_bootstrap(
-        *,
-        repository_path: Path,
-        task_directory: Path,
-    ):
-        events.append("bootstrap")
-        return real_bootstrap(
-            repository_path=repository_path,
-            task_directory=task_directory,
+    legacy = (
+        _FakeCompletionAuditService(
+            events=events
         )
-
-    def on_run(
-        **_: Any,
-    ) -> None:
-        events.append("legacy_completion_audit")
+    )
 
     monkeypatch.setattr(
         cli,
-        "bootstrap_audit_runtime",
-        tracked_bootstrap,
+        "_create_task_audit_completion_runtime_service",
+        lambda **_: task_audit,
     )
+
     monkeypatch.setattr(
         cli,
         "_create_completion_audit_service",
-        lambda **_: _FakeCompletionAuditService(
-            on_run=on_run
-        ),
+        lambda **_: legacy,
     )
-
-    sentinel = object()
 
     returned_state, document = (
         cli._run_completion_audit_once(
-            state=sentinel,  # type: ignore[arg-type]
-            task_directory=task,
-            repository_path=repo,
-            claude_executable="unused",
-            max_turns=10,
-            human_wait_minutes=15,
+            state=state,
+            task_directory=(
+                task_directory
+            ),
+            repository_path=repository,
+            claude_executable=(
+                "fake-claude"
+            ),
+            max_turns=11,
+            human_wait_minutes=17,
         )
     )
 
-    assert returned_state is sentinel
+    assert returned_state is state
     assert document is None
+
+    assert task_audit.calls == [
+        (
+            11,
+            cli
+            ._TASK_AUDIT_PHASE_B_MAX_INTERACTIONS,
+        )
+    ]
+
+    assert legacy.calls == [
+        (
+            11,
+            17,
+        )
+    ]
+
     assert events == [
-        "bootstrap",
+        "task_audit",
         "legacy_completion_audit",
     ]
 
-    # No active revision means bootstrap is a strict no-op.
-    assert not (
-        task / "audit"
-    ).exists()
 
-
-def test_vnext_bootstrap_completes_before_legacy_audit_runs(
-    tmp_path: Path,
+def test_vnext_repair_state_returns_without_legacy_completion(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    repo = _make_repo(tmp_path)
-    task = tmp_path / "task"
-
-    _activate_requirement(
-        repo=repo,
-        task=task,
+    repository = (
+        tmp_path
+        / "repository"
     )
 
-    observed = {
-        "ran": False,
-    }
+    task_directory = (
+        tmp_path
+        / "task"
+    )
 
-    def on_run(
-        **_: Any,
-    ) -> None:
-        observed["ran"] = True
+    repository.mkdir()
+    task_directory.mkdir()
 
-        context = audit_context_path(
-            task,
-            1,
+    state = _state(
+        repository
+    )
+
+    events: list[str] = []
+
+    task_audit = (
+        _FakeTaskAuditCompletionRuntime(
+            returned_state=state,
+            is_legacy=False,
+            events=events,
         )
+    )
 
-        assert context.is_file()
+    monkeypatch.setattr(
+        cli,
+        "_create_task_audit_completion_runtime_service",
+        lambda **_: task_audit,
+    )
 
-        state = load_requirement_state(
-            task_directory=task
+    def fail_legacy(
+        **_: object,
+    ) -> object:
+        raise AssertionError(
+            "vNext Task Audit must not "
+            "fall through to legacy "
+            "CompletionAuditService"
         )
-
-        assert state.audit_cycle == 1
-        assert (
-            state.requirement_revision_id
-            == "REQREV-000001"
-        )
-        assert (
-            state.project_snapshot_id
-            == "SNAP-000001"
-        )
-        assert set(
-            state.requirements
-        ) == {
-            "REQ-001",
-        }
 
     monkeypatch.setattr(
         cli,
         "_create_completion_audit_service",
-        lambda **_: _FakeCompletionAuditService(
-            on_run=on_run
-        ),
+        fail_legacy,
     )
-
-    sentinel = object()
 
     returned_state, document = (
         cli._run_completion_audit_once(
-            state=sentinel,  # type: ignore[arg-type]
-            task_directory=task,
-            repository_path=repo,
-            claude_executable="unused",
-            max_turns=10,
-            human_wait_minutes=15,
+            state=state,
+            task_directory=(
+                task_directory
+            ),
+            repository_path=repository,
+            claude_executable=(
+                "fake-claude"
+            ),
+            max_turns=13,
+            human_wait_minutes=19,
         )
     )
 
-    assert observed["ran"]
-    assert returned_state is sentinel
+    assert returned_state is state
     assert document is None
 
+    assert task_audit.calls == [
+        (
+            13,
+            cli
+            ._TASK_AUDIT_PHASE_B_MAX_INTERACTIONS,
+        )
+    ]
 
-def test_invalid_active_pointer_fails_before_legacy_audit_runs(
-    tmp_path: Path,
+    assert events == [
+        "task_audit",
+    ]
+
+
+def test_phase_b_interaction_limit_is_independent_of_model_turn_limit(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    repo = _make_repo(tmp_path)
-    task = tmp_path / "task"
-
-    active = (
-        task
-        / "requirements"
-        / "active.json"
-    )
-    active.parent.mkdir(
-        parents=True,
+    repository = (
+        tmp_path
+        / "repository"
     )
 
-    active.write_text(
-        """\
-{
-  "schema_version": 1,
-  "requirement_revision_id": "REQREV-000001",
-  "activated_at": "invalid"
-}
-""",
-        encoding="utf-8",
+    task_directory = (
+        tmp_path
+        / "task"
     )
 
-    ran = False
+    repository.mkdir()
+    task_directory.mkdir()
 
-    def on_run(
-        **_: Any,
-    ) -> None:
-        nonlocal ran
-        ran = True
+    state = _state(
+        repository
+    )
+
+    task_audit = (
+        _FakeTaskAuditCompletionRuntime(
+            returned_state=state,
+            is_legacy=False,
+            events=[],
+        )
+    )
 
     monkeypatch.setattr(
         cli,
-        "_create_completion_audit_service",
-        lambda **_: _FakeCompletionAuditService(
-            on_run=on_run
-        ),
+        "_create_task_audit_completion_runtime_service",
+        lambda **_: task_audit,
     )
 
-    with pytest.raises(
-        ActiveRequirementRevisionError,
-    ):
-        cli._run_completion_audit_once(
-            state=object(),  # type: ignore[arg-type]
-            task_directory=task,
-            repository_path=repo,
-            claude_executable="unused",
-            max_turns=10,
-            human_wait_minutes=15,
-        )
+    cli._run_completion_audit_once(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository,
+        claude_executable=(
+            "fake-claude"
+        ),
+        max_turns=37,
+        human_wait_minutes=23,
+    )
 
-    assert not ran
-    assert not (
-        task / "audit"
-    ).exists()
+    assert task_audit.calls == [
+        (
+            37,
+            cli
+            ._TASK_AUDIT_PHASE_B_MAX_INTERACTIONS,
+        )
+    ]
+
+    assert (
+        cli
+        ._TASK_AUDIT_PHASE_B_MAX_INTERACTIONS
+        != 37
+    )

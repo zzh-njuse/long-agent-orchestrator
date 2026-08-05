@@ -10,9 +10,6 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from long_agent_orchestrator.audit_runtime import (
-    bootstrap_audit_runtime,
-)
 from long_agent_orchestrator.autonomous_completion_audit import (
     CompletionAuditService,
 )
@@ -25,6 +22,9 @@ from long_agent_orchestrator.autonomous_graph_handlers import (
 )
 from long_agent_orchestrator.autonomous_graph_store import (
     run_autonomous_graph_control_step,
+)
+from long_agent_orchestrator.autonomous_invocation import (
+    AutonomousInvocationService,
 )
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
@@ -109,12 +109,33 @@ from long_agent_orchestrator.human_input_runtime import (
     create_pending_for_stage,
     handle_waiting_input,
 )
+from long_agent_orchestrator.phase_a_planning_service import (
+    PhaseAPlanningService,
+)
+from long_agent_orchestrator.phase_b_auditor_turn_service import (
+    PhaseBAuditorTurnService,
+)
+from long_agent_orchestrator.phase_b_final_verdict_service import (
+    PhaseBFinalVerdictService,
+)
+from long_agent_orchestrator.phase_b_orchestration_service import (
+    PhaseBOrchestrationService,
+)
 from long_agent_orchestrator.plan_revision_resolution import (
     apply_plan_revision_resolution,
     prepare_plan_revision_recovery_state,
 )
 from long_agent_orchestrator.plan_revision_runtime import (
     process_plan_revision_request,
+)
+from long_agent_orchestrator.repair_orchestration import (
+    RepairOrchestrationService,
+)
+from long_agent_orchestrator.repair_planning_invocation import (
+    RepairPlanningService,
+)
+from long_agent_orchestrator.repair_runtime_service import (
+    RepairRuntimeService,
 )
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
@@ -127,6 +148,12 @@ from long_agent_orchestrator.stage_runner import (
 )
 from long_agent_orchestrator.structured_finalizer import (
     StructuredFinalizerService,
+)
+from long_agent_orchestrator.task_audit_completion_runtime import (
+    TaskAuditCompletionRuntimeService,
+)
+from long_agent_orchestrator.task_audit_coordinator import (
+    TaskAuditCoordinator,
 )
 from long_agent_orchestrator.task_launcher import (
     TaskRunResult,
@@ -145,6 +172,7 @@ from long_agent_orchestrator.verification import (
 
 _GIT_TIMEOUT_SECONDS = 30
 _FINALIZER_MAX_TURNS = 30
+_TASK_AUDIT_PHASE_B_MAX_INTERACTIONS = 8
 _DEFAULT_CONTEXT_WARNING_BYTES = 400_000
 _DEFAULT_CONTEXT_HARD_LIMIT_BYTES = 520_000
 _DEFAULT_CONTEXT_POLL_SECONDS = 2.0
@@ -1532,6 +1560,66 @@ def _create_completion_audit_service(
     )
 
 
+def _create_task_audit_completion_runtime_service(
+    *,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+) -> TaskAuditCompletionRuntimeService:
+    """Construct the vNext Task Audit completion runtime."""
+
+    runtime = AutonomousInvocationContext(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+    )
+
+    invocation = AutonomousInvocationService(
+        runtime=runtime,
+        utc_now_iso=_utc_now_iso,
+        seconds_since=_seconds_since,
+        repository_latest_mtime=(
+            _repository_latest_mtime
+        ),
+    )
+
+    coordinator = TaskAuditCoordinator(
+        runtime=runtime,
+        phase_a=PhaseAPlanningService(
+            invocation=invocation,
+        ),
+        phase_b=PhaseBOrchestrationService(
+            auditor_turn_service=(
+                PhaseBAuditorTurnService(
+                    invocation=invocation,
+                )
+            ),
+        ),
+        final_verdict=(
+            PhaseBFinalVerdictService(
+                invocation=invocation,
+            )
+        ),
+    )
+
+    repair_runtime = RepairRuntimeService(
+        orchestration=(
+            RepairOrchestrationService(
+                planning=(
+                    RepairPlanningService(
+                        invocation=invocation,
+                    )
+                ),
+            )
+        ),
+    )
+
+    return TaskAuditCompletionRuntimeService(
+        coordinator=coordinator,
+        repair_runtime=repair_runtime,
+    )
+
+
 def _run_completion_audit_once(
     *,
     state: AutonomousState,
@@ -1544,22 +1632,52 @@ def _run_completion_audit_once(
     AutonomousState,
     StageResultDocument | None,
 ]:
-    """兼容入口：委托 CompletionAuditService 执行审计。"""
-    service = _create_completion_audit_service(
-        task_directory=task_directory,
-        repository_path=repository_path,
-        claude_executable=claude_executable,
+    """Run vNext Task Audit or delegate explicitly to legacy completion."""
+
+    task_audit = (
+        _create_task_audit_completion_runtime_service(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=(
+                claude_executable
+            ),
+        )
     )
 
-    bootstrap_audit_runtime(
-        repository_path=repository_path,
-        task_directory=task_directory,
+    task_audit_result = (
+        task_audit.run(
+            state=state,
+            model_max_turns=max_turns,
+            phase_b_max_interactions=(
+                _TASK_AUDIT_PHASE_B_MAX_INTERACTIONS
+            ),
+        )
     )
 
-    return service.run_once(
-        state=state,
+    if not task_audit_result.is_legacy:
+        return (
+            task_audit_result.state,
+            None,
+        )
+
+    legacy = (
+        _create_completion_audit_service(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=(
+                claude_executable
+            ),
+        )
+    )
+
+    return legacy.run_once(
+        state=(
+            task_audit_result.state
+        ),
         max_turns=max_turns,
-        human_wait_minutes=human_wait_minutes,
+        human_wait_minutes=(
+            human_wait_minutes
+        ),
     )
 
 

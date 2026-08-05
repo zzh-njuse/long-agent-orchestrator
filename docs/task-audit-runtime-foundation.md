@@ -4499,3 +4499,142 @@ The next integration phase is the outer autonomous completion adapter:
 At that point the current unconditional `bootstrap_audit_runtime()` call in
 the CLI completion seam must be removed because resumable vNext cycle
 resolution is already owned by TaskAuditCoordinator.
+
+### Phase 3D-5b2c8 — CLI vNext completion runtime integration
+
+The autonomous completion entry now delegates first to the vNext Task Audit
+completion runtime instead of unconditionally bootstrapping a fresh Audit
+Cycle and falling through to legacy Completion Audit.
+
+The live completion seam is now:
+
+    PLAN exhausted
+        ↓
+    cli._run_completion_audit_once()
+        ↓
+    TaskAuditCompletionRuntimeService
+        ↓
+    TaskAuditCoordinator
+        ├─ legacy
+        │    ↓
+        │ existing CompletionAuditService
+        │
+        └─ vNext
+             ↓
+          Verified Gate
+             ↓
+          TaskAuditRuntimeDecision
+             ↓
+          repair_required
+             ↓
+          Repair Request
+             ↓
+          RepairRuntimeService
+             ↓
+          Development-ready AutonomousState
+             ↓
+          autonomous graph continue
+             ↓
+          ordinary Development routing
+
+The CLI constructs one shared AutonomousInvocationService for:
+
+- Phase A Task Audit planning;
+- Phase B Auditor turns;
+- Phase B final verdict;
+- Development repair planning.
+
+This preserves one invocation-accounting runtime while each semantic service
+retains its own authority boundary.
+
+Phase B also has an independent bounded interaction limit:
+
+    _TASK_AUDIT_PHASE_B_MAX_INTERACTIONS
+
+This is deliberately separate from `max_turns`.
+
+`max_turns` limits one model invocation.
+
+The Phase B interaction limit bounds the number of independent fresh Auditor
+invocations in one Phase B orchestration run.
+
+The old direct call:
+
+    bootstrap_audit_runtime()
+
+has been removed from the CLI completion seam.
+
+Audit Cycle lifecycle is now owned by:
+
+    resolve_vnext_audit_cycle()
+
+through TaskAuditCoordinator.
+
+That resolver owns the distinction between:
+
+- no active Requirement Revision -> legacy;
+- no compatible Audit Cycle -> fresh bootstrap;
+- compatible durable Audit Cycle -> resume;
+- repository snapshot drift -> fresh bootstrap;
+- malformed or inconsistent state -> fail closed.
+
+This prevents repeated completion-seam entry from blindly allocating a new
+Audit Cycle and bypassing durable Task Audit recovery state.
+
+Legacy behavior remains explicitly compatible:
+
+    TaskAuditCompletionRuntimeResult.is_legacy
+        ↓
+    CompletionAuditService.run_once()
+
+The legacy service is not invoked for vNext repair results.
+
+For vNext repair, the state returned by RepairRuntimeService is returned
+directly from `_run_completion_audit_once()`.
+
+The autonomous completion graph recognizes the exact repair handoff:
+
+    status = paused
+    handoff_ready = true
+    last_stage_result = stage_complete
+
+and continues into ordinary Development routing.
+
+The following authorities still intentionally remain unmigrated:
+
+    human_required
+        -> fail closed in TaskAuditCompletionRuntimeService
+
+    complete
+        -> fail closed in TaskAuditCompletionRuntimeService
+
+Therefore this phase wires the autonomous repair loop without yet granting
+Task Auditor or the CLI final TASK_COMPLETE authority.
+
+The resulting supported vNext loop is:
+
+    Development
+        ↓
+    PLAN exhausted
+        ↓
+    full Task Audit
+        ↓
+    repair_required
+        ↓
+    immutable Repair Request
+        ↓
+    repair PLAN proposal
+        ↓
+    Controller validation
+        ↓
+    crash-recoverable PLAN application
+        ↓
+    runtime routing
+        ↓
+    graph continuation
+        ↓
+    Development repair stages
+        ↓
+    PLAN exhausted
+        ↓
+    fresh Task Audit Cycle
