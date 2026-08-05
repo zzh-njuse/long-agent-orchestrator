@@ -42,6 +42,14 @@ from long_agent_orchestrator.audit_result_persistence import (
     audit_result_path,
     load_audit_result,
 )
+from long_agent_orchestrator.evidence_store import (
+    EvidenceSchemaError,
+    load_evidence,
+)
+from long_agent_orchestrator.human_verification_application import (
+    HumanVerificationApplicationError,
+    load_human_verification_application,
+)
 from long_agent_orchestrator.requirement_state import (
     load_requirement_state,
     required_blocking_requirement_ids,
@@ -675,6 +683,131 @@ def _source_audit_result_reference(
     return relative.as_posix()
 
 
+def _human_rejection_evidence_ids(
+    *,
+    task_directory: Path,
+    decision: TaskAuditRuntimeDecision,
+    requirement_id: str,
+) -> tuple[str, ...]:
+    """Resolve and validate Human Evidence for one rejected Requirement."""
+
+    try:
+        application = (
+            load_human_verification_application(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=(
+                    decision.audit_cycle
+                ),
+                expected_task_id=(
+                    decision.task_id
+                ),
+            )
+        )
+    except HumanVerificationApplicationError as exc:
+        raise RepairRequestContextError(
+            "human_rejected blocker requires "
+            "a valid Human Verification "
+            f"application commit: {exc}"
+        ) from exc
+
+    if (
+        application.requirement_revision_id
+        != decision.requirement_revision_id
+        or application.project_snapshot_id
+        != decision.project_snapshot_id
+        or application.audit_cycle
+        != decision.audit_cycle
+        or application.task_id
+        != decision.task_id
+    ):
+        raise RepairRequestContextError(
+            "Human Verification application "
+            "does not match runtime decision "
+            "context"
+        )
+
+    matching = tuple(
+        item
+        for item in application.requirements
+        if (
+            item.requirement_id
+            == requirement_id
+        )
+    )
+
+    if len(matching) != 1:
+        raise RepairRequestContextError(
+            "human_rejected blocker requires "
+            "exactly one Human Verification "
+            "application entry for "
+            f"{requirement_id}"
+        )
+
+    applied = matching[0]
+
+    if applied.status != "rejected":
+        raise RepairRequestContextError(
+            "Human Verification application "
+            "does not record rejection for "
+            f"{requirement_id}"
+        )
+
+    try:
+        evidence = load_evidence(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=(
+                decision.audit_cycle
+            ),
+            evidence_id=(
+                applied.evidence_id
+            ),
+        )
+    except EvidenceSchemaError as exc:
+        raise RepairRequestContextError(
+            "human_rejected blocker requires "
+            "valid Human Evidence: "
+            f"{exc}"
+        ) from exc
+
+    if (
+        evidence.requirement_id
+        != requirement_id
+        or evidence.requirement_revision_id
+        != decision.requirement_revision_id
+        or evidence.project_snapshot_id
+        != decision.project_snapshot_id
+        or evidence.audit_cycle
+        != decision.audit_cycle
+        or evidence.producer
+        != "human"
+        or evidence.type
+        != "human_observation"
+        or evidence.result
+        != "contradicts"
+        or evidence.details.get(
+            "human_verification_request_id"
+        )
+        != application.request_id
+        or evidence.details.get(
+            "human_verification_status"
+        )
+        != "rejected"
+    ):
+        raise RepairRequestContextError(
+            "Human Evidence does not "
+            "authoritatively prove rejection "
+            f"for {requirement_id}"
+        )
+
+    return (
+        evidence.evidence_id,
+    )
+
+
 def create_repair_request(
     *,
     task_directory: Path,
@@ -832,13 +965,31 @@ def create_repair_request(
             entry.human_status
             == "rejected"
         ):
-            raise (
-                RepairRequestUnsupportedBlockerError(
-                    "human_rejected repair "
-                    "requires Human Requirement "
-                    "Evidence runtime first"
+            blockers.append(
+                RepairRequestBlocker(
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    blocker_type=(
+                        "human_rejected"
+                    ),
+                    source="human",
+                    check_ids=(),
+                    evidence_ids=(
+                        _human_rejection_evidence_ids(
+                            task_directory=(
+                                task_directory
+                            ),
+                            decision=decision,
+                            requirement_id=(
+                                requirement_id
+                            ),
+                        )
+                    ),
                 )
             )
+
+            continue
 
         raise RepairRequestContextError(
             "blocked Requirement has "

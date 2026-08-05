@@ -4875,3 +4875,114 @@ The remaining blocker bridge is now:
     repair_required
         ↓
     Repair Request(source=human, evidence_ids=Human Evidence)
+
+### Phase 3D-5b2c11 — Human rejection repair bridge
+
+A Human Requirement rejection can now become an authoritative autonomous
+repair blocker.
+
+The runtime chain is:
+
+    Human Verification Response
+        ↓
+    Human Evidence
+        ↓
+    human_status = rejected
+        ↓
+    final_status = blocked
+        ↓
+    Verified Gate = blocked
+        ↓
+    TaskAuditRuntimeDecision(action=repair_required)
+        ↓
+    Repair Request
+
+The Repair Request layer no longer treats human_rejected as an unsupported
+blocker.
+
+A rejected Requirement is accepted as a repair blocker only when the
+Controller can re-establish the complete Human Evidence chain.
+
+The Repair Request layer loads the immutable Human Verification application
+commit for the same:
+
+- task;
+- Requirement Revision;
+- Project Snapshot;
+- Audit Cycle.
+
+It then requires exactly one application entry for the rejected Requirement.
+
+That entry must contain:
+
+    status = rejected
+    evidence_id = EVID-*
+
+The referenced Evidence is loaded from the Evidence Store and is accepted only
+when all identity and semantic checks match:
+
+    requirement_id
+    requirement_revision_id
+    project_snapshot_id
+    audit_cycle
+
+and:
+
+    producer = human
+    type = human_observation
+    result = contradicts
+
+The Evidence details must also bind back to the same HVRQ and record:
+
+    human_verification_status = rejected
+
+Only after those checks does the Controller construct:
+
+    RepairRequestBlocker(
+        blocker_type="human_rejected",
+        source="human",
+        check_ids=(),
+        evidence_ids=(human_evidence_id,),
+    )
+
+This means a mutable Requirement State value of:
+
+    human_status = rejected
+
+is not sufficient by itself to justify autonomous repair.
+
+The rejection must be backed by durable Human Verification application state
+and immutable Human Evidence.
+
+The Repair Request layer still does not:
+
+- author Human Evidence;
+- mutate Requirement State;
+- invoke repair planning;
+- mutate AutonomousState;
+- grant TASK_COMPLETE.
+
+It only converts already-authoritative blocking facts into one immutable Repair
+Request.
+
+The resulting human rejection repair chain is now:
+
+    Human
+        ↓
+    HVRQ response
+        ↓
+    Human Evidence
+        ↓
+    Requirement State blocked
+        ↓
+    Verified Gate
+        ↓
+    repair_required
+        ↓
+    Repair Request(source=human)
+        ↓
+    existing Repair Runtime
+        ↓
+    Development repair stages
+        ↓
+    full re-audit

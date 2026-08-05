@@ -13,7 +13,6 @@ from long_agent_orchestrator.repair_request import (
     RepairRequestConflictError,
     RepairRequestContextError,
     RepairRequestDocument,
-    RepairRequestUnsupportedBlockerError,
     create_repair_request,
     list_repair_requests,
     load_repair_request,
@@ -436,7 +435,7 @@ def test_audit_verdict_must_match_requirement_state(
         )
 
 
-def test_human_rejection_fails_closed_until_human_evidence_runtime_exists(
+def test_human_rejection_uses_validated_human_evidence(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -460,12 +459,169 @@ def test_human_rejection_fails_closed_until_human_evidence_runtime_exists(
         ),
     )
 
+    monkeypatch.setattr(
+        repair,
+        "load_human_verification_application",
+        lambda **_: SimpleNamespace(
+            request_id="HVRQ-000001",
+            task_id="task-1",
+            audit_cycle=1,
+            requirement_revision_id=(
+                "REQREV-000001"
+            ),
+            project_snapshot_id=(
+                "SNAP-000001"
+            ),
+            requirements=(
+                SimpleNamespace(
+                    requirement_id="REQ-001",
+                    status="rejected",
+                    evidence_id="EVID-000777",
+                ),
+            ),
+        ),
+    )
+
+    monkeypatch.setattr(
+        repair,
+        "load_evidence",
+        lambda **_: SimpleNamespace(
+            evidence_id="EVID-000777",
+            requirement_id="REQ-001",
+            requirement_revision_id=(
+                "REQREV-000001"
+            ),
+            project_snapshot_id=(
+                "SNAP-000001"
+            ),
+            audit_cycle=1,
+            producer="human",
+            type="human_observation",
+            result="contradicts",
+            details={
+                "human_verification_request_id": (
+                    "HVRQ-000001"
+                ),
+                "human_verification_status": (
+                    "rejected"
+                ),
+            },
+        ),
+    )
+
+    document = create_repair_request(
+        task_directory=(
+            tmp_path / "task"
+        ),
+        decision=_decision(),
+    )
+
+    blocker = (
+        document.blocking_requirements[0]
+    )
+
+    assert (
+        blocker.requirement_id
+        == "REQ-001"
+    )
+
+    assert (
+        blocker.blocker_type
+        == "human_rejected"
+    )
+
+    assert blocker.source == "human"
+    assert blocker.check_ids == ()
+
+    assert blocker.evidence_ids == (
+        "EVID-000777",
+    )
+
+
+def test_human_rejection_fails_closed_on_invalid_human_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _install_context(
+        monkeypatch,
+        tmp_path,
+        audit_result=_audit_result(
+            requirements={
+                "REQ-001": _result_entry(
+                    verdict="verified",
+                ),
+            }
+        ),
+        state=_state(
+            requirements={
+                "REQ-001": _state_entry(
+                    automated_status="verified",
+                    human_status="rejected",
+                ),
+            }
+        ),
+    )
+
+    monkeypatch.setattr(
+        repair,
+        "load_human_verification_application",
+        lambda **_: SimpleNamespace(
+            request_id="HVRQ-000001",
+            task_id="task-1",
+            audit_cycle=1,
+            requirement_revision_id=(
+                "REQREV-000001"
+            ),
+            project_snapshot_id=(
+                "SNAP-000001"
+            ),
+            requirements=(
+                SimpleNamespace(
+                    requirement_id="REQ-001",
+                    status="rejected",
+                    evidence_id="EVID-000777",
+                ),
+            ),
+        ),
+    )
+
+    monkeypatch.setattr(
+        repair,
+        "load_evidence",
+        lambda **_: SimpleNamespace(
+            evidence_id="EVID-000777",
+            requirement_id="REQ-001",
+            requirement_revision_id=(
+                "REQREV-000001"
+            ),
+            project_snapshot_id=(
+                "SNAP-000001"
+            ),
+            audit_cycle=1,
+            producer="human",
+            type="human_observation",
+            result="supports",
+            details={
+                "human_verification_request_id": (
+                    "HVRQ-000001"
+                ),
+                "human_verification_status": (
+                    "rejected"
+                ),
+            },
+        ),
+    )
+
     with pytest.raises(
-        RepairRequestUnsupportedBlockerError,
-        match="Human Requirement Evidence",
+        RepairRequestContextError,
+        match=(
+            "authoritatively prove rejection"
+        ),
     ):
         create_repair_request(
-            task_directory=tmp_path / "task",
+            task_directory=(
+                tmp_path / "task"
+            ),
             decision=_decision(),
         )
 
