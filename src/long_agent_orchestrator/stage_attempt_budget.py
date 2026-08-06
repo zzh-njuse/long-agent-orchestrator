@@ -1,0 +1,330 @@
+"""Stage-local Development attempt budget + same-stage retry semantics.
+
+Core invariant (Phase 3D):
+
+    LOGICAL_STAGE != DEVELOPMENT_ATTEMPT
+
+One logical PLAN stage may require several Development attempts
+(Stage-008 attempt 1 / attempt 2 / attempt 3 still belong to one logical
+stage). Therefore:
+
+- the global ``max_stages`` budget counts only DISTINCT logical stages
+  started in a continuous run; same-stage re-development never consumes
+  a global stage slot;
+- every logical PLAN stage owns a durable, Controller-owned stage-local
+  attempt budget persisted in PLAN.json (``attempts`` / ``max_attempts``,
+  design default 3 — docs/agent/PROTOCOL.md);
+- when the stage-local budget is exhausted the Controller escalates
+  ``HUMAN_REQUIRED(reason=development_blocked)`` instead of starting
+  attempt N+1 or silently consuming global budget.
+
+What consumes a stage attempt (and what does not):
+
+A. Development attempt — one real Worker development invocation for the
+   current logical stage. Exactly one attempt is committed per such
+   invocation, durably BEFORE the model call starts.
+B. API / transient retries inside one invocation — never consume an
+   attempt; they are internal to one logical invocation.
+C. Structured-finalizer protocol handling — the finalizer call itself is
+   not a development attempt. Its acceptance-incomplete verdict records a
+   retryable same-stage failure; the NEXT development commencement
+   commits the next attempt.
+D. Recovery finalizers (max_turns / crash / idle timeout) — not a
+   development attempt; they finalize, they do not develop.
+E. Task Audit Repair — never touches the stage attempt budget, and stage
+   retries never increment ``repair_round``. Repair-PLAN stages start
+   with their own fresh budget.
+
+Durability / replay safety:
+
+- verification-failed retries commit their attempt through the existing
+  ``pending -> in_progress`` transition (``begin_plan_stage``), which is
+  idempotent under replay because an already-``in_progress`` stage is
+  continued without consuming another attempt;
+- acceptance-incomplete retries set ``stage_attempt_retry_pending`` when
+  the failure is recorded; the next development commencement for the same
+  logical stage commits the attempt and clears the marker. A crash after
+  the commit replays into the cleared-marker path, so the same physical
+  attempt is never counted twice.
+"""
+
+from pathlib import Path
+
+from long_agent_orchestrator.autonomous_plan import (
+    AutonomousPlanDocument,
+    AutonomousPlanError,
+    AutonomousPlanSchemaError,
+    AutonomousPlanStage,
+    get_plan_stage,
+    load_autonomous_plan,
+    load_plan_runtime_snapshot,
+    normalize_bootstrap_plan,
+    save_autonomous_plan,
+    save_plan_runtime_snapshot,
+)
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousState,
+    save_autonomous_state,
+)
+from long_agent_orchestrator.human_required_escalation import (
+    enter_human_required,
+)
+
+# Stage results that route back into Development of the SAME logical
+# stage. These are re-development attempts, never new logical stages, so
+# they must not consume the global ``max_stages`` budget.
+SAME_STAGE_RETRY_RESULTS: frozenset[str] = frozenset(
+    {
+        "verification_failed",
+        "verification_timeout",
+        "verification_setup_error",
+        "verification_rejected",
+        "finalizer_stage_acceptance_incomplete",
+        # legacy persisted state
+        "finalizer_development_required",
+    }
+)
+
+
+def is_same_stage_retry_result(
+    last_stage_result: str | None,
+) -> bool:
+    """True when the recorded result re-routes to the same logical stage."""
+    return last_stage_result in SAME_STAGE_RETRY_RESULTS
+
+
+def stage_attempts_exhausted_detail(
+    *,
+    stage_id: str,
+    attempts_used: int,
+    max_attempts: int,
+    last_failure: str | None,
+) -> str:
+    """Structured HUMAN_REQUIRED detail for an exhausted stage budget."""
+    failure = (last_failure or "unknown").strip() or "unknown"
+    return (
+        f"Stage {stage_id} exhausted its stage-local Development "
+        f"attempt budget: {attempts_used}/{max_attempts} attempts "
+        f"used. Last failure: {failure}"
+    )
+
+
+def escalate_stage_development_blocked(
+    state: AutonomousState,
+    task_directory: Path,
+    *,
+    stage_id: str,
+    attempts_used: int,
+    max_attempts: int,
+    last_failure: str | None,
+) -> None:
+    """Durable fail-closed escalation for an exhausted stage budget.
+
+    Mutates ``state`` in place and persists it, so callers that pass
+    their live state object (plan runtime / recovery seams) observe the
+    HUMAN_REQUIRED macro state immediately.
+    """
+    escalated = enter_human_required(
+        state,
+        reason="development_blocked",
+        detail=stage_attempts_exhausted_detail(
+            stage_id=stage_id,
+            attempts_used=attempts_used,
+            max_attempts=max_attempts,
+            last_failure=last_failure,
+        ),
+    )
+
+    for field_name in AutonomousState.model_fields:
+        setattr(
+            state,
+            field_name,
+            getattr(escalated, field_name),
+        )
+
+    save_autonomous_state(
+        state,
+        task_directory,
+    )
+
+
+def _normalize_bootstrap_plan_for_budget(
+    state: AutonomousState,
+    plan: AutonomousPlanDocument,
+    repository_path: Path,
+    task_directory: Path,
+) -> AutonomousPlanDocument:
+    """Establish Controller-owned budget state during bootstrap.
+
+    The bootstrap development attempt runs before any orchestrator-owned
+    PLAN snapshot exists, so PLAN.json may still carry model-authored
+    runtime values when the first retryable failure is recorded. Discard
+    them, commit the bootstrap attempt for the current stage, and persist
+    the pre-retry snapshot exactly like later stages do.
+    """
+    normalized = normalize_bootstrap_plan(plan)
+
+    bootstrap_stage_id = (
+        state.current_plan_stage_id or "stage-001"
+    )
+
+    updated = normalized.model_copy(deep=True)
+    bootstrap_stage = get_plan_stage(
+        updated,
+        bootstrap_stage_id,
+    )
+    bootstrap_stage.status = "in_progress"
+    bootstrap_stage.attempts = 1
+
+    validated = AutonomousPlanDocument.model_validate(
+        updated.model_dump(mode="json")
+    )
+    save_autonomous_plan(repository_path, validated)
+    save_plan_runtime_snapshot(task_directory, validated)
+    return validated
+
+
+def record_retryable_stage_attempt_failure(
+    state: AutonomousState,
+    repository_path: Path,
+    task_directory: Path,
+) -> AutonomousState:
+    """Record a retryable same-stage Development failure.
+
+    Called at the durable failure-recording seam (structured finalizer
+    ``current_stage_acceptance_incomplete``), exactly once per recorded
+    failure. When the stage-local budget still has room, the next
+    development commencement is authorized via
+    ``stage_attempt_retry_pending``; when it is exhausted the task
+    escalates to HUMAN_REQUIRED(development_blocked) and no attempt N+1
+    may start.
+
+    Mutates and returns ``state``.
+    """
+    if not state.plan_required:
+        return state
+
+    try:
+        plan = load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        )
+    except (FileNotFoundError, AutonomousPlanError):
+        # Missing/invalid PLAN is handled by the existing plan_invalid /
+        # plan_blocked seams; the budget has nothing to count yet.
+        return state
+
+    if load_plan_runtime_snapshot(task_directory) is None:
+        try:
+            plan = _normalize_bootstrap_plan_for_budget(
+                state,
+                plan,
+                repository_path,
+                task_directory,
+            )
+        except (
+            AutonomousPlanError,
+            ValueError,
+        ):
+            return state
+
+    stage_id = state.current_plan_stage_id or "stage-001"
+    try:
+        stage = get_plan_stage(plan, stage_id)
+    except AutonomousPlanSchemaError:
+        return state
+
+    if stage.attempts >= stage.max_attempts:
+        escalate_stage_development_blocked(
+            state,
+            task_directory,
+            stage_id=stage.stage_id,
+            attempts_used=stage.attempts,
+            max_attempts=stage.max_attempts,
+            last_failure=(
+                state.last_error or state.last_stage_result
+            ),
+        )
+        return state
+
+    state.stage_attempt_retry_pending = True
+    return state
+
+
+def commit_pending_stage_attempt(
+    *,
+    state: AutonomousState,
+    plan: AutonomousPlanDocument,
+    stage_id: str,
+    repository_path: Path,
+    task_directory: Path,
+) -> tuple[
+    AutonomousPlanDocument,
+    AutonomousState,
+]:
+    """Commit the next attempt for an in-progress logical stage.
+
+    Called at the same-stage continuation seam
+    (``prepare_next_plan_stage``) before any model invocation. When
+    ``stage_attempt_retry_pending`` is set, the recorded retryable
+    failure becomes a committed attempt: PLAN ``attempts`` is durably
+    incremented and the marker is cleared. Replaying after a crash sees a
+    cleared marker and continues the already-committed attempt without
+    double-counting. When the budget is already exhausted the task
+    escalates fail closed instead of starting attempt N+1.
+    """
+    if not state.stage_attempt_retry_pending:
+        return plan, state
+
+    stage = get_plan_stage(plan, stage_id)
+
+    if stage.attempts >= stage.max_attempts:
+        escalate_stage_development_blocked(
+            state,
+            task_directory,
+            stage_id=stage.stage_id,
+            attempts_used=stage.attempts,
+            max_attempts=stage.max_attempts,
+            last_failure=(
+                state.last_error or state.last_stage_result
+            ),
+        )
+        return plan, state
+
+    updated = plan.model_copy(deep=True)
+    pending_stage = get_plan_stage(updated, stage_id)
+    pending_stage.attempts += 1
+    validated = AutonomousPlanDocument.model_validate(
+        updated.model_dump(mode="json")
+    )
+    save_autonomous_plan(repository_path, validated)
+    # The pre-call snapshot must carry the committed attempt too:
+    # apply_plan_progress restores it before progress is applied, and
+    # recovery restores it before a finalizer runs.
+    save_plan_runtime_snapshot(task_directory, validated)
+
+    state.stage_attempt_retry_pending = False
+    save_autonomous_state(state, task_directory)
+
+    return validated, state
+
+
+def current_stage_attempt_context(
+    stage: AutonomousPlanStage,
+) -> str:
+    """Render the committed attempt number for retry prompts."""
+    return (
+        f"Stage attempt: {stage.attempts} of "
+        f"{stage.max_attempts} for {stage.stage_id}."
+    )
+
+
+__all__ = [
+    "SAME_STAGE_RETRY_RESULTS",
+    "commit_pending_stage_attempt",
+    "current_stage_attempt_context",
+    "escalate_stage_development_blocked",
+    "is_same_stage_retry_result",
+    "record_retryable_stage_attempt_failure",
+    "stage_attempts_exhausted_detail",
+]

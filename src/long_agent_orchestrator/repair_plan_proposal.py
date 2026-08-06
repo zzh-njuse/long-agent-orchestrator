@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from long_agent_orchestrator.autonomous_plan import (
+    DEFAULT_MAX_STAGE_ATTEMPTS,
     AutonomousPlanDocument,
     AutonomousPlanStage,
     all_plan_stages_completed,
@@ -161,10 +162,10 @@ def _require_clean_new_stage_runtime(
             "with attempts=0"
         )
 
-    if stage.max_attempts != 3:
+    if stage.max_attempts != DEFAULT_MAX_STAGE_ATTEMPTS:
         raise RepairPlanProposalValidationError(
             f"{stage.stage_id} must begin "
-            "with max_attempts=3"
+            f"with max_attempts={DEFAULT_MAX_STAGE_ATTEMPTS}"
         )
 
     if (

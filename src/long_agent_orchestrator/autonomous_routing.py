@@ -4,6 +4,20 @@ from typing import Literal
 
 from long_agent_orchestrator.autonomous_state import AutonomousState
 
+# Same-stage retry results that the continuous loop re-routes into
+# Development automatically. Verification-infrastructure failures
+# (timeout / setup_error / rejected) are intentionally NOT here: they
+# pause for explicit human resume or re-verification (Phase 3C decision).
+# All entries are a subset of stage_attempt_budget.SAME_STAGE_RETRY_RESULTS
+# and never consume the global max_stages budget.
+_AUTO_SAME_STAGE_RETRY_RESULTS = frozenset(
+    {
+        "verification_failed",
+        "finalizer_stage_acceptance_incomplete",
+        "finalizer_development_required",  # legacy persisted state
+    }
+)
+
 AutonomousNextAction = Literal[
     "stop",
     "handle_waiting_input",
@@ -38,6 +52,17 @@ def decide_autonomous_next_action(
     if state.plan_required and state.last_stage_result == "plan_exhausted":
         return "run_completion_audit"
 
+    # Same-stage re-development precedes the global stage budget check:
+    # retries re-run the CURRENT logical stage and never consume a
+    # max_stages slot, so an exhausted global budget must not pause them.
+    # Their own bound is the stage-local attempt budget, enforced at the
+    # attempt-commencement seam (HUMAN_REQUIRED development_blocked).
+    if (
+        not state.handoff_ready
+        and state.last_stage_result in _AUTO_SAME_STAGE_RETRY_RESULTS
+    ):
+        return "run_development_stage"
+
     if stages_started >= max_stages:
         return "pause_max_stages"
 
@@ -45,17 +70,6 @@ def decide_autonomous_next_action(
         "stage_complete",
         "task_complete_pending_input",
         None,
-    ):
-        return "run_development_stage"
-
-    if (
-        not state.handoff_ready
-        and state.last_stage_result
-        in {
-            "verification_failed",
-            "finalizer_stage_acceptance_incomplete",
-            "finalizer_development_required",  # legacy persisted state
-        }
     ):
         return "run_development_stage"
 

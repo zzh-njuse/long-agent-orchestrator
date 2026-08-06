@@ -24,6 +24,9 @@ from long_agent_orchestrator.handoff_docs import (
     HandoffValidationResult,
     clear_stage_snapshot,
 )
+from long_agent_orchestrator.stage_attempt_budget import (
+    record_retryable_stage_attempt_failure,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
 )
@@ -246,9 +249,24 @@ class RecoveryService:
             state.claude_session_id = None
             state.current_stage_session_id = None
 
+            # Stage-local attempt budget seam: this durable failure
+            # recording authorizes exactly one same-stage redevelopment
+            # attempt (or escalates HUMAN_REQUIRED when the budget is
+            # exhausted). The attempt itself is committed at the next
+            # development commencement, never here.
+            state = record_retryable_stage_attempt_failure(
+                state,
+                repository_path,
+                task_directory,
+            )
+
             clear_stage_snapshot(
                 task_directory
             )
+
+            if state.status == "human_required":
+                return state, stage_document
+
             save_autonomous_state(
                 state,
                 task_directory,

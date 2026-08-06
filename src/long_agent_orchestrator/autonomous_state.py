@@ -196,6 +196,14 @@ class AutonomousState(BaseModel):
     # ── Claude 自主规划 / docs/agent/PLAN.json ──
     # 仅在 autonomous-start 显式传入 --persistent-plan 时启用。旧任务
     # 默认关闭，以保持向后兼容；一旦启用，resume 会沿用持久化设置。
+    #
+    # Stage-local Development attempt budget bookkeeping:
+    # stage_attempt_retry_pending 由 Controller 在记录“允许 same-stage
+    # redevelopment 的失败”（结构化 finalizer acceptance incomplete）时
+    # 置位。同一 logical PLAN stage 的下一次 Development 启动会提交下一个
+    # attempt（PLAN.json attempts += 1）并清除该标记；标记未置位时
+    # crash/resume/replay 继续当前 attempt，绝不重复计数。
+    stage_attempt_retry_pending: bool = False
     plan_required: bool = False
     plan_path: str | None = None
     plan_revision: int = 0

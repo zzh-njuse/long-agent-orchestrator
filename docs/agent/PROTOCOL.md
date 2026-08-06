@@ -88,6 +88,59 @@ audits do not consume the normal development `max_stages` count.
 The persistent plan is opt-in for new tasks and remains enabled automatically
 on resume. Legacy tasks without it keep the existing stage protocol.
 
+### Stage-local Development attempt budget
+
+A logical PLAN stage is NOT the same thing as a development attempt
+(`LOGICAL_STAGE != DEVELOPMENT_ATTEMPT`). One logical stage may need several
+development attempts (`stage-008` attempt 1 / attempt 2 / attempt 3 all
+belong to one logical stage). The budget is the `attempts` / `max_attempts`
+pair on each PLAN stage:
+
+- `max_attempts = 3` (design default): one logical stage allows at most three
+  full development attempts, INCLUDING the first execution. After attempt `N`
+  (`N == max_attempts`) still produces a retryable same-stage failure, no
+  attempt `N+1` may start.
+- The budget is orchestrator-owned and durable in PLAN.json. Model-authored
+  `attempts` / `max_attempts` values are discarded at bootstrap and restored
+  from the pre-call snapshot during every later call; resume never resets the
+  budget; crash/replay never double-counts a committed attempt.
+- Moving to the next logical stage grants that stage a fresh budget.
+
+What consumes a stage attempt:
+
+- A. Development attempt: exactly one attempt is committed per real Worker
+  development invocation for the current logical stage, durably BEFORE the
+  model call starts (first attempt via the `pending -> in_progress`
+  transition; same-stage retries via the retry-commencement seam).
+- B. API / transient retries inside one invocation: never consume an attempt.
+- C. Structured-finalizer handling: the finalizer call itself is not a
+  development attempt. Its `current_stage_acceptance_incomplete` verdict
+  records a retryable same-stage failure; the NEXT development commencement
+  commits the next attempt.
+- D. Recovery finalizers (max_turns / crash / idle timeout): not a
+  development attempt.
+- E. Task Audit Repair: never touches the stage attempt budget, and stage
+  retries never increment `repair_round`. Repair-PLAN stages start with
+  their own fresh `attempts = 0` / `max_attempts = 3` budget.
+
+When the stage-local budget is exhausted the Controller escalates
+`HUMAN_REQUIRED` with `human_required_reason = development_blocked`; the
+detail identifies the logical stage ID, `attempts/max_attempts`, and the last
+failure reason. Exhaustion never becomes `waiting_input(requirement_
+verification)` (nothing is awaiting a Requirement confirmation) and never
+silently consumes global stage budget.
+
+### Global `max_stages` semantics
+
+`--max-stages` bounds the number of DISTINCT logical development stages
+started in one continuous run. Same-stage re-development attempts never
+consume it: `stage-008` attempt 1/2/3 consumes exactly one global stage slot,
+and `stage-009`'s first execution consumes the next. Same-stage retries are
+therefore routed ahead of the stage-limit pause check; their own bound is the
+stage-local attempt budget above. Completion audits likewise do not consume
+`max_stages`. Reaching the limit pauses the run (`pause_max_stages`); it is
+not a failure and does not escalate.
+
 ### vNext completion authority
 
 When the task was started with explicitly declared authoritative Requirement

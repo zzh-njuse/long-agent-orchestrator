@@ -21,6 +21,9 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.requirement_source_authority import (
     enforce_requirement_source_authority,
 )
+from long_agent_orchestrator.stage_attempt_budget import (
+    is_same_stage_retry_result,
+)
 from long_agent_orchestrator.stage_runner import (
     new_stage_prompt,
 )
@@ -28,6 +31,11 @@ from long_agent_orchestrator.stage_runner import (
 DevelopmentLoopDirective = Literal[
     "break",
     "continue",
+]
+
+BuildRetryContext = Callable[
+    ...,
+    str,
 ]
 
 PrepareNextPlanStage = Callable[
@@ -57,6 +65,9 @@ class DevelopmentStageService:
     outcome_processor: StageOutcomeProcessor
     prepare_next_plan_stage: PrepareNextPlanStage
     prepare_stage: PrepareStage
+    # Same-stage retry context builder (attempt number + previous failure
+    # evidence). Optional: absent for runtimes without retry support.
+    build_retry_context: BuildRetryContext | None = None
 
     def run_once(
         self,
@@ -94,6 +105,14 @@ class DevelopmentStageService:
                 "break",
             )
 
+        # LOGICAL_STAGE != DEVELOPMENT_ATTEMPT. Captured at entry, before
+        # the invocation mutates the state: a same-stage re-development
+        # (retryable acceptance/verification failure) re-runs the current
+        # logical stage and must not consume the global max_stages budget.
+        entry_is_same_stage_retry = is_same_stage_retry_result(
+            state.last_stage_result
+        )
+
         stage_number = state.stage_count + 1
         plan_stage = self.prepare_next_plan_stage(
             state,
@@ -109,6 +128,19 @@ class DevelopmentStageService:
             stage_number=stage_number,
             plan_stage=plan_stage,
         )
+
+        if (
+            entry_is_same_stage_retry
+            and plan_stage is not None
+            and self.build_retry_context is not None
+        ):
+            retry_context = self.build_retry_context(
+                state=state,
+                task_directory=task_directory,
+                plan_stage=plan_stage,
+            )
+            if retry_context:
+                prompt += "\n\n" + retry_context
 
         self.prepare_stage(
             repository_path,
@@ -131,7 +163,8 @@ class DevelopmentStageService:
             is_new_session=True,
         )
 
-        stages_started += 1
+        if not entry_is_same_stage_retry:
+            stages_started += 1
 
         processed = self.outcome_processor.process(
             state=state,

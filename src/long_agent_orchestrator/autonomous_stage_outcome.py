@@ -185,6 +185,16 @@ class StageOutcomeProcessor:
                 stage_document,
             )
 
+            # Stage-local attempt budget exhaustion escalates
+            # HUMAN_REQUIRED inside apply_plan_progress; stop before
+            # handoff bookkeeping or any continuation.
+            if state.status == "human_required":
+                return StageOutcome(
+                    state=state,
+                    effective_result=effective_result,
+                    action="human_required",
+                )
+
             if state.last_stage_result != "plan_invalid":
                 clear_stage_snapshot(task_directory)
 
@@ -229,6 +239,16 @@ class StageOutcomeProcessor:
                 state,
                 max_turns,
             )
+
+            # Exhausted stage-local attempt budgets escalate
+            # HUMAN_REQUIRED during failure recording; do not route any
+            # further continuation from the recovery seam.
+            if state.status == "human_required":
+                return StageOutcome(
+                    state=state,
+                    effective_result=effective_result,
+                    action="human_required",
+                )
 
             if (
                 state.handoff_ready

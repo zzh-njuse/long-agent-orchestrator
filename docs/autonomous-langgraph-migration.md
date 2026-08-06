@@ -119,6 +119,15 @@ CLI 不再包含具体 Autonomous 动作的业务分支。
 
 该模块不执行文件写入、Claude 调用或其他副作用，因此可以独立进行单元测试。
 
+语义（Phase 3D）：`max_stages` 只限制一次 continuous run 内启动的
+**distinct logical stages** 数量（`LOGICAL_STAGE != DEVELOPMENT_ATTEMPT`）。
+同一 PLAN stage 的重试（verification_failed /
+finalizer_stage_acceptance_incomplete 等 same-stage retry）不消耗 global
+stage 额度，因此路由在 `pause_max_stages` 判断之前先放行 same-stage
+retry；重试自身的上限是 stage-local attempt budget（PLAN.json
+`attempts` / `max_attempts`，见 docs/agent/PROTOCOL.md），耗尽时升级
+`HUMAN_REQUIRED(development_blocked)`。
+
 ### 3.2 `autonomous_graph.py`
 
 负责定义：

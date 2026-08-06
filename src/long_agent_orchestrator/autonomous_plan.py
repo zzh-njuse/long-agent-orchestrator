@@ -21,6 +21,14 @@ _AGENT_DIR = Path("docs") / "agent"
 _PLAN_FILENAME = "PLAN.json"
 _PLAN_SNAPSHOT_FILENAME = "autonomous-plan-snapshot.json"
 
+# Stage-local Development attempt budget (docs/agent/PROTOCOL.md):
+# one logical PLAN stage allows at most DEFAULT_MAX_STAGE_ATTEMPTS full
+# Development attempts, including the first execution. The value is the
+# design default ("blocked after the third failed attempt") and is
+# orchestrator-owned: model-authored attempts/max_attempts values are
+# discarded at bootstrap and restored from the pre-call snapshot.
+DEFAULT_MAX_STAGE_ATTEMPTS = 3
+
 PlanStageStatus = Literal["pending", "in_progress", "completed", "blocked"]
 
 
@@ -57,7 +65,7 @@ class AutonomousPlanStage(BaseModel):
     # first creates the file; save_autonomous_plan writes the normalized form.
     status: PlanStageStatus = "pending"
     attempts: int = Field(default=0, ge=0)
-    max_attempts: int = Field(default=3, ge=1, le=10)
+    max_attempts: int = Field(default=DEFAULT_MAX_STAGE_ATTEMPTS, ge=1, le=10)
     completed_stage_number: int | None = Field(default=None, ge=1)
     last_summary: str | None = None
 
@@ -254,7 +262,7 @@ def normalize_bootstrap_plan(
     for stage in normalized.stages:
         stage.status = "pending"
         stage.attempts = 0
-        stage.max_attempts = 3
+        stage.max_attempts = DEFAULT_MAX_STAGE_ATTEMPTS
         stage.completed_stage_number = None
         stage.last_summary = None
     return AutonomousPlanDocument.model_validate(

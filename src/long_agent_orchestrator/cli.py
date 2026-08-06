@@ -164,6 +164,11 @@ from long_agent_orchestrator.requirement_bootstrap import (
 from long_agent_orchestrator.requirement_source_authority import (
     enforce_requirement_source_authority,
 )
+from long_agent_orchestrator.stage_attempt_budget import (
+    SAME_STAGE_RETRY_RESULTS,
+    current_stage_attempt_context,
+    is_same_stage_retry_result,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
 )
@@ -207,16 +212,11 @@ _TASK_AUDIT_PHASE_B_MAX_INTERACTIONS = 8
 _DEFAULT_CONTEXT_WARNING_BYTES = 400_000
 _DEFAULT_CONTEXT_HARD_LIMIT_BYTES = 520_000
 _DEFAULT_CONTEXT_POLL_SECONDS = 2.0
-_VERIFICATION_RETRY_RESULTS = frozenset(
-    {
-        "verification_failed",
-        "verification_timeout",
-        "verification_setup_error",
-        "verification_rejected",
-        "finalizer_stage_acceptance_incomplete",
-        "finalizer_development_required",
-    }
-)
+# Same-stage retry results are owned by the stage-local attempt budget
+# policy (stage_attempt_budget). Development entries carrying one of
+# these results re-run the CURRENT logical stage: they consume a
+# stage-local attempt (bounded) but never a global max_stages slot.
+_VERIFICATION_RETRY_RESULTS = SAME_STAGE_RETRY_RESULTS
 
 # Explicit re-verification may also retry after handoff validation
 # failed, for example when a previous reverify attempt lacked the
@@ -1134,6 +1134,7 @@ def _build_retry_failure_context(
     task_directory: Path,
     expected_stage_id: str,
     human_diagnosis: str | None,
+    plan_stage: AutonomousPlanStage | None = None,
 ) -> str:
     """Build evidence-backed context for a failed PLAN-stage retry."""
 
@@ -1144,11 +1145,20 @@ def _build_retry_failure_context(
             "This is a retry of the CURRENT persistent-plan stage. "
             "Preserve work that already passed. Focus development on "
             "the evidence-backed acceptance gaps below and do not "
-            "expand into future PLAN stages."
+            "expand into future PLAN stages. Fix the failed acceptance "
+            "or verification evidence; do not re-plan the whole task."
         ),
         "",
         f"Retry reason: {state.last_stage_result or 'unknown'}",
     ]
+
+    if plan_stage is not None:
+        parts.extend(
+            [
+                "",
+                current_stage_attempt_context(plan_stage),
+            ]
+        )
 
     if state.last_error:
         parts.extend(
@@ -1945,6 +1955,20 @@ def _create_development_stage_service(
             state=target_state,
         )
 
+    def build_retry_context_callback(
+        *,
+        state: AutonomousState,
+        task_directory: Path,
+        plan_stage: AutonomousPlanStage,
+    ) -> str:
+        return _build_retry_failure_context(
+            state=state,
+            task_directory=task_directory,
+            expected_stage_id=plan_stage.stage_id,
+            human_diagnosis=None,
+            plan_stage=plan_stage,
+        )
+
     return DevelopmentStageService(
         runtime=runtime,
         stage_execution=stage_execution,
@@ -1957,6 +1981,7 @@ def _create_development_stage_service(
         ),
         prepare_next_plan_stage=(prepare_next_plan_stage_callback),
         prepare_stage=prepare_stage_callback,
+        build_retry_context=(build_retry_context_callback),
     )
 
 
@@ -3050,6 +3075,7 @@ def _run_autonomous_resume(
                         task_directory=task_directory,
                         expected_stage_id=plan_stage.stage_id,
                         human_diagnosis=human_diagnosis,
+                        plan_stage=plan_stage,
                     )
                 )
 
@@ -3099,6 +3125,18 @@ def _run_autonomous_resume(
         # 更新 continuous_run 标记
         if continuous:
             existing.continuous_run = True
+
+        # LOGICAL_STAGE != DEVELOPMENT_ATTEMPT：本次 resume 调用若是同一
+        # logical stage 的重试，则不消耗 global max_stages 额度。必须在
+        # 调用改写 last_stage_result 之前捕获入口结果。
+        resume_entry_stage_result = existing.last_stage_result
+        resume_stage_budget_consumed = (
+            0
+            if is_same_stage_retry_result(
+                resume_entry_stage_result
+            )
+            else 1
+        )
 
         # 执行阶段
         state, stage_result, stage_document, outcome = _run_single_stage(
@@ -3159,7 +3197,9 @@ def _run_autonomous_resume(
                     max_turns=max_turns,
                     max_stages=max_stages,
                     lock_fd=lock_fd,
-                    stages_started=1,
+                    stages_started=(
+                        resume_stage_budget_consumed
+                    ),
                     human_wait_minutes=human_wait_minutes,
                 )
 
@@ -3186,7 +3226,9 @@ def _run_autonomous_resume(
                 max_turns=max_turns,
                 max_stages=max_stages,
                 lock_fd=lock_fd,
-                stages_started=1,
+                stages_started=(
+                    resume_stage_budget_consumed
+                ),
                 human_wait_minutes=human_wait_minutes,
             )
 
@@ -3865,7 +3907,10 @@ def _add_continuous_arguments(
         type=_positive_int,
         default=20,
         help=(
-            "Maximum number of new development stages in continuous mode "
+            "Maximum number of DISTINCT logical development stages that "
+            "may be started in continuous mode. Re-development attempts "
+            "of the same logical PLAN stage (bounded by the stage-local "
+            "attempt budget) never consume this budget. "
             "(default: 20, must be >= 1)"
         ),
     )

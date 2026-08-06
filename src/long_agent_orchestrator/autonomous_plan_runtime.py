@@ -24,6 +24,10 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
+from long_agent_orchestrator.stage_attempt_budget import (
+    commit_pending_stage_attempt,
+    escalate_stage_development_blocked,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
 )
@@ -96,9 +100,25 @@ def prepare_next_plan_stage(
             expected_task_id=state.task_id,
         )
 
-        if state.current_plan_stage_id is not None:
-            current = get_plan_stage(plan, state.current_plan_stage_id)
+        current_stage_id = state.current_plan_stage_id
+        if current_stage_id is not None:
+            current = get_plan_stage(plan, current_stage_id)
             if current.status == "in_progress":
+                # Same-stage continuation seam. When a retryable
+                # same-stage failure was recorded, this commencement
+                # commits the next stage-local attempt durably before any
+                # model call; replay after a crash sees the cleared
+                # marker and never double-counts the attempt.
+                plan, state = commit_pending_stage_attempt(
+                    state=state,
+                    plan=plan,
+                    stage_id=current_stage_id,
+                    repository_path=repository_path,
+                    task_directory=task_directory,
+                )
+                if state.status == "human_required":
+                    return None
+                current = get_plan_stage(plan, current_stage_id)
                 sync_plan_state(state, plan, repository_path)
                 state.current_plan_stage_title = current.title
                 save_autonomous_state(state, task_directory)
@@ -136,6 +156,9 @@ def prepare_next_plan_stage(
         sync_plan_state(state, plan, repository_path)
         state.current_plan_stage_id = selected.stage_id
         state.current_plan_stage_title = selected.title
+        # A new logical stage owns a fresh stage-local attempt budget;
+        # drop any stale retry marker from a previous stage identity.
+        state.stage_attempt_retry_pending = False
         save_autonomous_state(state, task_directory)
         return selected
     except (FileNotFoundError, AutonomousPlanError) as exc:
@@ -225,13 +248,22 @@ def apply_plan_progress(
             state.current_plan_stage_title = None
 
             if current.status == "blocked":
-                state.status = "blocked"
-                state.failure_kind = "plan_stage_failed"
-                state.last_stage_result = "plan_stage_failed"
+                # Stage-local attempt budget exhausted: attempt N was the
+                # last permitted attempt and still failed verification.
+                # Durable fail closed — no attempt N+1, no further global
+                # stage budget consumption.
                 state.last_plan_error = (
                     f"{stage_id} failed external verification after "
                     f"{current.attempts} attempts "
                     f"(status={verification_result.status})"
+                )
+                escalate_stage_development_blocked(
+                    state,
+                    task_directory,
+                    stage_id=stage_id,
+                    attempts_used=current.attempts,
+                    max_attempts=current.max_attempts,
+                    last_failure=state.last_plan_error,
                 )
             else:
                 state.status = "paused"
