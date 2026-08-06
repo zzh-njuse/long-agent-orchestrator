@@ -37,6 +37,7 @@ from pathlib import Path
 
 from long_agent_orchestrator.audit_execution_workspace import (
     AuditExecutionWorkspace,
+    AuditExecutionWorkspaceError,
     materialize_audit_execution_workspace,
 )
 from long_agent_orchestrator.audit_plan import (
@@ -49,16 +50,25 @@ from long_agent_orchestrator.audit_runtime import (
 from long_agent_orchestrator.check_result import (
     check_result_path,
 )
+from long_agent_orchestrator.controlled_execution_environment_unavailable import (
+    EnvironmentUnavailableExecutionDocument,
+    create_reserved_environment_unavailable_execution,
+)
 from long_agent_orchestrator.controlled_execution_launcher import (
+    ControlledExecutionSandboxUnavailable,
     SandboxExecutionResult,
+    SandboxReadOnlyBindMount,
     run_linux_namespace_command,
 )
 from long_agent_orchestrator.controlled_execution_policy import (
     ApprovedControlledExecutionCommand,
     approve_controlled_execution_argv,
+    approve_environment_controlled_execution_argv,
 )
 from long_agent_orchestrator.controlled_execution_provenance import (
     ControlledExecutionProvenanceDocument,
+    ExecutionEnvironmentBinding,
+    ExecutionEnvironmentIdentity,
     next_execution_id,
     persist_execution_provenance,
 )
@@ -72,6 +82,23 @@ from long_agent_orchestrator.phase_b_check_registry import (
 from long_agent_orchestrator.phase_b_protocol import (
     CandidateControlledExecutionRequest,
     CandidatePhaseBTurn,
+)
+from long_agent_orchestrator.requirement_state import (
+    load_requirement_state,
+)
+from long_agent_orchestrator.verification_environment_capabilities import (
+    EnvironmentBinding,
+    VerificationEnvironmentUnavailableClassification,
+    VerificationEnvironmentUnavailableError,
+    classify_execution_environment,
+    discover_verification_environment,
+    persist_verification_environment_snapshot,
+    verified_project_environment_for,
+)
+
+ControlledExecutionOutcome = (
+    ControlledExecutionProvenanceDocument
+    | EnvironmentUnavailableExecutionDocument
 )
 
 _DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -268,6 +295,186 @@ def _validate_execution_binding(
         )
 
 
+def _requirement_is_completion_required(
+    *,
+    task_directory: Path,
+    requirement_id: str,
+) -> bool:
+    """Return whether one Requirement blocks completion.
+
+    Missing Requirement State fails closed: an unverifiable Requirement is
+    treated as completion-required so environment gaps escalate instead of
+    being silently absorbed.
+    """
+
+    try:
+        document = load_requirement_state(
+            task_directory=task_directory,
+        )
+    except Exception:
+        return True
+
+    entry = document.requirements.get(
+        requirement_id
+    )
+
+    if entry is None:
+        return True
+
+    return entry.required
+
+
+def _environment_binding_conflict(
+    workspace: AuditExecutionWorkspace,
+    decision_bindings: tuple[
+        EnvironmentBinding,
+        ...,
+    ],
+) -> str | None:
+    """Detect Product State that collides with an environment binding.
+
+    If ``node_modules`` or ``.venv`` paths are part of the materialized
+    Product Snapshot, the corresponding dependency surfaces are Product
+    State, not verification environment, and must never be masked by a
+    read-only environment binding.
+    """
+
+    if not decision_bindings:
+        return None
+
+    needs_node_surface = any(
+        binding.kind == "node_dependency_surface"
+        for binding in decision_bindings
+    )
+
+    needs_python_environment = any(
+        binding.kind == "python_project_environment"
+        for binding in decision_bindings
+    )
+
+    if not needs_node_surface and not needs_python_environment:
+        return None
+
+    workspace_path = workspace.path
+
+    for surface, prefix in (
+        (
+            needs_node_surface,
+            "node_modules",
+        ),
+        (
+            needs_python_environment,
+            ".venv",
+        ),
+    ):
+        if not surface:
+            continue
+
+        candidate = workspace_path / prefix
+
+        if candidate.exists() or candidate.is_symlink():
+            return (
+                f"{prefix} is part of the Product "
+                "Snapshot and cannot be masked by a "
+                "verification environment binding"
+            )
+
+    return None
+
+
+def _handle_environment_unavailable(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    plan: AuditPlanDocument,
+    context_requirement_revision_id: str,
+    context_project_snapshot_id: str,
+    request: CandidateControlledExecutionRequest,
+    execution_request_index: int,
+    expected_execution_id: str,
+    candidate_digest: str,
+    requirement_id: str,
+    classification: (
+        VerificationEnvironmentUnavailableClassification
+    ),
+    required_capability: str,
+    missing_capability: str,
+    reason: str,
+    environment_snapshot_digest: str | None,
+) -> EnvironmentUnavailableExecutionDocument:
+    """Route one environment-blocked execution by Requirement authority.
+
+    A completion-required Requirement escalates through the structured
+    ``verification_environment_unavailable`` error. No EXEC provenance is
+    fabricated and no executed Check Result can ever reference the blocked
+    reservation.
+
+    A non-blocking Requirement receives one immutable
+    environment-unavailable record so the durable Phase B transaction can
+    converge without claiming that the Check ran.
+    """
+
+    if _requirement_is_completion_required(
+        task_directory=task_directory,
+        requirement_id=requirement_id,
+    ):
+        raise VerificationEnvironmentUnavailableError(
+            classification=classification,
+            required_capability=(
+                required_capability
+            ),
+            missing_capability=(
+                missing_capability
+            ),
+            reason=reason,
+            check_id=request.check_id,
+            requirement_id=requirement_id,
+        )
+
+    return (
+        create_reserved_environment_unavailable_execution(
+            task_directory=task_directory,
+            execution_id=(
+                expected_execution_id
+            ),
+            task_id=plan.task_id,
+            audit_cycle=audit_cycle,
+            requirement_revision_id=(
+                context_requirement_revision_id
+            ),
+            project_snapshot_id=(
+                context_project_snapshot_id
+            ),
+            requirement_id=requirement_id,
+            check_id=request.check_id,
+            candidate_digest=candidate_digest,
+            execution_request_index=(
+                execution_request_index
+            ),
+            candidate_request=(
+                request.request
+            ),
+            requested_method=(
+                request.requested_method
+            ),
+            requested_argv=(
+                tuple(request.argv)
+            ),
+            classification=classification,
+            required_capability=(
+                required_capability
+            ),
+            missing_capability=(
+                missing_capability
+            ),
+            environment_reason=reason,
+            environment_snapshot_digest=(
+                environment_snapshot_digest
+            ),
+        )
+    )
+
+
 def execute_candidate_controlled_request(
     *,
     repository_path: Path,
@@ -279,7 +486,7 @@ def execute_candidate_controlled_request(
     expected_execution_id: str,
     timeout_seconds: float = (_DEFAULT_TIMEOUT_SECONDS),
     max_output_characters: int = (_DEFAULT_MAX_OUTPUT_CHARACTERS),
-) -> ControlledExecutionProvenanceDocument:
+) -> ControlledExecutionOutcome:
     """Execute exactly one candidate request and durably record its facts.
 
     ``execution_request_index`` is 1-based and binds the resulting EXEC record
@@ -290,6 +497,12 @@ def execute_candidate_controlled_request(
 
     A command failure or timeout is a factual execution outcome and is persisted
     as provenance rather than raised as a service error.
+
+    Environment unavailability is never a product failure. When the required
+    verification capability is mechanically absent, no EXEC document is
+    created. A completion-required Check escalates through
+    ``VerificationEnvironmentUnavailableError``; any other Check receives one
+    immutable environment-unavailable record.
 
     If the launcher raises before returning a factual result, no EXEC document
     is created.
@@ -353,21 +566,210 @@ def execute_candidate_controlled_request(
             f"got {expected_execution_id}"
         )
 
-    approved = approve_controlled_execution_argv(
-        request.argv
-    )
-
     candidate_digest = (
         candidate_phase_b_turn_digest(
             turn
         )
     )
 
-    workspace = materialize_audit_execution_workspace(
-        task_directory=task_directory,
-        repository_path=repository_path,
-        audit_cycle=audit_cycle,
+    # Controller-owned environment authority: always re-discovered fresh.
+    # A persisted snapshot is informational runtime state and can never
+    # authorize an execution on resume.
+    environment_snapshot = (
+        discover_verification_environment(
+            repository_path,
+            task_directory=task_directory,
+        )
     )
+
+    persist_verification_environment_snapshot(
+        task_directory,
+        audit_cycle=audit_cycle,
+        snapshot=environment_snapshot,
+    )
+
+    decision = classify_execution_environment(
+        argv=request.argv,
+        snapshot=environment_snapshot,
+        repository_path=repository_path,
+    )
+
+    if not decision.available:
+        assert decision.classification is not None
+        assert decision.required_capability is not None
+        assert decision.missing_capability is not None
+        assert decision.reason is not None
+
+        blocked = _handle_environment_unavailable(
+            task_directory=task_directory,
+            audit_cycle=audit_cycle,
+            plan=plan,
+            context_requirement_revision_id=(
+                context.requirement_revision_id
+            ),
+            context_project_snapshot_id=(
+                context.project_snapshot_id
+            ),
+            request=request,
+            execution_request_index=(
+                execution_request_index
+            ),
+            expected_execution_id=(
+                expected_execution_id
+            ),
+            candidate_digest=(
+                candidate_digest
+            ),
+            requirement_id=(
+                resolved.requirement_id
+            ),
+            classification=(
+                decision.classification
+            ),
+            required_capability=(
+                decision.required_capability
+            ),
+            missing_capability=(
+                decision.missing_capability
+            ),
+            reason=decision.reason,
+            environment_snapshot_digest=(
+                environment_snapshot.digest
+            ),
+        )
+
+        assert blocked is not None
+
+        return blocked
+
+    needs_environment_executable = any(
+        binding.kind == "python_project_environment"
+        for binding in decision.bindings
+    )
+
+    try:
+        if needs_environment_executable:
+            verified_environment = (
+                verified_project_environment_for(
+                    environment_snapshot,
+                    repository_path,
+                )
+            )
+
+            if verified_environment is None:
+                raise ControlledExecutionBindingError(
+                    "project Python environment is no "
+                    "longer verified at approval time"
+                )
+
+            approved = (
+                approve_environment_controlled_execution_argv(
+                    request.argv,
+                    verified_environment,
+                )
+            )
+        else:
+            approved = (
+                approve_controlled_execution_argv(
+                    request.argv
+                )
+            )
+    except Exception as exc:
+        # Defense in depth: classification approved this argv, but the
+        # mechanical command policy still refused it. That refusal is an
+        # execution-environment fact, never a product failure.
+        blocked = _handle_environment_unavailable(
+            task_directory=task_directory,
+            audit_cycle=audit_cycle,
+            plan=plan,
+            context_requirement_revision_id=(
+                context.requirement_revision_id
+            ),
+            context_project_snapshot_id=(
+                context.project_snapshot_id
+            ),
+            request=request,
+            execution_request_index=(
+                execution_request_index
+            ),
+            expected_execution_id=(
+                expected_execution_id
+            ),
+            candidate_digest=(
+                candidate_digest
+            ),
+            requirement_id=(
+                resolved.requirement_id
+            ),
+            classification=(
+                "execution_policy_unavailable"
+            ),
+            required_capability=(
+                "controlled execution policy "
+                "authorization"
+            ),
+            missing_capability=(
+                "controlled execution policy "
+                "authorization"
+            ),
+            reason=str(exc),
+            environment_snapshot_digest=(
+                environment_snapshot.digest
+            ),
+        )
+
+        assert blocked is not None
+
+        return blocked
+
+    try:
+        workspace = materialize_audit_execution_workspace(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            audit_cycle=audit_cycle,
+        )
+    except AuditExecutionWorkspaceError as exc:
+        blocked = _handle_environment_unavailable(
+            task_directory=task_directory,
+            audit_cycle=audit_cycle,
+            plan=plan,
+            context_requirement_revision_id=(
+                context.requirement_revision_id
+            ),
+            context_project_snapshot_id=(
+                context.project_snapshot_id
+            ),
+            request=request,
+            execution_request_index=(
+                execution_request_index
+            ),
+            expected_execution_id=(
+                expected_execution_id
+            ),
+            candidate_digest=(
+                candidate_digest
+            ),
+            requirement_id=(
+                resolved.requirement_id
+            ),
+            classification=(
+                "workspace_preparation_failed"
+            ),
+            required_capability=(
+                "disposable execution workspace"
+            ),
+            missing_capability=(
+                "disposable execution workspace"
+            ),
+            reason=str(exc),
+            environment_snapshot_digest=(
+                environment_snapshot.digest
+            ),
+        )
+
+        assert blocked is not None
+
+        return blocked
 
     if workspace.project_snapshot_id != context.project_snapshot_id:
         _cleanup_unexecuted_workspace(workspace)
@@ -375,6 +777,64 @@ def execute_candidate_controlled_request(
         raise ControlledExecutionBindingError(
             "execution workspace Project Snapshot does not match audit context"
         )
+
+    binding_conflict = _environment_binding_conflict(
+        workspace,
+        decision.bindings,
+    )
+
+    if binding_conflict is not None:
+        _cleanup_unexecuted_workspace(workspace)
+
+        blocked = _handle_environment_unavailable(
+            task_directory=task_directory,
+            audit_cycle=audit_cycle,
+            plan=plan,
+            context_requirement_revision_id=(
+                context.requirement_revision_id
+            ),
+            context_project_snapshot_id=(
+                context.project_snapshot_id
+            ),
+            request=request,
+            execution_request_index=(
+                execution_request_index
+            ),
+            expected_execution_id=(
+                expected_execution_id
+            ),
+            candidate_digest=(
+                candidate_digest
+            ),
+            requirement_id=(
+                resolved.requirement_id
+            ),
+            classification=(
+                "execution_policy_unavailable"
+            ),
+            required_capability=(
+                "verification environment binding"
+            ),
+            missing_capability=(
+                "snapshot-excluded dependency surface"
+            ),
+            reason=binding_conflict,
+            environment_snapshot_digest=(
+                environment_snapshot.digest
+            ),
+        )
+
+        assert blocked is not None
+
+        return blocked
+
+    bind_mounts = tuple(
+        SandboxReadOnlyBindMount(
+            source=Path(binding.source_path),
+            target=binding.target_path,
+        )
+        for binding in decision.bindings
+    )
 
     started_at = _utc_now_iso()
 
@@ -384,7 +844,54 @@ def execute_candidate_controlled_request(
             argv=(approved.approved_argv),
             timeout_seconds=(timeout_seconds),
             max_output_characters=(max_output_characters),
+            read_only_binds=(bind_mounts),
         )
+    except (
+        ControlledExecutionSandboxUnavailable
+    ) as exc:
+        _cleanup_unexecuted_workspace(workspace)
+
+        blocked = _handle_environment_unavailable(
+            task_directory=task_directory,
+            audit_cycle=audit_cycle,
+            plan=plan,
+            context_requirement_revision_id=(
+                context.requirement_revision_id
+            ),
+            context_project_snapshot_id=(
+                context.project_snapshot_id
+            ),
+            request=request,
+            execution_request_index=(
+                execution_request_index
+            ),
+            expected_execution_id=(
+                expected_execution_id
+            ),
+            candidate_digest=(
+                candidate_digest
+            ),
+            requirement_id=(
+                resolved.requirement_id
+            ),
+            classification=(
+                "execution_policy_unavailable"
+            ),
+            required_capability=(
+                "permitted command runtime"
+            ),
+            missing_capability=(
+                "linux_namespace_v1 sandbox provider"
+            ),
+            reason=str(exc),
+            environment_snapshot_digest=(
+                environment_snapshot.digest
+            ),
+        )
+
+        assert blocked is not None
+
+        return blocked
     except Exception:
         _cleanup_unexecuted_workspace(workspace)
         raise
@@ -436,6 +943,28 @@ def execute_candidate_controlled_request(
         stdout=result.stdout,
         stderr=result.stderr,
         duration_seconds=(result.duration_seconds),
+        environment=(
+            ExecutionEnvironmentIdentity(
+                environment_snapshot_digest=(
+                    environment_snapshot.digest
+                ),
+                bindings=tuple(
+                    ExecutionEnvironmentBinding(
+                        kind=binding.kind,
+                        source_path=(
+                            binding.source_path
+                        ),
+                        target_path=(
+                            binding.target_path
+                        ),
+                        structural_digest=(
+                            binding.structural_digest
+                        ),
+                    )
+                    for binding in decision.bindings
+                ),
+            )
+        ),
     )
 
     persisted = persist_execution_provenance(

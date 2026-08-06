@@ -58,6 +58,10 @@ from long_agent_orchestrator.check_result import (
     load_check_result,
     persist_check_result,
 )
+from long_agent_orchestrator.controlled_execution_environment_unavailable import (
+    EnvironmentUnavailableExecutionDocument,
+    load_environment_unavailable_execution,
+)
 from long_agent_orchestrator.controlled_execution_provenance import (
     ControlledExecutionProvenanceDocument,
     execution_provenance_path,
@@ -98,6 +102,11 @@ from long_agent_orchestrator.runtime_json import (
 )
 
 SCHEMA_VERSION = 1
+
+_ExecutedReservationDocument = (
+    ControlledExecutionProvenanceDocument
+    | EnvironmentUnavailableExecutionDocument
+)
 
 _TRANSACTION_ID_RE = re.compile(
     r"^PBTXN-(?P<number>[0-9]{6})$"
@@ -2246,7 +2255,7 @@ def commit_phase_b_transaction(
         state.intent.planned_executions
     ):
         document = (
-            _load_matching_planned_execution(
+            _load_satisfied_planned_execution(
                 task_directory=(
                     task_directory
                 ),
@@ -2261,7 +2270,8 @@ def commit_phase_b_transaction(
         if document is None:
             raise PhaseBControlledExecutionPendingError(
                 "missing reserved controlled "
-                "execution provenance: "
+                "execution provenance or "
+                "environment-unavailable record: "
                 f"{planned_execution.execution_id}"
             )
 
@@ -2448,9 +2458,15 @@ def _validate_execution_document(
     *,
     intent: PhaseBTransactionIntent,
     planned_execution: PhaseBPlannedExecution,
-    document: ControlledExecutionProvenanceDocument,
+    document: _ExecutedReservationDocument,
 ) -> None:
-    """Require one immutable EXEC fact to match its durable PBTXN reservation."""
+    """Require one immutable EXEC fact to match its durable PBTXN reservation.
+
+    An EXEC provenance document and an environment-unavailable record carry
+    the same reservation identity fields; either satisfies the reservation
+    identity contract. An environment-unavailable record additionally proves
+    that the Controller never claimed the Check actually ran.
+    """
 
     _validate_planned_execution_candidate_binding(
         intent=intent,
@@ -2552,6 +2568,98 @@ def _load_matching_planned_execution(
     )
 
     return document
+
+
+def _load_matching_environment_unavailable_execution(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    intent: PhaseBTransactionIntent,
+    planned_execution: PhaseBPlannedExecution,
+) -> (
+    EnvironmentUnavailableExecutionDocument
+    | None
+):
+    document = (
+        load_environment_unavailable_execution(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            execution_id=(
+                planned_execution
+                .execution_id
+            ),
+        )
+    )
+
+    if document is None:
+        return None
+
+    _validate_execution_document(
+        intent=intent,
+        planned_execution=(
+            planned_execution
+        ),
+        document=document,
+    )
+
+    return document
+
+
+def _load_satisfied_planned_execution(
+    *,
+    task_directory: Path,
+    audit_cycle: int,
+    intent: PhaseBTransactionIntent,
+    planned_execution: PhaseBPlannedExecution,
+) -> _ExecutedReservationDocument | None:
+    """Return the durable fact satisfying one EXEC reservation.
+
+    Exactly one of the two possible records may exist for one reservation;
+    both are immutable and identity-validated against the transaction intent.
+    """
+
+    provenance = (
+        _load_matching_planned_execution(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            intent=intent,
+            planned_execution=(
+                planned_execution
+            ),
+        )
+    )
+
+    environment_record = (
+        _load_matching_environment_unavailable_execution(
+            task_directory=(
+                task_directory
+            ),
+            audit_cycle=audit_cycle,
+            intent=intent,
+            planned_execution=(
+                planned_execution
+            ),
+        )
+    )
+
+    if (
+        provenance is not None
+        and environment_record is not None
+    ):
+        raise PhaseBTransactionIntegrityError(
+            "reserved execution has both provenance "
+            "and environment-unavailable records: "
+            f"{planned_execution.execution_id}"
+        )
+
+    if provenance is not None:
+        return provenance
+
+    return environment_record
 
 
 def _assert_execution_workspace_recoverable(
@@ -3094,7 +3202,7 @@ def reconcile_phase_b_transaction(
         intent.planned_executions
     ):
         existing_execution = (
-            _load_matching_planned_execution(
+            _load_satisfied_planned_execution(
                 task_directory=(
                     task_directory
                 ),
@@ -3161,7 +3269,7 @@ def reconcile_phase_b_transaction(
         )
 
         persisted_execution = (
-            _load_matching_planned_execution(
+            _load_satisfied_planned_execution(
                 task_directory=(
                     task_directory
                 ),
@@ -3176,7 +3284,8 @@ def reconcile_phase_b_transaction(
         if persisted_execution is None:
             raise PhaseBTransactionIntegrityError(
                 "controlled execution service "
-                "returned without durable provenance: "
+                "returned without durable provenance "
+                "or environment-unavailable record: "
                 f"{planned_execution.execution_id}"
             )
 

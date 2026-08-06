@@ -60,6 +60,27 @@ class ControlledExecutionRequestError(ControlledExecutionLauncherError):
     """The Controller-approved argv is structurally invalid."""
 
 
+class ControlledExecutionBindMountError(ControlledExecutionLauncherError):
+    """A verified read-only environment binding is structurally invalid."""
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class SandboxReadOnlyBindMount:
+    """One Controller-verified read-only sandbox bind mount.
+
+    The source is a host directory verified by the verification-environment
+    capability layer. The target is the absolute sandbox path where it is
+    exposed read-only. Bindings are verification-environment state, never
+    Product State.
+    """
+
+    source: Path
+    target: str
+
+
 @dataclass(
     frozen=True,
     slots=True,
@@ -166,12 +187,102 @@ def _worker_path() -> Path:
     return worker
 
 
+def _validate_read_only_binds(
+    read_only_binds: Sequence[SandboxReadOnlyBindMount],
+) -> tuple[
+    tuple[
+        str,
+        str,
+    ],
+    ...,
+]:
+    validated: list[
+        tuple[
+            str,
+            str,
+        ]
+    ] = []
+
+    targets: set[str] = set()
+
+    for bind in read_only_binds:
+        # Sources verified by the capability layer may legitimately be
+        # directory symlinks (managed interpreter shims, linked
+        # dependency caches). The mount always uses the resolved target,
+        # so no path can escape the verified identity.
+        try:
+            resolved = bind.source.resolve(strict=True)
+        except FileNotFoundError as exc:
+            raise ControlledExecutionBindMountError(
+                "read-only bind source does not exist: "
+                f"{bind.source}"
+            ) from exc
+
+        if not resolved.is_dir():
+            raise ControlledExecutionBindMountError(
+                "read-only bind source is not a directory: "
+                f"{resolved}"
+            )
+
+        target = bind.target
+
+        if not target.startswith("/"):
+            raise ControlledExecutionBindMountError(
+                f"read-only bind target must be absolute: {target}"
+            )
+
+        parts = target.split("/")
+
+        if "" in parts[1:] or ".." in parts:
+            raise ControlledExecutionBindMountError(
+                f"read-only bind target is not canonical: {target}"
+            )
+
+        if target == "/":
+            raise ControlledExecutionBindMountError(
+                "read-only bind target must not be the sandbox root"
+            )
+
+        if target in targets:
+            raise ControlledExecutionBindMountError(
+                f"duplicate read-only bind target: {target}"
+            )
+
+        targets.add(target)
+
+        validated.append(
+            (
+                str(resolved),
+                target,
+            )
+        )
+
+    return tuple(validated)
+
+
 def _unshare_command(
     *,
     root: Path,
     workspace: Path,
     argv: tuple[str, ...],
+    read_only_binds: tuple[
+        tuple[
+            str,
+            str,
+        ],
+        ...,
+    ],
 ) -> tuple[str, ...]:
+    binding_arguments: list[str] = []
+
+    for source, target in read_only_binds:
+        binding_arguments.extend(
+            (
+                "--bind-ro",
+                f"{source}:{target}",
+            )
+        )
+
     return (
         "unshare",
         "--user",
@@ -188,6 +299,7 @@ def _unshare_command(
         str(root),
         "--workspace",
         str(workspace),
+        *binding_arguments,
         "--",
         *argv,
     )
@@ -211,11 +323,14 @@ def run_linux_namespace_command(
     argv: Sequence[str],
     timeout_seconds: float = (_DEFAULT_TIMEOUT_SECONDS),
     max_output_characters: int = (_DEFAULT_MAX_OUTPUT_CHARACTERS),
+    read_only_binds: Sequence[SandboxReadOnlyBindMount] = (),
 ) -> SandboxExecutionResult:
     """Execute one Controller-approved argv in linux_namespace_v1.
 
     The provided workspace is the only writable product tree intentionally
-    exposed inside the chroot.
+    exposed inside the chroot. Verified read-only environment bindings may
+    additionally expose dependency surfaces; they are never writable and
+    never part of Product State.
 
     This function does not implement Auditor command-policy approval. The caller
     must not expose it directly as a general model tool.
@@ -229,6 +344,10 @@ def run_linux_namespace_command(
     normalized_argv = _validate_argv(argv)
 
     resolved_workspace = _validate_workspace(workspace)
+
+    validated_binds = _validate_read_only_binds(
+        read_only_binds
+    )
 
     capability = probe_linux_namespace_sandbox()
 
@@ -248,6 +367,7 @@ def run_linux_namespace_command(
         root=root,
         workspace=(resolved_workspace),
         argv=(normalized_argv),
+        read_only_binds=(validated_binds),
     )
 
     started = time.monotonic()

@@ -66,9 +66,15 @@ ExecutionStatus = Literal[
 
 SandboxProvider = Literal["linux_namespace_v1",]
 
-CommandPolicyVersion = Literal["system_runtime_v1",]
+CommandPolicyVersion = Literal[
+    "system_runtime_v1",
+    "environment_binding_v1",
+]
 
-DependencyPolicy = Literal["system_runtime_only",]
+DependencyPolicy = Literal[
+    "system_runtime_only",
+    "verified_dependency_binding_v1",
+]
 
 FilesystemPolicy = Literal["snapshot_workspace_chroot_v1",]
 
@@ -77,6 +83,10 @@ NetworkPolicy = Literal["isolated_network_namespace_v1",]
 PrivilegePolicy = Literal["drop_all_caps_no_new_privs_v1",]
 
 _EXECUTION_ID_RE = re.compile(r"^EXEC-(?P<number>[0-9]{6})$")
+
+_ENVIRONMENT_UNAVAILABLE_ID_RE = re.compile(
+    r"^EXEC-(?P<number>[0-9]{6})\.environment-unavailable$"
+)
 
 _CYCLE_DIR_RE = re.compile(r"^cycle-(?P<number>[0-9]{3,})$")
 
@@ -129,6 +139,56 @@ def _validate_argv(
             raise ValueError(f"{field_name}[{index}] contains NUL")
 
     return value
+
+
+ExecutionEnvironmentBindingKind = Literal[
+    "node_dependency_surface",
+    "python_project_environment",
+    "python_interpreter_tree",
+]
+
+
+class ExecutionEnvironmentBinding(BaseModel):
+    """One verified read-only environment binding used by an execution.
+
+    Only mechanical identity facts are recorded. Environment variable
+    values are never part of execution provenance.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    kind: ExecutionEnvironmentBindingKind
+
+    source_path: str = Field(
+        min_length=1,
+    )
+
+    target_path: str = Field(
+        min_length=1,
+    )
+
+    structural_digest: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
+
+
+class ExecutionEnvironmentIdentity(BaseModel):
+    """Verification-environment identity of one controlled execution."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    environment_snapshot_digest: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+    )
+
+    bindings: tuple[ExecutionEnvironmentBinding, ...] = ()
 
 
 class ControlledExecutionProvenanceDocument(BaseModel):
@@ -239,6 +299,14 @@ class ControlledExecutionProvenanceDocument(BaseModel):
 
     duration_seconds: float = Field(
         ge=0,
+    )
+
+    # Verification-environment identity. Absent for executions that used
+    # only the system runtime; present when verified environment bindings
+    # were exposed to the sandbox. Optional so pre-existing EXEC documents
+    # remain loadable unchanged.
+    environment: ExecutionEnvironmentIdentity | None = (
+        None
     )
 
     @field_validator(
@@ -404,10 +472,28 @@ def _persisted_execution_numbers(
         for path in sorted(directory.glob("EXEC-*.json")):
             match = _EXECUTION_ID_RE.fullmatch(path.stem)
 
+            environment_match = None
+
             if match is None:
+                environment_match = (
+                    _ENVIRONMENT_UNAVAILABLE_ID_RE
+                    .fullmatch(path.stem)
+                )
+
+            if match is None and environment_match is None:
                 continue
 
-            execution_id = path.stem
+            effective_match = (
+                match
+                if match is not None
+                else environment_match
+            )
+
+            assert effective_match is not None
+
+            execution_id = (
+                f"EXEC-{int(effective_match.group('number')):06d}"
+            )
 
             previous = identities.get(execution_id)
 
@@ -420,7 +506,9 @@ def _persisted_execution_numbers(
 
             identities[execution_id] = path
 
-            numbers.append(int(match.group("number")))
+            numbers.append(
+                int(effective_match.group("number"))
+            )
 
     return numbers
 

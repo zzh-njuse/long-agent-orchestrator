@@ -57,6 +57,10 @@ from long_agent_orchestrator.requirement_revision import (
     load_frozen_requirement_sources,
     parse_frozen_requirement_revision,
 )
+from long_agent_orchestrator.verification_environment_capabilities import (
+    VerificationEnvironmentSnapshot,
+    discover_verification_environment,
+)
 
 
 class PhaseBAuditContextError(
@@ -96,6 +100,16 @@ class PhaseBAuditContext:
         ControlledExecutionProvenanceDocument,
         ...
     ]
+
+    # Fresh Controller-owned discovery rendered for every context rebuild.
+    # A persisted snapshot is never substituted for this authority.
+    #
+    # ``None`` is only legal for contexts reconstructed outside the
+    # production builder (for example isolation tests); the production
+    # builder always supplies a fresh discovery.
+    verification_environment: (
+        VerificationEnvironmentSnapshot | None
+    ) = None
 
     @property
     def finalized_check_ids(
@@ -471,6 +485,13 @@ def build_phase_b_audit_context(
         )
     )
 
+    verification_environment = (
+        discover_verification_environment(
+            repository_path,
+            task_directory=task_directory,
+        )
+    )
+
     return PhaseBAuditContext(
         task_id=normalized_task_id,
         audit_context=context,
@@ -483,4 +504,7 @@ def build_phase_b_audit_context(
         evidence=evidence,
         check_results=check_results,
         executions=executions,
+        verification_environment=(
+            verification_environment
+        ),
     )

@@ -49,6 +49,9 @@ from long_agent_orchestrator.phase_b_protocol import (
 from long_agent_orchestrator.requirement_revision import (
     create_requirement_revision,
 )
+from long_agent_orchestrator.verification_environment_capabilities import (
+    VerificationEnvironmentUnavailableError,
+)
 
 
 def _live_git(
@@ -744,9 +747,14 @@ def test_launcher_exception_creates_no_provenance_and_cleans_workspace(
         unavailable,
     )
 
+    # Phase 4: sandbox-provider unavailability is a verification-environment
+    # fact, never an unstructured crash and never a product failure. For a
+    # completion-required Check it escalates through the structured
+    # verification-environment error. The original invariants hold: no EXEC
+    # provenance is created and the disposable workspace is cleaned up.
     with pytest.raises(
-        ControlledExecutionSandboxUnavailable,
-    ):
+        VerificationEnvironmentUnavailableError,
+    ) as excinfo:
         execute_candidate_controlled_request(
             repository_path=repository,
             task_directory=task,
@@ -756,6 +764,11 @@ def test_launcher_exception_creates_no_provenance_and_cleans_workspace(
             execution_request_index=1,
             expected_execution_id="EXEC-000001",
         )
+
+    assert (
+        excinfo.value.classification
+        == "execution_policy_unavailable"
+    )
 
     assert persisted == []
     assert not workspace.exists()

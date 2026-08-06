@@ -34,6 +34,10 @@ Bounded autonomy is enforced here as well:
     Development repair planning protocol failure
         -> HUMAN_REQUIRED (development_blocked)
 
+    completion-required Check cannot run because the verification
+    environment capability is mechanically unavailable
+        -> HUMAN_REQUIRED (verification_environment_unavailable)
+
 This module does not invoke the legacy CompletionAuditService and does not
 grant TASK_COMPLETE.
 """
@@ -56,6 +60,7 @@ from long_agent_orchestrator.autonomous_state import (
 )
 from long_agent_orchestrator.human_required_escalation import (
     escalate_to_human_required,
+    escalate_verification_environment_unavailable,
 )
 from long_agent_orchestrator.human_verification_request import (
     HumanVerificationRequestDocument,
@@ -102,6 +107,9 @@ from long_agent_orchestrator.task_audit_runtime_decision import (
 )
 from long_agent_orchestrator.task_completion_authority import (
     apply_task_completion_authority,
+)
+from long_agent_orchestrator.verification_environment_capabilities import (
+    VerificationEnvironmentUnavailableError,
 )
 
 TaskAuditCompletionRuntimeMode = Literal[
@@ -301,6 +309,36 @@ class TaskAuditCompletionRuntimeService:
                         "Auditor protocol failure: "
                         + str(exc)
                     ),
+                )
+            )
+        except (
+            VerificationEnvironmentUnavailableError
+        ) as exc:
+            # A completion-required Check could not run because the
+            # verification environment capability is mechanically
+            # unavailable. This is never a product Requirement failure
+            # and never an Auditor protocol failure: it escalates through
+            # the dedicated verification-environment seam.
+            escalated = (
+                escalate_verification_environment_unavailable(
+                    state,
+                    self.coordinator
+                    .runtime
+                    .task_directory,
+                    detail=(
+                        exc.human_required_detail
+                    ),
+                )
+            )
+
+            return (
+                TaskAuditCompletionRuntimeResult(
+                    state=escalated,
+                    mode="human_required",
+                    coordinator=None,
+                    decision=None,
+                    repair_request=None,
+                    repair_runtime=None,
                 )
             )
 

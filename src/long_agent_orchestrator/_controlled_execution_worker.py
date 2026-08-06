@@ -171,10 +171,109 @@ def _mount_devices(
         )
 
 
+def _parse_bind_ro(
+    raw: str,
+) -> tuple[
+    str,
+    str,
+]:
+    source, separator, target = raw.partition(":")
+
+    if (
+        not separator
+        or not source
+        or not target
+        or ":" in target
+    ):
+        raise RuntimeError(
+            f"invalid --bind-ro value: {raw!r}"
+        )
+
+    if not Path(source).is_absolute():
+        raise RuntimeError(
+            f"--bind-ro source must be absolute: {source!r}"
+        )
+
+    if not Path(target).is_absolute():
+        raise RuntimeError(
+            f"--bind-ro target must be absolute: {target!r}"
+        )
+
+    return (
+        source,
+        target,
+    )
+
+
+def _mount_read_only_bindings(
+    root: Path,
+    bindings: list[
+        tuple[
+            str,
+            str,
+        ]
+    ],
+) -> None:
+    """Mount Controller-verified read-only environment surfaces.
+
+    Bindings are verification-environment state, never Product State. Each
+    mount is read-only, nosuid, and nodev. Nothing here installs, downloads,
+    or mutates dependencies.
+    """
+
+    reserved_targets = {
+        "/",
+        "/tmp",
+        "/proc",
+        "/dev",
+        "/etc",
+        "/usr",
+        "/workspace",
+    }
+
+    for source, target in bindings:
+        if target in reserved_targets:
+            raise RuntimeError(
+                f"read-only bind target is reserved: {target}"
+            )
+
+        if not Path(source).is_dir():
+            raise RuntimeError(
+                f"read-only bind source is not a directory: {source}"
+            )
+
+        mountpoint = root / Path(
+            target
+        ).relative_to("/")
+
+        mountpoint.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        _mount(
+            "--rbind",
+            source,
+            str(mountpoint),
+        )
+
+        _mount(
+            "-o",
+            "remount,bind,ro,nosuid,nodev",
+            str(mountpoint),
+        )
+
+
 def _construct_filesystem(
     *,
     root: Path,
     workspace: Path,
+    read_only_bindings: list[
+        tuple[
+            str,
+            str,
+        ]
+    ],
 ) -> None:
     _mount(
         "--make-rprivate",
@@ -239,6 +338,13 @@ def _construct_filesystem(
         "nosuid,nodev,noexec",
         "proc",
         str(root / "proc"),
+    )
+
+    # Bindings mount last so later filesystem construction (tmpfs, proc)
+    # can never mask a verified environment mountpoint.
+    _mount_read_only_bindings(
+        root,
+        read_only_bindings,
     )
 
 
@@ -400,6 +506,13 @@ def _parse_arguments() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--bind-ro",
+        action="append",
+        default=[],
+        dest="read_only_bindings",
+    )
+
+    parser.add_argument(
         "argv",
         nargs=argparse.REMAINDER,
     )
@@ -433,9 +546,17 @@ def main() -> int:
         if not workspace.is_dir():
             raise RuntimeError("execution workspace is not a directory")
 
+        read_only_bindings = [
+            _parse_bind_ro(raw)
+            for raw in arguments.read_only_bindings
+        ]
+
         _construct_filesystem(
             root=root,
             workspace=workspace,
+            read_only_bindings=(
+                read_only_bindings
+            ),
         )
 
         os.chroot(root)

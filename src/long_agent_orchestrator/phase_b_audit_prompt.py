@@ -15,6 +15,9 @@ from pathlib import Path
 from long_agent_orchestrator.phase_b_audit_context import (
     PhaseBAuditContext,
 )
+from long_agent_orchestrator.verification_environment_capabilities import (
+    render_verification_environment_capabilities,
+)
 
 
 def _json_block(
@@ -423,5 +426,30 @@ def build_phase_b_audit_prompt(
             _execution_facts(
                 context
             )
+        )
+        + "\n\n"
+        + _verification_environment_section(
+            context
+        )
+    )
+
+
+def _verification_environment_section(
+    context: PhaseBAuditContext,
+) -> str:
+    verification_environment = getattr(
+        context,
+        "verification_environment",
+        None,
+    )
+
+    if verification_environment is None:
+        return ""
+
+    return (
+        "## Verification environment capabilities\n"
+        "\n"
+        + render_verification_environment_capabilities(
+            verification_environment
         )
     )
