@@ -23,12 +23,32 @@ def build_phase_a_audit_prompt(
     sources: Sequence[
         FrozenRequirementSource
     ],
+    protocol_correction_feedback: (
+        str
+        | None
+    ) = None,
 ) -> str:
-    """Build the isolated Requirement-first Phase A planning prompt."""
+    """Build the isolated Requirement-first Phase A planning prompt.
+
+    ``protocol_correction_feedback`` is Controller-owned structured
+    protocol-error feedback supplied only on a bounded correction attempt
+    after a previous candidate was rejected. It never carries product
+    implementation content or prior audit verdicts.
+    """
     if not sources:
         raise ValueError(
             "Phase A requires at least one frozen "
             "Requirement source"
+        )
+
+    if (
+        protocol_correction_feedback
+        is not None
+        and not protocol_correction_feedback.strip()
+    ):
+        raise ValueError(
+            "protocol_correction_feedback must not "
+            "be blank when provided"
         )
 
     source_blocks: list[str] = []
@@ -54,6 +74,25 @@ def build_phase_a_audit_prompt(
     frozen_sources = "\n\n".join(
         source_blocks
     )
+
+    correction_section = ""
+
+    if protocol_correction_feedback is not None:
+        correction_section = (
+            "\n\n## Protocol correction\n"
+            "\n"
+            "Your previous candidate audit plan was rejected by the "
+            "Controller as protocol-invalid. The structured protocol "
+            "errors are supplied below. Correct exactly these protocol "
+            "issues and resubmit a complete candidate. Do not weaken "
+            "planned coverage, and do not introduce Requirement "
+            "interpretations that the frozen sources do not support.\n"
+            "\n"
+            "----- BEGIN CONTROLLER PROTOCOL ERRORS -----\n"
+            + protocol_correction_feedback.strip()
+            + "\n"
+            "----- END CONTROLLER PROTOCOL ERRORS -----\n"
+        )
 
     return (
         "You are the independent Task Auditor performing Phase A "
@@ -118,4 +157,5 @@ def build_phase_a_audit_prompt(
         "## Frozen authoritative Requirement sources\n"
         "\n"
         + frozen_sources
+        + correction_section
     )

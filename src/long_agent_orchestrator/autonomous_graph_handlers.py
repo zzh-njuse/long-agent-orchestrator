@@ -388,9 +388,18 @@ def create_autonomous_runtime_action_handlers(
                 == "requirement_verification"
             )
 
+            # HUMAN_REQUIRED 是 fail-closed 宏状态。虽然升级路径本身已
+            # 持久化，这里再次持久化以保持图节点的可观察性一致；之后
+            # 必须 break，不允许自动继续 Development / Audit / Repair。
+            should_persist_human_required_state = (
+                updated_state.status
+                == "human_required"
+            )
+
             if (
                 should_persist_completion_state
                 or should_persist_human_waiting_state
+                or should_persist_human_required_state
             ):
                 save_state_handler(
                     updated_state,

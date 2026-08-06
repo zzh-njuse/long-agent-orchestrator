@@ -67,6 +67,7 @@ from long_agent_orchestrator.autonomous_stage_outcome import (
     StageOutcomeProcessor,
 )
 from long_agent_orchestrator.autonomous_state import (
+    DEFAULT_MAX_AUDIT_REPAIR_ROUNDS,
     AutonomousLockAcquireError,
     AutonomousState,
     acquire_autonomous_lock,
@@ -138,6 +139,11 @@ from long_agent_orchestrator.plan_revision_resolution import (
 )
 from long_agent_orchestrator.plan_revision_runtime import (
     process_plan_revision_request,
+)
+from long_agent_orchestrator.repair_budget import (
+    RepairBudgetError,
+    current_repair_round,
+    validate_max_audit_repair_rounds,
 )
 from long_agent_orchestrator.repair_orchestration import (
     RepairOrchestrationService,
@@ -639,6 +645,26 @@ def _autonomous_resume_prompt(
     )
 
 
+def _safe_current_repair_round(
+    state: AutonomousState,
+    task_directory: Path | None,
+) -> int | None:
+    """尽力读取已消耗的 repair round 数；不可读时返回 None。
+
+    status 渲染不允许因为 repair request 目录缺失或损坏而失败。
+    """
+    if task_directory is None:
+        return None
+
+    try:
+        return current_repair_round(
+            task_directory=task_directory,
+            expected_task_id=state.task_id,
+        )
+    except Exception:
+        return None
+
+
 def _print_autonomous_outcome(
     state: AutonomousState,
     *,
@@ -650,17 +676,25 @@ def _print_autonomous_outcome(
     当 task_directory 不为 None 且存在 pending-human-input.json 时，
     额外显示人工决策等待信息。
     当状态为 waiting_input 时也显示决策等待信息。
+    当状态为 human_required 时显示结构化 reason（权威）与 detail。
     """
     # 读取 pending 信息
     pending = None
     if task_directory is not None:
         pending = load_pending_human_input(task_directory)
 
+    repair_round_used = _safe_current_repair_round(
+        state,
+        task_directory,
+    )
+
     if json_output:
         payload = state.model_dump(mode="json")
         payload["health"] = _autonomous_health(state)
         payload["active_process_alive"] = _pid_is_alive(state.active_call_pid)
         payload["active_runtime_seconds"] = _active_call_runtime_seconds(state)
+        if repair_round_used is not None:
+            payload["current_repair_round"] = repair_round_used
         if pending is not None:
             payload["waiting_for_input"] = True
             payload["waiting_input_type"] = pending.input_type
@@ -682,6 +716,24 @@ def _print_autonomous_outcome(
 
     print(f"Task: {state.task_id}")
     print(f"Status: {state.status}")
+    if state.status == "human_required":
+        print(
+            "Human required reason: "
+            f"{state.human_required_reason or 'unknown'}"
+        )
+        if state.human_required_detail is not None:
+            print(
+                "Human required detail: "
+                f"{state.human_required_detail}"
+            )
+        if state.human_required_at is not None:
+            print(f"Human required at: {state.human_required_at}")
+    if repair_round_used is not None:
+        print(
+            "Audit repair rounds: "
+            f"{repair_round_used}/"
+            f"{state.max_audit_repair_rounds}"
+        )
     print(f"Health: {_autonomous_health(state)}")
     print(f"Stage count: {state.stage_count}")
     print(f"Segments: {state.segment_count}")
@@ -780,11 +832,15 @@ def _autonomous_exit_code(state: AutonomousState) -> int:
     """自主任务的退出码。
 
     waiting_input 的退出码保持非零，但不能视为 blocked。
+    human_required 使用独立退出码 3：它不是任务失败（blocked=2），
+    而是自治预算耗尽/协议失败后的结构化人工升级，需要人工接管。
     """
     if state.status == "completed":
         return 0
     if state.status == "blocked":
         return 2
+    if state.status == "human_required":
+        return 3  # 结构化人工升级，区别于 blocked
     if state.status == "waiting_input":
         return 1  # 非零但不等于 blocked
     return 1
@@ -2074,6 +2130,20 @@ def _run_autonomous_start(
         arguments.effort,
     )
 
+    # Controller-owned 自治 repair 硬上限：仅在任务创建时写入并持久化。
+    # autonomous-resume 没有对应参数，因此任何后续 CLI 调用都无法提升
+    # 已有任务的 budget。
+    try:
+        max_audit_repair_rounds = validate_max_audit_repair_rounds(
+            getattr(
+                arguments,
+                "max_audit_repair_rounds",
+                DEFAULT_MAX_AUDIT_REPAIR_ROUNDS,
+            ),
+        )
+    except RepairBudgetError as exc:
+        raise ValueError(f"--max-audit-repair-rounds invalid: {exc}") from exc
+
     # --continuous 和 --max-stages
     continuous = getattr(arguments, "continuous", False)
     max_stages = getattr(arguments, "max_stages", 20)
@@ -2157,6 +2227,9 @@ def _run_autonomous_start(
             effort=effort,
             continuous_run=continuous,
             stage_count=0,
+            max_audit_repair_rounds=(
+                max_audit_repair_rounds
+            ),
             plan_required=persistent_plan,
             plan_path=(str(autonomous_plan_path(repository_path)) if persistent_plan else None),
             current_plan_stage_id=("stage-001" if persistent_plan else None),
@@ -2360,6 +2433,20 @@ def _run_autonomous_resume(
     existing = load_autonomous_state(task_directory)
     if existing is None:
         raise ValueError(f"Autonomous task does not exist: {task_id}")
+
+    # HUMAN_REQUIRED fail closed：autonomous-resume 不得自动继续
+    # Development / Audit / Repair。当前版本不提供“解决
+    # HUMAN_REQUIRED”的自动恢复协议；需要显式的人工动作。
+    if existing.status == "human_required":
+        raise ValueError(
+            "Cannot resume task in status 'human_required': the "
+            "autonomous loop has escalated to HUMAN_REQUIRED with "
+            "reason '"
+            + str(existing.human_required_reason or "unknown")
+            + "'. Autonomous continuation is not permitted; explicit "
+            "human action is required (no automatic recovery protocol "
+            "exists in this version)."
+        )
 
     if existing.status not in ("paused", "running", "blocked", "waiting_input"):
         raise ValueError(
@@ -3825,6 +3912,19 @@ def build_parser() -> argparse.ArgumentParser:
         choices=CLAUDE_EFFORT_LEVELS,
         default=DEFAULT_CLAUDE_EFFORT,
         help=("Claude Code effort level (default: %(default)s)"),
+    )
+    autonomous_start_parser.add_argument(
+        "--max-audit-repair-rounds",
+        type=_positive_int,
+        default=DEFAULT_MAX_AUDIT_REPAIR_ROUNDS,
+        help=(
+            "Controller-owned hard limit on autonomous Audit -> Repair "
+            "rounds for vNext tasks (default: %(default)s, must be >= 1). "
+            "The value is persisted at task creation; autonomous-resume "
+            "cannot raise it, and models cannot modify it. When the limit "
+            "is reached with Required blockers, the task escalates to "
+            "HUMAN_REQUIRED(repair_limit_reached)."
+        ),
     )
     autonomous_start_parser.add_argument(
         "--persistent-plan",

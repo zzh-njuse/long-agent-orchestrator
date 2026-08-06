@@ -16,6 +16,7 @@ verdicts, repair the product, or decide TASK_COMPLETE.
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -243,6 +244,27 @@ def prepare_phase_a_workspace(
     return workspace_resolved
 
 
+def reset_phase_a_workspace(
+    task_directory: Path,
+    audit_cycle: int,
+) -> None:
+    """Remove all Phase A scratch content before a correction attempt.
+
+    The workspace is Controller-owned disposable cwd space, not an
+    authoritative artifact. Bounded protocol correction retries require an
+    empty workspace again; ``prepare_phase_a_workspace`` recreates it.
+    """
+    workspace = phase_a_workspace_path(
+        task_directory,
+        audit_cycle,
+    )
+
+    if not workspace.exists():
+        return
+
+    shutil.rmtree(workspace)
+
+
 @dataclass(
     frozen=True,
 )
@@ -257,8 +279,16 @@ class PhaseAPlanningService:
         state: AutonomousState,
         audit_cycle: int,
         max_turns: int,
+        protocol_correction_feedback: (
+            str
+            | None
+        ) = None,
     ) -> PhaseAPlanningRunResult:
-        """Run Phase A and persist its Controller-validated immutable plan."""
+        """Run Phase A and persist its Controller-validated immutable plan.
+
+        ``protocol_correction_feedback`` is supplied only on a bounded
+        correction attempt after a previous protocol-invalid candidate.
+        """
         runtime = (
             self.invocation.runtime
         )
@@ -285,7 +315,10 @@ class PhaseAPlanningService:
 
         prompt = (
             build_phase_a_audit_prompt(
-                sources=sources
+                sources=sources,
+                protocol_correction_feedback=(
+                    protocol_correction_feedback
+                ),
             )
         )
 

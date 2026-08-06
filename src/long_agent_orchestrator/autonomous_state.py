@@ -7,7 +7,7 @@ import re
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field
 
@@ -21,13 +21,43 @@ from long_agent_orchestrator.effort import (
 )
 
 AutonomousStatus = Literal[
-    "running", "paused", "completed", "blocked", "waiting_input"
+    "running",
+    "paused",
+    "completed",
+    "blocked",
+    "waiting_input",
+    "human_required",
 ]
 PendingInputType = Literal[
     "stage_decision",
     "plan_revision",
     "requirement_verification",
 ]
+
+# HUMAN_REQUIRED 是 Controller 宏状态：自治循环无法在有限预算内可靠
+# 继续，需要人工接管/处理系统级阻塞。它不是任务失败（blocked），不是
+# TASK_COMPLETE，也不是 Requirement Verification 的 waiting_input。
+# reason code 集合来自 docs/audit-repair-loop.md Part VIII §43。
+HumanRequiredReason = Literal[
+    "repair_limit_reached",
+    "audit_protocol_failed",
+    "verification_environment_unavailable",
+    "requirement_revision_required",
+    "human_decision_required",
+    "development_blocked",
+]
+
+# 供运行期动态校验 reason code（Literal 本身只在类型层生效）。
+HUMAN_REQUIRED_REASON_VALUES: frozenset[str] = (
+    frozenset(get_args(HumanRequiredReason))
+)
+
+# Controller-owned 自治 Audit -> Repair -> Re-Audit 硬上限的默认值。
+# 设计文档（docs/audit-repair-loop.md §37）有意不固定默认值；该值是
+# 实现裁决。语义：max_audit_repair_rounds = N 允许最多 N 个真实
+# Development repair rounds；第 N+1 次审计仍存在阻塞时进入
+# HUMAN_REQUIRED(repair_limit_reached)。
+DEFAULT_MAX_AUDIT_REPAIR_ROUNDS = 3
 
 SCHEMA_VERSION = 1
 
@@ -79,6 +109,18 @@ class AutonomousState(BaseModel):
     pending_input_type: PendingInputType = "stage_decision"
     pending_human_verification_cycle: int | None = None
     last_decision_source: str | None = None  # "human" 或 "fallback"
+
+    # ── Bounded Autonomy / 结构化人工升级 ──
+    # Controller-owned 自治 repair 硬上限。仅在 autonomous-start 创建
+    # 任务时写入并持久化；resume 不得通过新的 CLI 值提升已有任务的
+    # budget，模型更无权修改。旧任务缺少此字段时读取默认值。
+    max_audit_repair_rounds: int = DEFAULT_MAX_AUDIT_REPAIR_ROUNDS
+
+    # status == "human_required" 时必须携带结构化 reason（权威）以及
+    # 可选的人类可读 detail。resume/reload 后保持不变。
+    human_required_reason: HumanRequiredReason | None = None
+    human_required_detail: str | None = None
+    human_required_at: str | None = None
 
     # ── 运行中可观测性 ──
     # active_call_sequence 统计已经开始的 Claude CLI 调用。它会在调用前

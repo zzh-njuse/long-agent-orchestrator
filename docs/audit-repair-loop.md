@@ -1356,8 +1356,26 @@ The following implementation-level topics remain:
 1. exact JSON Schema file for repair-request.json;
 2. exact PLAN.json schema changes for `repair_for`;
 3. exact default autonomous repair-round limit;
+   Implementation ruling (Phase 2): `DEFAULT_MAX_AUDIT_REPAIR_ROUNDS = 3`,
+   configured per task at `autonomous-start` via
+   `--max-audit-repair-rounds`, persisted in `autonomous-state.json`.
+   `max_audit_repair_rounds = N` allows exactly N real repair rounds; a
+   still-blocking audit after round N enters
+   HUMAN_REQUIRED(repair_limit_reached). Resume cannot raise a persisted
+   budget.
 4. exact protocol-repair retry defaults;
+   Implementation ruling (Phase 2):
+   `DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS = 2` and
+   `DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS = 2` (initial candidate plus
+   at most 2 corrections per Audit Cycle per surface). Accounting is
+   durable per Audit Cycle in `audit/cycle-NNN/protocol-corrections.json`.
+   Exhaustion enters HUMAN_REQUIRED(audit_protocol_failed).
 5. exact HUMAN_REQUIRED persisted-state schema;
+   Implementation ruling (Phase 2): `AutonomousState.status =
+   "human_required"` plus structured `human_required_reason` (authority),
+   optional `human_required_detail`, and `human_required_at`, persisted
+   atomically in `autonomous-state.json`. `autonomous-resume` fails closed
+   on this status; no automatic recovery protocol exists in this version.
 6. exact human-verification CLI/interface;
 7. exact recovery behavior while in AUDITING or REPAIR_REQUIRED;
 8. exact project/worktree fingerprint algorithm;

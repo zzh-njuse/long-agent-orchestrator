@@ -125,10 +125,17 @@ class PhaseBFinalVerdictService:
         orchestration: PhaseBOrchestrationRunResult,
         audit_cycle: int,
         max_turns: int,
+        protocol_correction_feedback: (
+            str
+            | None
+        ) = None,
     ) -> PhaseBFinalVerdictRunResult:
         """Produce, validate, persist, and apply one final Audit Result.
 
         The caller must already hold the task-level Controller lock.
+
+        ``protocol_correction_feedback`` is supplied only on a bounded
+        correction attempt after a previous protocol-invalid candidate.
         """
 
         if (
@@ -243,6 +250,9 @@ class PhaseBFinalVerdictService:
             prompt = (
                 build_phase_b_final_verdict_prompt(
                     context=context,
+                    protocol_correction_feedback=(
+                        protocol_correction_feedback
+                    ),
                 )
             )
 

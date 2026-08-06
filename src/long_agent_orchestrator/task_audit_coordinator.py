@@ -53,6 +53,17 @@ from long_agent_orchestrator.audit_plan import (
     audit_plan_path,
     load_audit_plan,
 )
+from long_agent_orchestrator.audit_protocol_budget import (
+    DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS,
+    DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS,
+    AuditProtocolBudgetExhaustedError,
+    record_audit_result_protocol_correction,
+    record_phase_a_protocol_correction,
+)
+from long_agent_orchestrator.audit_result import (
+    AuditResultSchemaError,
+    AuditResultValidationError,
+)
 from long_agent_orchestrator.audit_result_persistence import (
     audit_result_path,
 )
@@ -63,9 +74,12 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
 from long_agent_orchestrator.phase_a_planning_service import (
+    PhaseAPlanningProtocolError,
     PhaseAPlanningService,
+    reset_phase_a_workspace,
 )
 from long_agent_orchestrator.phase_b_final_verdict_service import (
+    PhaseBFinalVerdictProtocolError,
     PhaseBFinalVerdictService,
 )
 from long_agent_orchestrator.phase_b_orchestration_service import (
@@ -190,6 +204,79 @@ def _committed_terminal_transaction(
     return terminal
 
 
+def _protocol_correction_feedback(
+    exc: BaseException,
+) -> str:
+    """Render structured Controller protocol errors for one correction.
+
+    Validation errors carry structured issues; the feedback renders them
+    mechanically so a correction attempt addresses exactly the rejection.
+    """
+
+    cause = exc.__cause__
+
+    issues = (
+        getattr(cause, "issues", None)
+        if cause is not None
+        else None
+    )
+
+    if issues:
+        lines: list[str] = []
+
+        for issue in issues:
+            line = (
+                "- type: "
+                + str(
+                    getattr(
+                        issue,
+                        "type",
+                        "unknown",
+                    )
+                )
+            )
+
+            requirement_id = getattr(
+                issue,
+                "requirement_id",
+                None,
+            )
+
+            if requirement_id:
+                line += (
+                    f"; requirement: {requirement_id}"
+                )
+
+            for attribute in (
+                "artifact_id",
+                "clauses",
+                "check_number",
+                "field_name",
+                "expected",
+                "actual",
+                "detail",
+            ):
+                value = getattr(
+                    issue,
+                    attribute,
+                    None,
+                )
+
+                if value:
+                    line += (
+                        f"; {attribute}: {value}"
+                    )
+
+            lines.append(line)
+
+        return "\n".join(lines)
+
+    if cause is not None:
+        return str(cause)
+
+    return str(exc)
+
+
 @dataclass(
     frozen=True,
 )
@@ -210,6 +297,17 @@ class TaskAuditCoordinator:
 
     final_verdict: (
         PhaseBFinalVerdictService
+    )
+
+    # Finite per-Audit-Cycle Auditor protocol correction budgets. These are
+    # independent from Development repair rounds, Development retry, API
+    # retry, and execution recovery (docs/audit-repair-loop.md §39).
+    max_phase_a_protocol_repairs: int = (
+        DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS
+    )
+
+    max_audit_result_protocol_repairs: int = (
+        DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS
     )
 
     def run(
@@ -254,6 +352,38 @@ class TaskAuditCoordinator:
             raise ValueError(
                 "phase_b_max_interactions "
                 "must be a positive integer"
+            )
+
+        if (
+            isinstance(
+                self.max_phase_a_protocol_repairs,
+                bool,
+            )
+            or not isinstance(
+                self.max_phase_a_protocol_repairs,
+                int,
+            )
+            or self.max_phase_a_protocol_repairs < 0
+        ):
+            raise ValueError(
+                "max_phase_a_protocol_repairs must "
+                "be a non-negative integer"
+            )
+
+        if (
+            isinstance(
+                self.max_audit_result_protocol_repairs,
+                bool,
+            )
+            or not isinstance(
+                self.max_audit_result_protocol_repairs,
+                int,
+            )
+            or self.max_audit_result_protocol_repairs < 0
+        ):
+            raise ValueError(
+                "max_audit_result_protocol_repairs "
+                "must be a non-negative integer"
             )
 
         task_directory = (
@@ -386,17 +516,82 @@ class TaskAuditCoordinator:
                     )
                 )
 
-            phase_a_result = (
-                self.phase_a.run(
-                    state=current_state,
-                    audit_cycle=(
-                        audit_cycle
-                    ),
-                    max_turns=(
-                        model_max_turns
-                    ),
-                )
-            )
+            phase_a_feedback: str | None = None
+
+            while True:
+                try:
+                    phase_a_result = (
+                        self.phase_a.run(
+                            state=(
+                                current_state
+                            ),
+                            audit_cycle=(
+                                audit_cycle
+                            ),
+                            max_turns=(
+                                model_max_turns
+                            ),
+                            protocol_correction_feedback=(
+                                phase_a_feedback
+                            ),
+                        )
+                    )
+                except (
+                    PhaseAPlanningProtocolError
+                ) as exc:
+                    # One durable protocol correction consumed. Protocol
+                    # retries never consume a Development repair round.
+                    record = (
+                        record_phase_a_protocol_correction(
+                            task_directory,
+                            audit_cycle=(
+                                audit_cycle
+                            ),
+                            expected_task_id=(
+                                current_state
+                                .task_id
+                            ),
+                        )
+                    )
+
+                    if (
+                        record
+                        .phase_a_protocol_corrections
+                        > self
+                        .max_phase_a_protocol_repairs
+                    ):
+                        raise (
+                            AuditProtocolBudgetExhaustedError(
+                                phase="phase_a",
+                                corrections_used=(
+                                    record
+                                    .phase_a_protocol_corrections
+                                    - 1
+                                ),
+                                max_corrections=(
+                                    self
+                                    .max_phase_a_protocol_repairs
+                                ),
+                                last_error=(
+                                    str(exc)
+                                ),
+                            )
+                        ) from exc
+
+                    reset_phase_a_workspace(
+                        task_directory,
+                        audit_cycle,
+                    )
+
+                    phase_a_feedback = (
+                        _protocol_correction_feedback(
+                            exc
+                        )
+                    )
+
+                    continue
+
+                break
 
             current_state = (
                 phase_a_result.state
@@ -502,19 +697,79 @@ class TaskAuditCoordinator:
                 "without a terminal Phase B turn"
             )
 
-        final_result = (
-            self.final_verdict.run(
-                orchestration=(
-                    orchestration
-                ),
-                audit_cycle=(
-                    audit_cycle
-                ),
-                max_turns=(
-                    model_max_turns
-                ),
-            )
-        )
+        verdict_feedback: str | None = None
+
+        while True:
+            try:
+                final_result = (
+                    self.final_verdict.run(
+                        orchestration=(
+                            orchestration
+                        ),
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                        max_turns=(
+                            model_max_turns
+                        ),
+                        protocol_correction_feedback=(
+                            verdict_feedback
+                        ),
+                    )
+                )
+            except (
+                PhaseBFinalVerdictProtocolError,
+                AuditResultSchemaError,
+                AuditResultValidationError,
+            ) as exc:
+                # One durable protocol correction consumed. Protocol
+                # retries never consume a Development repair round.
+                record = (
+                    record_audit_result_protocol_correction(
+                        task_directory,
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                        expected_task_id=(
+                            current_state
+                            .task_id
+                        ),
+                    )
+                )
+
+                if (
+                    record
+                    .audit_result_protocol_corrections
+                    > self
+                    .max_audit_result_protocol_repairs
+                ):
+                    raise (
+                        AuditProtocolBudgetExhaustedError(
+                            phase="audit_result",
+                            corrections_used=(
+                                record
+                                .audit_result_protocol_corrections
+                                - 1
+                            ),
+                            max_corrections=(
+                                self
+                                .max_audit_result_protocol_repairs
+                            ),
+                            last_error=(
+                                str(exc)
+                            ),
+                        )
+                    ) from exc
+
+                verdict_feedback = (
+                    _protocol_correction_feedback(
+                        exc
+                    )
+                )
+
+                continue
+
+            break
 
         current_state = (
             final_result.state

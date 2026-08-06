@@ -24,8 +24,12 @@ def decide_autonomous_next_action(
     """Choose the next orchestration action without causing side effects.
 
     The precedence mirrors the legacy ``_continuous_loop`` implementation.
+
+    ``human_required`` stops the loop exactly like ``completed``/``blocked``:
+    no Development, Audit, or Repair may automatically continue from the
+    HUMAN_REQUIRED macro state.
     """
-    if state.status in ("completed", "blocked"):
+    if state.status in ("completed", "blocked", "human_required"):
         return "stop"
 
     if state.status == "waiting_input":

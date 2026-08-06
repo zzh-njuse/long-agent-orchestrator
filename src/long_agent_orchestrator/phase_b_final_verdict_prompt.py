@@ -66,8 +66,27 @@ def _model_payloads(
 def build_phase_b_final_verdict_prompt(
     *,
     context: PhaseBAuditContext,
+    protocol_correction_feedback: (
+        str
+        | None
+    ) = None,
 ) -> str:
-    """Render authoritative input for one fresh final verdict invocation."""
+    """Render authoritative input for one fresh final verdict invocation.
+
+    ``protocol_correction_feedback`` is Controller-owned structured
+    protocol-error feedback supplied only on a bounded correction attempt
+    after a previous candidate Audit Result was rejected.
+    """
+
+    if (
+        protocol_correction_feedback
+        is not None
+        and not protocol_correction_feedback.strip()
+    ):
+        raise ValueError(
+            "protocol_correction_feedback must not "
+            "be blank when provided"
+        )
 
     identity = {
         "task_id": (
@@ -146,6 +165,26 @@ def build_phase_b_final_verdict_prompt(
             )
         )
     )
+
+    correction_section = ""
+
+    if protocol_correction_feedback is not None:
+        correction_section = (
+            "\n\n## Protocol correction\n"
+            "\n"
+            "Your previous candidate Audit Result was rejected by the "
+            "Controller as protocol-invalid. The structured protocol "
+            "errors are supplied below. Correct exactly these protocol "
+            "issues and resubmit a complete candidate Audit Result. Do "
+            "not change verdict semantics beyond what the authoritative "
+            "Evidence supports, and do not omit Requirements, Checks, or "
+            "contradictory Evidence.\n"
+            "\n"
+            "----- BEGIN CONTROLLER PROTOCOL ERRORS -----\n"
+            + protocol_correction_feedback.strip()
+            + "\n"
+            "----- END CONTROLLER PROTOCOL ERRORS -----\n"
+        )
 
     return (
         "You are the independent Task Auditor producing the final structured "
@@ -263,4 +302,5 @@ def build_phase_b_final_verdict_prompt(
         + _json_block(
             executions
         )
+        + correction_section
     )

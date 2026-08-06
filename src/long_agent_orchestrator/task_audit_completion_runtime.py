@@ -15,10 +15,24 @@ Current authority intentionally remains narrow:
     human_required
         -> create/reuse immutable Human Verification Request
         -> enter dedicated requirement_verification waiting-input state
+        (this is AWAITING_HUMAN_VERIFICATION, not the HUMAN_REQUIRED
+        macro state)
 
     complete
         -> mechanically revalidate Requirement State
         -> return Controller-authorized TASK_COMPLETE state
+
+Bounded autonomy is enforced here as well:
+
+    repair_required with the durable repair budget exhausted
+        -> HUMAN_REQUIRED (repair_limit_reached)
+
+    Auditor protocol budget exhausted / interaction limit / structured
+    Auditor protocol failure
+        -> HUMAN_REQUIRED (audit_protocol_failed)
+
+    Development repair planning protocol failure
+        -> HUMAN_REQUIRED (development_blocked)
 
 This module does not invoke the legacy CompletionAuditService and does not
 grant TASK_COMPLETE.
@@ -29,12 +43,42 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from long_agent_orchestrator.audit_protocol_budget import (
+    AuditProtocolBudgetExhaustedError,
+)
+from long_agent_orchestrator.audit_result import (
+    AuditResultSchemaError,
+    AuditResultValidationError,
+)
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+    HumanRequiredReason,
+)
+from long_agent_orchestrator.human_required_escalation import (
+    escalate_to_human_required,
 )
 from long_agent_orchestrator.human_verification_request import (
     HumanVerificationRequestDocument,
     create_human_verification_request,
+)
+from long_agent_orchestrator.phase_a_planning_service import (
+    PhaseAPlanningProtocolError,
+)
+from long_agent_orchestrator.phase_b_auditor_turn_service import (
+    PhaseBAuditorTurnProtocolError,
+)
+from long_agent_orchestrator.phase_b_final_verdict_service import (
+    PhaseBFinalVerdictProtocolError,
+)
+from long_agent_orchestrator.phase_b_orchestration_service import (
+    PhaseBInteractionLimitError,
+)
+from long_agent_orchestrator.repair_budget import (
+    current_repair_round,
+    repair_budget_exhausted,
+)
+from long_agent_orchestrator.repair_planning_invocation import (
+    RepairPlanningProtocolError,
 )
 from long_agent_orchestrator.repair_request import (
     RepairRequestDocument,
@@ -61,7 +105,20 @@ TaskAuditCompletionRuntimeMode = Literal[
     "repair",
     "human",
     "complete",
+    "human_required",
 ]
+
+# Structured Auditor protocol failures. None of them may escape the
+# autonomous runtime as an uncaught exception, be mapped to a product
+# Requirement failure, or fall back to the legacy completion path. They
+# fail closed through HUMAN_REQUIRED(audit_protocol_failed).
+_AUDITOR_PROTOCOL_FAILURES = (
+    PhaseAPlanningProtocolError,
+    PhaseBAuditorTurnProtocolError,
+    PhaseBFinalVerdictProtocolError,
+    AuditResultSchemaError,
+    AuditResultValidationError,
+)
 
 
 class TaskAuditCompletionRuntimeError(
@@ -87,7 +144,12 @@ class TaskAuditCompletionRuntimeResult:
 
     mode: TaskAuditCompletionRuntimeMode
 
-    coordinator: TaskAuditCoordinatorRunResult
+    # None when the escalation happened before any coordinator result
+    # existed (Auditor protocol failure / interaction limit).
+    coordinator: (
+        TaskAuditCoordinatorRunResult
+        | None
+    )
 
     decision: (
         TaskAuditRuntimeDecision
@@ -127,6 +189,15 @@ class TaskAuditCompletionRuntimeResult:
             == "repair"
         )
 
+    @property
+    def is_human_required(
+        self,
+    ) -> bool:
+        return (
+            self.mode
+            == "human_required"
+        )
+
 
 @dataclass(
     frozen=True,
@@ -138,6 +209,48 @@ class TaskAuditCompletionRuntimeService:
 
     repair_runtime: RepairRuntimeService
 
+    def _escalate_human_required(
+        self,
+        state: AutonomousState,
+        *,
+        reason: HumanRequiredReason,
+        detail: str,
+        coordinator_result: (
+            TaskAuditCoordinatorRunResult
+            | None
+        ) = None,
+        decision: (
+            TaskAuditRuntimeDecision
+            | None
+        ) = None,
+    ) -> TaskAuditCompletionRuntimeResult:
+        """Fail closed into the durable HUMAN_REQUIRED macro state.
+
+        The transition persists the state itself so the escalation is
+        durable on every call path. No Development, Audit, or Repair may
+        automatically continue from this state.
+        """
+
+        escalated = escalate_to_human_required(
+            state,
+            self.coordinator.runtime.task_directory,
+            reason=reason,
+            detail=detail,
+        )
+
+        return (
+            TaskAuditCompletionRuntimeResult(
+                state=escalated,
+                mode="human_required",
+                coordinator=(
+                    coordinator_result
+                ),
+                decision=decision,
+                repair_request=None,
+                repair_runtime=None,
+            )
+        )
+
     def run(
         self,
         *,
@@ -147,17 +260,45 @@ class TaskAuditCompletionRuntimeService:
     ) -> TaskAuditCompletionRuntimeResult:
         """Run/resume Task Audit and act only on supported runtime decisions."""
 
-        coordinator_result = (
-            self.coordinator.run(
-                state=state,
-                model_max_turns=(
-                    model_max_turns
-                ),
-                phase_b_max_interactions=(
-                    phase_b_max_interactions
-                ),
+        try:
+            coordinator_result = (
+                self.coordinator.run(
+                    state=state,
+                    model_max_turns=(
+                        model_max_turns
+                    ),
+                    phase_b_max_interactions=(
+                        phase_b_max_interactions
+                    ),
+                )
             )
-        )
+        except (
+            AuditProtocolBudgetExhaustedError,
+            PhaseBInteractionLimitError,
+        ) as exc:
+            # Bounded Auditor protocol/interaction budgets exhausted:
+            # this is an Auditor/protocol failure, never a product
+            # Requirement failure. Fail closed through HUMAN_REQUIRED.
+            return (
+                self._escalate_human_required(
+                    state,
+                    reason="audit_protocol_failed",
+                    detail=str(exc),
+                )
+            )
+        except _AUDITOR_PROTOCOL_FAILURES as exc:
+            # Structured Auditor protocol failures must not escape the
+            # autonomous runtime even outside the correction loop.
+            return (
+                self._escalate_human_required(
+                    state,
+                    reason="audit_protocol_failed",
+                    detail=(
+                        "Auditor protocol failure: "
+                        + str(exc)
+                    ),
+                )
+            )
 
         current_state = (
             coordinator_result.state
@@ -303,25 +444,103 @@ class TaskAuditCompletionRuntimeService:
                 )
             )
 
+        task_directory = (
+            self.coordinator
+            .runtime
+            .task_directory
+        )
+
+        # Controller-owned hard limit (docs/audit-repair-loop.md §37-38).
+        # max_audit_repair_rounds = N allows at most N real repair rounds.
+        # Once N rounds are durably consumed, the next blocking audit must
+        # not create another Repair Request / repair PLAN: the task
+        # escalates to HUMAN_REQUIRED(repair_limit_reached). Neither a new
+        # audit cycle nor a resume can grant additional rounds.
+        if repair_budget_exhausted(
+            task_directory=task_directory,
+            expected_task_id=(
+                current_state.task_id
+            ),
+            max_audit_repair_rounds=(
+                current_state
+                .max_audit_repair_rounds
+            ),
+        ):
+            consumed = current_repair_round(
+                task_directory=(
+                    task_directory
+                ),
+                expected_task_id=(
+                    current_state.task_id
+                ),
+            )
+
+            return (
+                self._escalate_human_required(
+                    current_state,
+                    reason="repair_limit_reached",
+                    detail=(
+                        "autonomous repair budget "
+                        "exhausted: "
+                        f"{consumed}/"
+                        f"{current_state.max_audit_repair_rounds} "
+                        "repair rounds consumed; audit "
+                        f"cycle {decision.audit_cycle} "
+                        "still blocks completion via: "
+                        + ", ".join(
+                            decision
+                            .blocking_requirement_ids
+                        )
+                    ),
+                    coordinator_result=(
+                        coordinator_result
+                    ),
+                    decision=decision,
+                )
+            )
+
         repair_request = (
             create_repair_request(
                 task_directory=(
-                    self.coordinator
-                    .runtime
-                    .task_directory
+                    task_directory
                 ),
                 decision=decision,
             )
         )
 
-        repair_result = (
-            self.repair_runtime.run(
-                state=current_state,
-                model_max_turns=(
-                    model_max_turns
-                ),
+        try:
+            repair_result = (
+                self.repair_runtime.run(
+                    state=current_state,
+                    model_max_turns=(
+                        model_max_turns
+                    ),
+                )
             )
-        )
+        except (
+            RepairPlanningProtocolError
+        ) as exc:
+            # Development-side repair planning produced a protocol-invalid
+            # plan candidate. This is not an Auditor protocol failure and
+            # must not be misreported as one; it is a Development blocker
+            # the autonomous loop cannot reliably continue past.
+            return (
+                self._escalate_human_required(
+                    current_state,
+                    reason="development_blocked",
+                    detail=(
+                        "Development repair planning "
+                        "produced a protocol-invalid "
+                        "plan candidate; autonomous "
+                        "repair cannot continue: "
+                        + str(exc)
+                    ),
+                    coordinator_result=(
+                        coordinator_result
+                    ),
+                    decision=decision,
+                )
+            )
 
         if (
             repair_result.state

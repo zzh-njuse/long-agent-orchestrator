@@ -1176,7 +1176,12 @@ Reason codes planned for HUMAN_REQUIRED include:
 - human_decision_required;
 - development_blocked.
 
-These macro states are not yet integrated into AutonomousState.
+HUMAN_REQUIRED is integrated into AutonomousState since the bounded
+autonomy phase (see Phase 3D-6 below): `status = "human_required"` carries
+the structured `human_required_reason`. The remaining conceptual macro
+states stay represented through existing status/last_stage_result
+combinations; `HUMAN_REQUIRED` is the one that required a dedicated
+durable status because routing must never automatically continue from it.
 
 ---
 
@@ -5405,3 +5410,165 @@ The complete vNext authority chain is now:
             TASK_COMPLETE
 
 This completes the core Task Auditor / Controller authority migration.
+
+---
+
+## Bounded Autonomy and Structured Human Escalation (Phase 2)
+
+The Audit -> Repair -> Re-Audit loop is bounded. Autonomous repair is not
+unbounded repair.
+
+Core invariant:
+
+    AUTONOMOUS_REPAIR != UNBOUNDED_REPAIR
+
+Every autonomous repair capability is:
+
+- Controller-owned;
+- deterministic;
+- durable;
+- finite.
+
+Models cannot raise a repair budget. Resume cannot reset a repair budget. A
+new Audit Cycle cannot bypass a repair budget. Re-planning cannot bypass a
+repair budget.
+
+### Durable HUMAN_REQUIRED macro state
+
+`AutonomousState` carries a dedicated terminal escalation status:
+
+    status = "human_required"
+
+with a structured authority field:
+
+    human_required_reason
+    human_required_detail   (free-form context only, never authority)
+    human_required_at
+
+`human_required_reason` is a validated literal:
+
+    repair_limit_reached
+    audit_protocol_failed
+    verification_environment_unavailable
+    requirement_revision_required
+    human_decision_required
+    development_blocked
+
+The state is persisted atomically in `autonomous-state.json` and survives
+save/reload/resume. Routing treats `human_required` exactly like
+`completed`/`blocked`: `decide_autonomous_next_action` returns `stop`, so
+no Development, Audit, or Repair continues automatically.
+
+HUMAN_REQUIRED is mechanically distinct from:
+
+- TASK_COMPLETE (it is not completion);
+- blocked task failure (it is not a product-failure terminal state);
+- Requirement Verification waiting (it is not `waiting_input`).
+
+`autonomous-resume` fails closed on `human_required`: it raises a
+structured error and does not continue. This version deliberately provides
+no automatic HUMAN_REQUIRED recovery protocol; resolution requires explicit
+human action on the reason code. The exit code for `human_required` is 3,
+distinct from `blocked` (2) and `waiting_input` (1).
+
+### AWAITING_HUMAN_VERIFICATION vs HUMAN_REQUIRED
+
+The existing Human Verification flow is preserved unchanged and remains a
+separate concept:
+
+    pending manual/hybrid Requirement
+        -> Human Verification Request (HVRQ)
+        -> waiting_input(requirement_verification)
+        -> autonomous-verify
+        -> Human Evidence
+        -> Requirement State
+        -> re-audit
+
+AWAITING_HUMAN_VERIFICATION means the system knows exactly which
+Requirement a human must verify. It is represented by
+`status = waiting_input` + `pending_input_type = requirement_verification`
++ `pending_human_verification_cycle`, and routing continues through
+`handle_waiting_input` after a human response.
+
+HUMAN_REQUIRED means the autonomous loop cannot reliably continue and a
+human must take over a system-level block. It never uses `waiting_input`.
+
+### max_audit_repair_rounds
+
+A Controller-owned hard limit bounds real Development repair rounds:
+
+    max_audit_repair_rounds
+
+- default `DEFAULT_MAX_AUDIT_REPAIR_ROUNDS = 3`;
+- configured at task creation via `autonomous-start
+  --max-audit-repair-rounds`;
+- persisted in `autonomous-state.json` for the task lifecycle;
+- `autonomous-resume` exposes no flag that could raise it;
+- models have no writable surface for it.
+
+`max_audit_repair_rounds = N` allows at most N real repair rounds:
+
+    Audit 1 -> Repair 1 -> Audit 2 -> ... -> Repair N -> Audit N+1
+
+If Audit N+1 still has a Required blocking Requirement, the Controller does
+not create Repair Request N+1. It escalates:
+
+    HUMAN_REQUIRED
+    human_required_reason = repair_limit_reached
+
+The consumed round count is derived from the durable immutable Repair
+Request artifacts, so it is never reset by resume, recovery, or new Audit
+Cycles. Stage-local retry, API retry, Auditor protocol correction, and
+environment recovery never consume a repair round.
+
+The Audit Cycle number remains an independent identity/sequence value and is
+never used as a repair budget; creating a new Audit Cycle cannot bypass the
+limit because enforcement happens at the post-audit repair decision.
+
+### Auditor protocol correction budgets
+
+Auditor protocol correction is bounded per Audit Cycle and is independent
+from Development repair rounds, Development retry, API retry, and execution
+recovery.
+
+    DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS = 2
+    DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS = 2
+
+(initial candidate plus at most 2 corrections per surface per Audit Cycle).
+
+Accounting is durable in:
+
+    audit/cycle-NNN/protocol-corrections.json
+
+so resume within the same Audit Cycle cannot reset it. On exhaustion the
+Coordinator raises `AuditProtocolBudgetExhaustedError`, and the completion
+runtime escalates:
+
+    HUMAN_REQUIRED
+    human_required_reason = audit_protocol_failed
+
+`PhaseBInteractionLimitError` and the structured Auditor protocol failure
+family are also fail-closed to the same escalation; none escape the runtime
+as uncaught exceptions, and none are misreported as product Requirement
+failures or routed to the legacy path.
+
+A Development-side repair-planning protocol failure escalates as:
+
+    HUMAN_REQUIRED
+    human_required_reason = development_blocked
+
+because it is a Development blocker, not an Auditor/protocol failure.
+
+### verification_environment_unavailable seam
+
+When Audit determines that a Required Requirement cannot be reliably
+verified because the necessary verification environment or capability
+remains unavailable after normal recovery, the Controller escalates through
+an explicit seam:
+
+    HUMAN_REQUIRED
+    human_required_reason = verification_environment_unavailable
+
+This phase provides the policy/state seam and the explicit call surface only.
+A later execution-environment phase supplies the real capability signals; no
+heuristic auto-detection is fabricated here.
