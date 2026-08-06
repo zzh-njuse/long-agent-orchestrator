@@ -20,13 +20,16 @@ from long_agent_orchestrator.human_input_runtime import (
     handle_waiting_input,
 )
 from long_agent_orchestrator.human_verification_runtime import (
-    HumanVerificationWaitingInputError,
     HumanVerificationWaitingResult,
     handle_human_verification_waiting_input,
 )
 from long_agent_orchestrator.plan_revision_resolution import (
     PlanRevisionResolutionResult,
     apply_plan_revision_resolution,
+)
+from long_agent_orchestrator.vnext_control_flow import (
+    persist_authoritative_completion_state,
+    resolve_requirement_verification_waiting,
 )
 
 WaitingInputHandler = Callable[..., WaitingInputResult]
@@ -91,122 +94,42 @@ def create_autonomous_runtime_action_handlers(
     def handle_waiting_input_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
-        autonomous_state = state["autonomous_state"].model_copy(deep=True)
-
+        # Requirement Verification waiting uses the shared Controller
+        # transition so the continuous loop and explicit autonomous-resume
+        # stay semantically identical. The generic Development waiting-input
+        # handler below must never see this input type.
         if (
-            autonomous_state.pending_input_type
+            state["autonomous_state"].pending_input_type
             == "requirement_verification"
         ):
-            audit_cycle = (
-                autonomous_state
-                .pending_human_verification_cycle
+            verification_resolution = (
+                resolve_requirement_verification_waiting(
+                    state["autonomous_state"],
+                    task_directory=task_directory,
+                    waiting_handler=(
+                        human_verification_waiting_handler
+                    ),
+                    save_state=save_state_handler,
+                )
             )
 
-            if audit_cycle is None:
-                autonomous_state.status = (
-                    "blocked"
-                )
-                autonomous_state.last_error = (
-                    "requirement_verification "
-                    "waiting state has no exact "
-                    "audit cycle"
-                )
-
-                save_state_handler(
-                    autonomous_state,
-                    task_directory,
-                )
-
-                return {
-                    "autonomous_state": (
-                        autonomous_state
-                    ),
-                    "reached_node": (
-                        "handle_waiting_input"
-                    ),
-                    "loop_directive": "break",
-                }
-
-            try:
-                human_result = (
-                    human_verification_waiting_handler(
-                        task_directory=(
-                            task_directory
-                        ),
-                        task_id=(
-                            autonomous_state.task_id
-                        ),
-                        audit_cycle=(
-                            audit_cycle
-                        ),
-                    )
-                )
-            except HumanVerificationWaitingInputError as exc:
-                autonomous_state.status = (
-                    "blocked"
-                )
-                autonomous_state.last_error = (
-                    "requirement_verification "
-                    f"failed: {exc}"
-                )
-
-                save_state_handler(
-                    autonomous_state,
-                    task_directory,
-                )
-
-                return {
-                    "autonomous_state": (
-                        autonomous_state
-                    ),
-                    "reached_node": (
-                        "handle_waiting_input"
-                    ),
-                    "loop_directive": "break",
-                }
-
-            if not human_result.should_continue:
-                return {
-                    "autonomous_state": (
-                        autonomous_state
-                    ),
-                    "reached_node": (
-                        "handle_waiting_input"
-                    ),
-                    "loop_directive": "break",
-                }
-
-            autonomous_state.last_decision_source = (
-                "human"
-            )
-            autonomous_state.status = "paused"
-            autonomous_state.handoff_ready = False
-            autonomous_state.last_stage_result = (
-                "plan_exhausted"
-            )
-            autonomous_state.pending_input_type = (
-                "stage_decision"
-            )
-            autonomous_state.pending_human_verification_cycle = (
-                None
-            )
-            autonomous_state.failure_kind = None
-            autonomous_state.last_error = None
-
-            save_state_handler(
-                autonomous_state,
-                task_directory,
+            loop_directive = (
+                "continue"
+                if verification_resolution.action == "resolved"
+                else "break"
             )
 
             return {
                 "autonomous_state": (
-                    autonomous_state
+                    verification_resolution.state
                 ),
                 "reached_node": (
                     "handle_waiting_input"
                 ),
-                "loop_directive": "continue",
+                "loop_directive": loop_directive,
             }
+
+        autonomous_state = state["autonomous_state"].model_copy(deep=True)
 
         result = waiting_input_handler(
             task_directory=task_directory,
@@ -374,37 +297,19 @@ def create_autonomous_runtime_action_handlers(
                 == "stage_complete"
             )
 
-            should_persist_completion_state = (
-                updated_state.status
-                == "completed"
-                and updated_state.last_stage_result
-                == "task_complete"
+            # Authoritative completion-audit outcomes (complete /
+            # Requirement Verification waiting / HUMAN_REQUIRED) are
+            # persisted through the shared Controller transition so the
+            # continuous graph and explicit autonomous-resume persist
+            # exactly the same shapes. HUMAN_REQUIRED 是 fail-closed
+            # 宏状态：升级路径本身已持久化，这里再次持久化以保持图节点的
+            # 可观察性一致；之后必须 break，不允许自动继续
+            # Development / Audit / Repair。
+            persist_authoritative_completion_state(
+                updated_state,
+                task_directory,
+                save_state=save_state_handler,
             )
-
-            should_persist_human_waiting_state = (
-                updated_state.status
-                == "waiting_input"
-                and updated_state.pending_input_type
-                == "requirement_verification"
-            )
-
-            # HUMAN_REQUIRED 是 fail-closed 宏状态。虽然升级路径本身已
-            # 持久化，这里再次持久化以保持图节点的可观察性一致；之后
-            # 必须 break，不允许自动继续 Development / Audit / Repair。
-            should_persist_human_required_state = (
-                updated_state.status
-                == "human_required"
-            )
-
-            if (
-                should_persist_completion_state
-                or should_persist_human_waiting_state
-                or should_persist_human_required_state
-            ):
-                save_state_handler(
-                    updated_state,
-                    task_directory,
-                )
 
             if (
                 updated_state.status

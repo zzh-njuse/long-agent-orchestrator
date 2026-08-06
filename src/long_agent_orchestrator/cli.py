@@ -121,6 +121,9 @@ from long_agent_orchestrator.human_verification_response import (
     load_human_verification_response,
     persist_human_verification_response,
 )
+from long_agent_orchestrator.human_verification_runtime import (
+    handle_human_verification_waiting_input,
+)
 from long_agent_orchestrator.phase_a_planning_service import (
     PhaseAPlanningService,
 )
@@ -189,6 +192,10 @@ from long_agent_orchestrator.verification import (
     load_verification_result,
     run_verification_commands,
     save_verification_result,
+)
+from long_agent_orchestrator.vnext_control_flow import (
+    persist_authoritative_completion_state,
+    resolve_requirement_verification_waiting,
 )
 
 _GIT_TIMEOUT_SECONDS = 30
@@ -2437,16 +2444,29 @@ def _run_autonomous_resume(
     # HUMAN_REQUIRED fail closed：autonomous-resume 不得自动继续
     # Development / Audit / Repair。当前版本不提供“解决
     # HUMAN_REQUIRED”的自动恢复协议；需要显式的人工动作。
+    #
+    # 退出码必须与 continuous graph 的 stop 语义一致：human_required 使用
+    # 独立退出码 3（docs/task-audit-runtime-foundation.md Part VIII），区别
+    # 于 blocked=2 与 waiting_input=1。这里不得抛普通 ValueError（会被
+    # main() 归一成 2），否则入口不同导致同一 durable 状态呈现不同的
+    # fail-closed 语义。
     if existing.status == "human_required":
-        raise ValueError(
-            "Cannot resume task in status 'human_required': the "
+        _print_autonomous_outcome(
+            existing,
+            json_output=arguments.json_output,
+            task_directory=task_directory,
+        )
+        print(
+            "long-agent: Cannot resume task in status 'human_required': the "
             "autonomous loop has escalated to HUMAN_REQUIRED with "
             "reason '"
             + str(existing.human_required_reason or "unknown")
             + "'. Autonomous continuation is not permitted; explicit "
             "human action is required (no automatic recovery protocol "
-            "exists in this version)."
+            "exists in this version).",
+            file=sys.stderr,
         )
+        return _autonomous_exit_code(existing)
 
     if existing.status not in ("paused", "running", "blocked", "waiting_input"):
         raise ValueError(
@@ -2628,6 +2648,56 @@ def _run_autonomous_resume(
             )
             return _autonomous_exit_code(state)
 
+        # ── Requirement Verification waiting（专用 HVRQ 语义）──
+        # 合法的 requirement_verification waiting 绝不能进入 generic
+        # handle_waiting_input：后者只认识 pending-human-input.json，会把
+        # 合法 HVRQ 等待判成 corrupted/blocked，或误用无关的 Development
+        # 人工回答。这里复用与 continuous graph 完全相同的统一 Controller
+        # transition：
+        #   waiting  -> 保持合法等待（不 blocked、不 corrupted、不伪造回答）
+        #   blocked  -> 结构化失败（缺少 audit cycle / response 应用失败）
+        #   resolved -> Human Evidence 已应用、Requirement State 已更新，
+        #               状态转入 plan_exhausted，随后走 completion audit
+        #               re-audit（与 continuous 路径等价）。
+        if (
+            existing.status == "waiting_input"
+            and existing.pending_input_type == "requirement_verification"
+        ):
+            verification_resolution = (
+                resolve_requirement_verification_waiting(
+                    existing,
+                    task_directory=task_directory,
+                    waiting_handler=(
+                        handle_human_verification_waiting_input
+                    ),
+                )
+            )
+
+            if verification_resolution.action == "waiting":
+                # 尚未提交 autonomous-verify response：保持合法等待。
+                _print_autonomous_outcome(
+                    verification_resolution.state,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(
+                    verification_resolution.state
+                )
+
+            existing = verification_resolution.state
+
+            if verification_resolution.action == "blocked":
+                _print_autonomous_outcome(
+                    existing,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(existing)
+
+            # resolved：state 已持久化为 paused + plan_exhausted。
+            # 不返回：继续向下进入 completion audit seam 进行 re-audit，
+            # 与 continuous graph 的 continue -> run_completion_audit 等价。
+
         # ── 先处理 waiting_input ──
         if existing.status == "waiting_input":
             result = handle_waiting_input(
@@ -2804,6 +2874,19 @@ def _run_autonomous_resume(
                 claude_executable=claude_executable,
                 max_turns=max_turns,
                 human_wait_minutes=human_wait_minutes,
+            )
+            # Completion Authority / Requirement Verification waiting /
+            # HUMAN_REQUIRED 的权威结果必须在这里 durable 持久化，语义与
+            # continuous graph 的 run_completion_audit 节点完全一致。缺少
+            # 这一步时，non-continuous 入口只返回结果但不保存 state：
+            # complete 会在下一次 resume 丢失，requirement_verification
+            # waiting 会退回 plan_exhausted 并重复 bootstrap audit cycle。
+            # repair 结果已由 route_committed_repair_plan 持久化，
+            # HUMAN_REQUIRED 已由 escalate_to_human_required 持久化；此调用
+            # 对它们是幂等的。
+            persist_authoritative_completion_state(
+                state,
+                task_directory,
             )
             if continuous and state.status == "waiting_input":
                 state = _continuous_loop(

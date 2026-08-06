@@ -562,7 +562,10 @@ def test_autonomous_resume_rejects_human_required(
 
     captured = capsys.readouterr()
 
-    assert exit_code == 2
+    # HUMAN_REQUIRED fail-closed exit code is 3 (distinct from blocked=2
+    # and waiting_input=1), identical to _autonomous_exit_code and to the
+    # continuous graph stop semantics.
+    assert exit_code == 3
     assert "human_required" in captured.err
     assert "repair_limit_reached" in captured.err
 
