@@ -367,7 +367,19 @@ File discovery is based on the equivalent of:
     git ls-files -z
     git ls-files --others --exclude-standard -z
 
-Controller-owned paths such as .agent are excluded.
+Development and Controller control-plane paths are excluded by the
+centralized Audit Product View exclusion policy
+(`src/long_agent_orchestrator/audit_product_view_exclusion.py`):
+
+- `.agent` — Controller-owned runtime state;
+- `docs/agent` — the Development control plane defined by the structured
+  stage protocol (TASK.md, PLAN.json, HANDOFF.md, DECISIONS.md,
+  STAGE_RESULT.json, and similar control documents).
+
+Matching is deterministic and full-path-component based, so similarly named
+product paths such as `docs/agent-guide.md` remain visible, while every
+nested child of an excluded directory is excluded. A symlink whose literal
+target normalizes into an excluded path is excluded as well.
 
 Git metadata under .git is not included.
 

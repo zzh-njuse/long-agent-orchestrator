@@ -8,7 +8,8 @@ The snapshot includes:
 - current HEAD identity;
 - existing tracked worktree files;
 - untracked, non-ignored files;
-- deterministic Controller-owned exclusions.
+- the centralized Audit Product View exclusion policy (Development and
+  Controller control-plane artifacts never enter the auditable surface).
 
 Regular files are fingerprinted from exact bytes. Symlinks are fingerprinted
 from their link-target bytes and never by following the target.
@@ -37,6 +38,10 @@ from pydantic import (
     model_validator,
 )
 
+from long_agent_orchestrator.audit_product_view_exclusion import (
+    is_excluded_audit_product_view_path,
+    is_excluded_audit_product_view_symlink,
+)
 from long_agent_orchestrator.runtime_json import (
     RuntimeJsonError,
     atomic_write_json,
@@ -57,11 +62,10 @@ _SNAPSHOT_RE = re.compile(
 )
 _SHA256_PATTERN = r"^sha256:[0-9a-f]{64}$"
 
-# Controller-owned operational state must not become part of the product
-# snapshot even if Git reports it.
-_EXCLUDED_ROOTS = frozenset({
-    ".agent",
-})
+# Development and Controller control-plane artifacts must never become part
+# of the auditable product snapshot even if Git reports them. The exact
+# excluded path sequences are defined once in the centralized Audit Product
+# View exclusion policy.
 
 ProjectFileKind = Literal[
     "file",
@@ -488,18 +492,19 @@ def _validate_manifest_path(
         )
 
 
-def _is_excluded(
+def _symlink_target_text(
+    absolute: Path,
     path: str,
-) -> bool:
-    pure = PurePosixPath(path)
-
-    if not pure.parts:
-        return False
-
-    return (
-        pure.parts[0]
-        in _EXCLUDED_ROOTS
-    )
+) -> str:
+    try:
+        return os.readlink(
+            absolute
+        )
+    except OSError as exc:
+        raise ProjectSnapshotPathError(
+            "cannot read symlink target for "
+            f"exclusion classification: {path}: {exc}"
+        ) from exc
 
 
 def _discover_paths(
@@ -694,7 +699,11 @@ def _capture_repository_state(
     for path in sorted(
         tracked | untracked
     ):
-        if _is_excluded(path):
+        if (
+            is_excluded_audit_product_view_path(
+                path
+            )
+        ):
             continue
 
         entry = _snapshot_entry(
@@ -705,8 +714,27 @@ def _capture_repository_state(
             ),
         )
 
-        if entry is not None:
-            entries.append(entry)
+        if entry is None:
+            continue
+
+        if entry.kind == "symlink":
+            # A link whose target lands inside the excluded control plane
+            # would expose hidden control artifacts, so it never enters the
+            # auditable product surface either.
+            target = _symlink_target_text(
+                root / Path(path),
+                path,
+            )
+
+            if (
+                is_excluded_audit_product_view_symlink(
+                    path=path,
+                    target=target,
+                )
+            ):
+                continue
+
+        entries.append(entry)
 
     ending_head = _head_commit(root)
 

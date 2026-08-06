@@ -351,6 +351,7 @@ def test_prompt_explicitly_excludes_development_authority(
     )
 
     for artifact in (
+        "TASK.md",
         "PLAN.json",
         "HANDOFF.md",
         "STAGE_RESULT.json",
@@ -359,9 +360,16 @@ def test_prompt_explicitly_excludes_development_authority(
     ):
         assert artifact in prompt
 
+    # The prompt must describe the mechanical boundary, not merely ask the
+    # Auditor to ignore control artifacts.
     assert (
-        "Do not inspect or use "
-        "Development-control artifacts"
+        "mechanically removed Development "
+        "and Controller control-plane artifacts"
+        in prompt
+    )
+
+    assert (
+        "sole semantic authority"
         in prompt
     )
 

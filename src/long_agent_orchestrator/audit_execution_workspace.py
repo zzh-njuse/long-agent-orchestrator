@@ -6,6 +6,8 @@ It deliberately does not execute commands and does not claim to be an operating
 system sandbox. Its responsibility is narrower:
 
 - materialize only files represented by the current Project Snapshot;
+- fail closed if the Snapshot violates the centralized Audit Product View
+  exclusion policy (Development/Controller control-plane artifacts);
 - never hardlink ordinary product files into the execution workspace;
 - preserve safe repository-internal relative symlinks;
 - reject symlinks that could escape the disposable workspace;
@@ -26,6 +28,10 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from long_agent_orchestrator.audit_product_view_exclusion import (
+    is_excluded_audit_product_view_path,
+    is_excluded_audit_product_view_symlink,
+)
 from long_agent_orchestrator.audit_runtime import (
     audit_cycle_directory,
 )
@@ -443,6 +449,15 @@ def _copy_symlink(
             f"symlink does not match Project Snapshot: {entry.path}"
         )
 
+    if is_excluded_audit_product_view_symlink(
+        path=entry.path,
+        target=target,
+    ):
+        raise AuditExecutionWorkspacePathError(
+            "Snapshot symlink target violates the Audit Product View "
+            f"exclusion policy: {entry.path} -> {target}"
+        )
+
     if not _symlink_target_is_safe(
         destination=destination,
         workspace=workspace,
@@ -623,6 +638,18 @@ def materialize_audit_execution_workspace(
 
     try:
         for entry in snapshot_before.files:
+            # Defense in depth: the centralized Audit Product View exclusion
+            # policy is already enforced during snapshot capture. A manifest
+            # that still names excluded control-plane content is never
+            # materialized into an Auditor-facing workspace.
+            if is_excluded_audit_product_view_path(
+                entry.path
+            ):
+                raise AuditExecutionWorkspacePathError(
+                    "Project Snapshot entry violates the Audit Product "
+                    f"View exclusion policy: {entry.path}"
+                )
+
             source = _source_entry_path(
                 repository=repository,
                 entry=entry,
