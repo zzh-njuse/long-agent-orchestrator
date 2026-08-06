@@ -2,6 +2,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from long_agent_orchestrator.audit_runtime import (
+    VNextCompletionBarrierError,
+    vnext_completion_barrier_active,
+)
 from long_agent_orchestrator.autonomous_invocation import (
     AutonomousInvocationService,
 )
@@ -26,6 +30,7 @@ from long_agent_orchestrator.stage_result import (
 )
 from long_agent_orchestrator.stage_runner import (
     NO_MARKER_RESULT,
+    STAGE_COMPLETE_RESULT,
     StageResult,
     resolve_stage_result_from_json,
     update_state_after_stage,
@@ -114,6 +119,34 @@ def _structured_stage_result_contract(
         "13. Continue updating HANDOFF.md and DECISIONS.md according to the "
         "stage guardrails; those documents remain human-readable handoff "
         "records, but they do not replace this JSON file.\n"
+    )
+
+
+def _vnext_completion_authority_contract() -> str:
+    """vNext 任务共享的完成权限约束文本。
+
+    仅当任务存在显式激活的 authoritative Requirement Revision 时追加。
+    它与机械屏障配套：STAGE_RESULT.json 中的 task_complete 在 vNext
+    任务中只是开发完成候选，绝不授予 TASK_COMPLETE。
+    """
+
+    return (
+        "## vNext Completion Authority (REQUIRED)\n"
+        "\n"
+        "This task runs under an explicitly activated authoritative "
+        "Requirement Revision.\n"
+        "\n"
+        "STAGE_RESULT.json outcome task_complete is a development-completion "
+        "claim only: it marks the current persistent PLAN stage complete and "
+        "requests the Controller completion audit. It never grants "
+        "TASK_COMPLETE.\n"
+        "\n"
+        "Final TASK_COMPLETE is granted exclusively by the Controller chain: "
+        "Task Audit -> Requirement State -> Verified Gate -> Controller "
+        "Completion Authority.\n"
+        "\n"
+        "Do not claim final task completion authority in HANDOFF.md, "
+        "DECISIONS.md, STAGE_RESULT.json summaries, or response text.\n"
     )
 
 
@@ -228,6 +261,34 @@ class StageExecutionService:
         task_directory = runtime.task_directory
         repository_path = runtime.repository_path
 
+        # vNext completion barrier: with an explicitly activated Requirement
+        # Revision, legacy task_complete authority is disabled for every call
+        # kind. A malformed pointer or broken revision stops the task here,
+        # before any Claude invocation, instead of falling back to legacy.
+        try:
+            vnext_completion_barrier = (
+                vnext_completion_barrier_active(
+                    task_directory=task_directory,
+                )
+            )
+        except VNextCompletionBarrierError as exc:
+            state.status = "blocked"
+            state.handoff_ready = False
+            state.failure_kind = (
+                "requirement_revision_invalid"
+            )
+            state.last_stage_result = (
+                "requirement_revision_invalid"
+            )
+            state.last_error = (
+                f"vNext completion barrier failure: {exc}"
+            )[:500]
+            save_autonomous_state(
+                state,
+                task_directory,
+            )
+            raise
+
         expected_stage_number = state.stage_count + 1
         stage_result_snapshot = take_stage_result_snapshot(
             repository_path
@@ -245,6 +306,11 @@ class StageExecutionService:
                     ),
                 )
             )
+
+            if vnext_completion_barrier:
+                stage_prompt_parts.append(
+                    _vnext_completion_authority_contract()
+                )
 
         if (
             append_stage_result_contract
@@ -459,6 +525,17 @@ class StageExecutionService:
                 + " A fresh-session finalizer will inspect "
                 "and close the stage."
             )
+
+        # vNext barrier: Development / finalizer task_complete is a PLAN
+        # completion candidate only. Downgrade it before any state write so
+        # AutonomousState.status can never become "completed" from a model
+        # claim; the persistent-plan runtime then routes an exhausted PLAN to
+        # the Controller completion audit seam.
+        if (
+            vnext_completion_barrier
+            and stage_result.is_task_complete
+        ):
+            stage_result = STAGE_COMPLETE_RESULT
 
         update_state_after_stage(
             state,

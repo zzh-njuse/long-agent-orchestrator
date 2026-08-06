@@ -40,6 +40,7 @@ from long_agent_orchestrator.project_snapshot import (
     create_project_snapshot,
 )
 from long_agent_orchestrator.requirement_revision import (
+    RequirementRevisionError,
     RequirementRevisionManifest,
     load_requirement_revision,
     parse_frozen_requirement_revision,
@@ -260,6 +261,64 @@ def activate_requirement_revision(
     )
 
     return pointer
+
+
+class VNextCompletionBarrierError(
+    AuditRuntimeError
+):
+    """The vNext completion barrier cannot be evaluated safely.
+
+    An active.json pointer exists but is malformed, or the revision it
+    references is missing/broken. Neither legacy completion semantics nor
+    further Development may proceed; the task must stop explicitly.
+    """
+
+
+def vnext_completion_barrier_active(
+    *,
+    task_directory: Path,
+) -> bool:
+    """Decide whether legacy task_complete authority is disabled.
+
+    Semantics:
+
+    - no active.json
+        -> False (legacy task);
+    - active.json loads and its frozen revision passes integrity checks
+        -> True (vNext task; task_complete is a completion candidate only);
+    - active.json malformed / referenced revision missing / integrity failure
+        -> raise VNextCompletionBarrierError. The caller must stop the task
+           explicitly; it must not fall back to legacy semantics and must not
+           continue Development.
+    """
+
+    path = active_requirement_revision_path(
+        task_directory
+    )
+
+    if not path.exists():
+        return False
+
+    try:
+        active = load_active_requirement_revision(
+            task_directory=task_directory
+        )
+    except (
+        AuditRuntimeError,
+        RequirementRevisionError,
+    ) as exc:
+        raise VNextCompletionBarrierError(
+            "active Requirement Revision pointer is "
+            "present but invalid; refusing legacy "
+            f"completion semantics: {exc}"
+        ) from exc
+
+    if active is None:
+        # Unreachable given the exists() check above; preserved so the
+        # legacy/vNext decision always comes from one loader.
+        return False
+
+    return True
 
 
 def load_active_requirement_revision(

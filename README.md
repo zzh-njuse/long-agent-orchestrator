@@ -109,6 +109,38 @@ The feature is opt-in so existing autonomous tasks retain their previous
 behavior. Once enabled at `autonomous-start`, all later resumes use the
 persisted plan automatically.
 
+## vNext authoritative-requirement start
+
+`autonomous-start` distinguishes two start modes:
+
+- **Legacy start** (no `--requirement-file`): a valid `task_complete`
+  STAGE_RESULT may still represent whole-task completion, as above.
+- **vNext authoritative-requirement start**
+  (`--requirement-file REPO_RELATIVE_PATH`, repeatable): the human operator
+  explicitly declares authoritative Requirement Markdown files. Before
+  Development begins, the Controller validates the Requirement Contract,
+  creates an immutable Requirement Revision (`REQREV-000001`), and
+  explicitly activates it, bound to the task runtime directory. Any
+  validation failure stops the start before any Claude invocation.
+
+Under an active Requirement Revision, `PLAN_COMPLETE != TASK_COMPLETE`.
+Development and structured-finalizer `task_complete` claims are
+PLAN-completion candidates only: they never set the task status to
+`completed`. The only legal completion chain is:
+
+```text
+PLAN_COMPLETE
+→ Task Audit
+→ Requirement State
+→ Verified Gate
+→ Controller Completion Authority
+→ TASK_COMPLETE
+```
+
+A task without an explicitly activated revision keeps legacy semantics; the
+active revision is always read from the explicit pointer and is never
+inferred from revision numbers or file timestamps.
+
 ## Stage protocol
 
 Each normal Development Claude invocation represents at most one development stage.

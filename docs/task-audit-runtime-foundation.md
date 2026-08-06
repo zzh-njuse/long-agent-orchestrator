@@ -45,7 +45,14 @@ The vNext architecture introduces an independent Requirement-based Task Audit
 before final task completion authority is eventually granted.
 
 Phase 1 and Phase 2 implement the runtime foundation for that future audit.
-They do not yet replace the existing task_complete path.
+
+Legacy tasks (no explicitly activated Requirement Revision) keep the existing
+`task_complete` completion path unchanged. For vNext tasks started with
+explicitly declared authoritative Requirement files, the legacy
+`task_complete` authority is mechanically closed: Development and
+structured-finalizer completion claims are PLAN-completion candidates only,
+and final completion is granted exclusively by the Controller completion
+chain below.
 
 ---
 
@@ -81,6 +88,18 @@ Activation requires an explicit operation.
 
 This prevents an unconfirmed Requirement revision from silently changing the
 meaning of an autonomous task.
+
+The production surface for this explicit operation is the vNext
+authoritative-requirement start: the human supplies one or more
+repository-relative Requirement files to `autonomous-start
+(--requirement-file)`. The Controller interprets that as explicit human
+start intent, validates the Requirement Contract, creates the immutable
+revision, and immediately activates it before Development begins.
+
+"Freezing at task start" and "activation must be explicit" therefore
+describe the same mechanical sequence: the human declares the files once at
+start, and the Controller performs create → explicit activate. The
+Controller never selects an active revision by inference afterwards.
 
 ### Audit identity is mechanical
 
@@ -955,37 +974,43 @@ loop yet.
 
 ### New TASK_COMPLETE authority
 
-The existing Completion Audit can still produce the old task_complete result.
+For legacy tasks (no active Requirement Revision), the existing Completion
+Audit can still produce the old task_complete result.
 
-The new Requirement State does not yet control autonomous task completion.
-
-This is intentional.
-
-Phase 1 and Phase 2 establish the foundation first.
+For vNext tasks (explicitly activated Requirement Revision), Requirement
+State controls autonomous task completion: the legacy task_complete
+authority is mechanically closed at the stage-execution seam, and the
+Controller Completion Authority is the only writer of the completed task
+status.
 
 ---
 
-## Current Temporary Completion Semantics
+## Current Completion Semantics
 
 The current system is in a migration state.
 
-For legacy tasks, behavior is intentionally unchanged.
+For legacy tasks, behavior is intentionally unchanged: a valid
+`task_complete` STAGE_RESULT may close the whole task, and the legacy
+Completion Audit may grant completion after an exhausted PLAN.
 
-For vNext tasks, the new audit runtime is created before the existing
-Completion Audit, but the existing Completion Audit still retains final
-completion authority.
-
-Therefore the current temporary flow is:
+For vNext tasks, Development and structured-finalizer `task_complete` claims
+are PLAN-completion candidates only. The enforced flow is:
 
     PLAN_COMPLETE
         ↓
-    vNext audit runtime bootstrap
+    plan_exhausted → completion audit seam
         ↓
-    legacy Completion Audit
+    vNext Task Audit (Phase A / Phase B / Final Verdict)
         ↓
-    legacy task_complete may still occur
+    Verified Gate
+        ↓
+    Controller Completion Authority (revalidates Requirement State)
+        ↓
+    TASK_COMPLETE
 
-This must not be confused with the final architecture.
+The legacy Completion Audit is not reachable once a Requirement Revision is
+active; a malformed active pointer fails closed instead of falling back to
+legacy semantics.
 
 The target architecture remains:
 

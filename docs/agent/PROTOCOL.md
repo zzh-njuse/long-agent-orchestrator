@@ -88,6 +88,24 @@ audits do not consume the normal development `max_stages` count.
 The persistent plan is opt-in for new tasks and remains enabled automatically
 on resume. Legacy tasks without it keep the existing stage protocol.
 
+### vNext completion authority
+
+When the task was started with explicitly declared authoritative Requirement
+files (`autonomous-start --requirement-file ...`) an immutable Requirement
+Revision is frozen and explicitly activated before Development begins. Under
+an active Requirement Revision the semantics above change in exactly one way:
+
+- Development or structured-finalizer `task_complete` never grants
+  `TASK_COMPLETE`. It is mechanically treated as a PLAN-completion
+  candidate: with unfinished stages it behaves as `stage_complete`; when
+  every stage is complete it routes to the completion audit seam
+  (`plan_exhausted`).
+- Final completion is granted only by the Controller chain: Task Audit →
+  Requirement State → Verified Gate → Controller Completion Authority.
+
+Legacy tasks (no active Requirement Revision) keep the original
+`task_complete` whole-task semantics described above.
+
 ## 2. One invocation, one stage
 
 A normal Claude invocation performs at most one development stage.
@@ -162,6 +180,10 @@ task_complete
 
 Use `task_complete` only when the entire original task is finished and
 verified.
+
+Under an active vNext Requirement Revision, `task_complete` is only a
+development-completion claim: it requests the Controller completion audit and
+never grants `TASK_COMPLETE` (see "vNext completion authority" above).
 
 ### `summary`
 
@@ -477,8 +499,14 @@ valid stage_complete + no human_request
 valid stage_complete + human_request
 → waiting_input
 
-valid task_complete
+valid task_complete (legacy task: no active Requirement Revision)
 → completed
+
+valid task_complete (vNext task: active Requirement Revision)
+→ mechanically downgraded to a PLAN-completion candidate
+→ last stage complete: plan_exhausted → Controller completion audit seam
+→ earlier stage: continue with the next dependency-ready plan stage
+→ TASK_COMPLETE only via Task Audit → Verified Gate → Completion Authority
 
 valid structured result + invalid handoff
 → paused + handoff_invalid

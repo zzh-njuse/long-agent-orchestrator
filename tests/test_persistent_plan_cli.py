@@ -154,54 +154,10 @@ JSON
     return script
 
 
-def test_persistent_plan_drives_fresh_stage_sessions(tmp_path: Path) -> None:
-    repository = tmp_path / "repo"
-    _repo(repository)
-    state_root = tmp_path / "state"
-    fake = _fake_claude(tmp_path)
-
-    exit_code = main(
-        [
-            "autonomous-start",
-            "--task-id",
-            "planned-task",
-            "--repository",
-            str(repository),
-            "--description",
-            "Implement the planned feature",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(fake),
-            "--persistent-plan",
-            "--continuous",
-            "--max-stages",
-            "3",
-        ]
-    )
-
-    assert exit_code == 0
-    plan = load_autonomous_plan(repository, expected_task_id="planned-task")
-    assert [stage.status for stage in plan.stages] == ["completed", "completed"]
-    assert [stage.attempts for stage in plan.stages] == [1, 1]
-    assert plan.stages[1].title == "Integration"
-    assert plan.stages[1].objective == "Integrate and verify"
-
-    state = load_autonomous_state(_task_directory(state_root, "planned-task"))
-    assert state is not None
-    assert state.status == "completed"
-    assert state.plan_required is True
-    assert state.completed_plan_stages == 2
-    assert state.plan_stage_count == 2
-    assert state.current_plan_stage_id is None
-    assert state.segment_count == 2
-
-    prompts = (tmp_path / "prompts.txt").read_text(encoding="utf-8")
-    assert "Persistent Autonomous Plan (REQUIRED)" in prompts
-    assert "Stage ID: stage-002" in prompts
-
-
 def test_premature_task_complete_is_downgraded(tmp_path: Path) -> None:
+    # Legacy-context behavior (no active Requirement Revision); the same
+    # premature claim under an active revision is covered by
+    # tests/test_vnext_completion_authority.py.
     repository = tmp_path / "repo"
     _repo(repository)
     state_root = tmp_path / "state"
@@ -239,88 +195,164 @@ def test_premature_task_complete_is_downgraded(tmp_path: Path) -> None:
     assert plan.stages[1].status == "pending"
 
 
-def test_completed_plan_runs_fresh_completion_audit(tmp_path: Path) -> None:
-    repository = tmp_path / "repo"
-    _repo(repository)
-    state_root = tmp_path / "state"
-    fake = _fake_claude(tmp_path, require_completion_audit=True)
+class TestLegacyNonVNextCompletionSemantics:
+    """LEGACY CONTEXT: these tasks have no active Requirement Revision.
 
-    exit_code = main(
-        [
-            "autonomous-start",
+    They pin the historical semantics in which a Development/Finalizer
+    task_complete (or a legacy completion audit) may close the whole task.
+    They must never be read as protecting vNext behavior: under an active
+    Requirement Revision the same claims are PLAN-completion candidates
+    only (see tests/test_vnext_completion_authority.py).
+    """
+
+    def test_persistent_plan_drives_fresh_stage_sessions(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        repository = tmp_path / "repo"
+        _repo(repository)
+        state_root = tmp_path / "state"
+        fake = _fake_claude(tmp_path)
+
+        exit_code = main(
+            [
+                "autonomous-start",
+                "--task-id",
+                "planned-task",
+                "--repository",
+                str(repository),
+                "--description",
+                "Implement the planned feature",
+                "--state-root",
+                str(state_root),
+                "--claude-executable",
+                str(fake),
+                "--persistent-plan",
+                "--continuous",
+                "--max-stages",
+                "3",
+            ]
+        )
+
+        assert exit_code == 0
+        plan = load_autonomous_plan(
+            repository,
+            expected_task_id="planned-task",
+        )
+        assert [stage.status for stage in plan.stages] == [
+            "completed",
+            "completed",
+        ]
+        assert [stage.attempts for stage in plan.stages] == [1, 1]
+        assert plan.stages[1].title == "Integration"
+        assert plan.stages[1].objective == "Integrate and verify"
+
+        state = load_autonomous_state(
+            _task_directory(state_root, "planned-task")
+        )
+        assert state is not None
+        # Legacy completion: final-stage task_complete closes the task.
+        assert state.status == "completed"
+        assert state.plan_required is True
+        assert state.completed_plan_stages == 2
+        assert state.plan_stage_count == 2
+        assert state.current_plan_stage_id is None
+        assert state.segment_count == 2
+
+        prompts = (tmp_path / "prompts.txt").read_text(encoding="utf-8")
+        assert "Persistent Autonomous Plan (REQUIRED)" in prompts
+        assert "Stage ID: stage-002" in prompts
+
+    def test_completed_plan_runs_fresh_completion_audit(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        repository = tmp_path / "repo"
+        _repo(repository)
+        state_root = tmp_path / "state"
+        fake = _fake_claude(tmp_path, require_completion_audit=True)
+
+        exit_code = main(
+            [
+                "autonomous-start",
+                "--task-id",
+                "planned-task",
+                "--repository",
+                str(repository),
+                "--description",
+                "Implement the planned feature",
+                "--state-root",
+                str(state_root),
+                "--claude-executable",
+                str(fake),
+                "--persistent-plan",
+                "--continuous",
+                "--max-stages",
+                "2",
+            ]
+        )
+
+        assert exit_code == 0
+        state = load_autonomous_state(
+            _task_directory(state_root, "planned-task")
+        )
+        assert state is not None
+        # Legacy completion: the legacy completion audit may grant
+        # task_complete for tasks without an active revision.
+        assert state.status == "completed"
+        assert state.segment_count == 3
+        assert state.stage_count == 3
+        assert state.last_completion_audit_session_id == "plan-session-3"
+
+        prompts = (tmp_path / "prompts.txt").read_text(encoding="utf-8")
+        assert "Completion Audit Protocol" in prompts
+        assert "Do NOT create new PLAN.json stages" in prompts
+
+    def test_resume_runs_completion_audit_for_exhausted_plan(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        repository = tmp_path / "repo"
+        _repo(repository)
+        state_root = tmp_path / "state"
+        fake = _fake_claude(tmp_path, require_completion_audit=True)
+        common = [
             "--task-id",
             "planned-task",
-            "--repository",
-            str(repository),
-            "--description",
-            "Implement the planned feature",
             "--state-root",
             str(state_root),
             "--claude-executable",
             str(fake),
-            "--persistent-plan",
-            "--continuous",
-            "--max-stages",
-            "2",
         ]
-    )
 
-    assert exit_code == 0
-    state = load_autonomous_state(_task_directory(state_root, "planned-task"))
-    assert state is not None
-    assert state.status == "completed"
-    assert state.segment_count == 3
-    assert state.stage_count == 3
-    assert state.last_completion_audit_session_id == "plan-session-3"
+        start_exit = main(
+            [
+                "autonomous-start",
+                *common,
+                "--repository",
+                str(repository),
+                "--description",
+                "Implement the planned feature",
+                "--persistent-plan",
+            ]
+        )
+        assert start_exit == 1
 
-    prompts = (tmp_path / "prompts.txt").read_text(encoding="utf-8")
-    assert "Completion Audit Protocol" in prompts
-    assert "Do NOT create new PLAN.json stages" in prompts
+        stage_two_exit = main(["autonomous-resume", *common])
+        assert stage_two_exit == 1
+        exhausted = load_autonomous_state(
+            _task_directory(state_root, "planned-task")
+        )
+        assert exhausted is not None
+        assert exhausted.last_stage_result == "plan_exhausted"
 
-
-def test_resume_runs_completion_audit_for_exhausted_plan(
-    tmp_path: Path,
-) -> None:
-    repository = tmp_path / "repo"
-    _repo(repository)
-    state_root = tmp_path / "state"
-    fake = _fake_claude(tmp_path, require_completion_audit=True)
-    common = [
-        "--task-id",
-        "planned-task",
-        "--state-root",
-        str(state_root),
-        "--claude-executable",
-        str(fake),
-    ]
-
-    start_exit = main(
-        [
-            "autonomous-start",
-            *common,
-            "--repository",
-            str(repository),
-            "--description",
-            "Implement the planned feature",
-            "--persistent-plan",
-        ]
-    )
-    assert start_exit == 1
-
-    stage_two_exit = main(["autonomous-resume", *common])
-    assert stage_two_exit == 1
-    exhausted = load_autonomous_state(
-        _task_directory(state_root, "planned-task")
-    )
-    assert exhausted is not None
-    assert exhausted.last_stage_result == "plan_exhausted"
-
-    audit_exit = main(["autonomous-resume", *common])
-    assert audit_exit == 0
-    completed = load_autonomous_state(
-        _task_directory(state_root, "planned-task")
-    )
-    assert completed is not None
-    assert completed.status == "completed"
-    assert completed.segment_count == 3
-    assert completed.last_completion_audit_session_id == "plan-session-3"
+        audit_exit = main(["autonomous-resume", *common])
+        assert audit_exit == 0
+        completed = load_autonomous_state(
+            _task_directory(state_root, "planned-task")
+        )
+        assert completed is not None
+        # Legacy completion via the legacy completion audit on resume.
+        assert completed.status == "completed"
+        assert completed.segment_count == 3
+        assert completed.last_completion_audit_session_id == "plan-session-3"

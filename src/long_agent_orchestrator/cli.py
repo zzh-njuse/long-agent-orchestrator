@@ -148,6 +148,10 @@ from long_agent_orchestrator.repair_planning_invocation import (
 from long_agent_orchestrator.repair_runtime_service import (
     RepairRuntimeService,
 )
+from long_agent_orchestrator.requirement_bootstrap import (
+    RequirementBootstrapError,
+    bootstrap_authoritative_requirement_revision,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
 )
@@ -2080,6 +2084,19 @@ def _run_autonomous_start(
     )
     persistent_plan = getattr(arguments, "persistent_plan", False)
 
+    # vNext authoritative-requirement start: one or more repository-relative
+    # Requirement Markdown files explicitly supplied by the human operator.
+    # This is the only production path that creates and activates a
+    # Requirement Revision, and it mechanically implies a persistent PLAN.
+    requirement_files: tuple[str, ...] = tuple(
+        str(item).strip()
+        for item in (getattr(arguments, "requirement_files", None) or [])
+        if str(item).strip()
+    )
+    vnext_requirement_start = bool(requirement_files)
+    if vnext_requirement_start:
+        persistent_plan = True
+
     context_metrics_path = Path(arguments.context_metrics_file).expanduser().resolve()
     context_config = ContextGuardConfig(
         enabled=bool(arguments.context_guard),
@@ -2098,6 +2115,25 @@ def _run_autonomous_start(
     lock_fd = acquire_autonomous_lock(task_directory)
 
     try:
+        # vNext bootstrap must fail closed before Development: validate the
+        # authoritative Requirement Contract, freeze an immutable revision
+        # and explicitly activate it, bound to this task_directory. Any
+        # failure stops the start before dev docs or a Claude invocation.
+        if vnext_requirement_start:
+            try:
+                bootstrap_authoritative_requirement_revision(
+                    repository_path=repository_path,
+                    task_directory=task_directory,
+                    source_paths=[
+                        Path(item) for item in requirement_files
+                    ],
+                )
+            except RequirementBootstrapError as exc:
+                raise ValueError(
+                    "vNext authoritative-requirement bootstrap failed: "
+                    f"{exc}"
+                ) from exc
+
         # 创建开发文档：任一已存在时启动失败
         if persistent_plan and autonomous_plan_path(repository_path).exists():
             raise FileExistsError(
@@ -3721,7 +3757,24 @@ def build_parser() -> argparse.ArgumentParser:
     # ── Autonomous mode commands ──
     autonomous_start_parser = commands.add_parser(
         "autonomous-start",
-        help="Start a fully autonomous Claude task",
+        help=(
+            "Start a fully autonomous Claude task "
+            "(legacy start by default; add --requirement-file for a "
+            "vNext authoritative-requirement start)"
+        ),
+        description=(
+            "Start a fully autonomous Claude task. "
+            "Without --requirement-file this is a legacy start: a "
+            "task_complete STAGE_RESULT may close the whole task. "
+            "With one or more --requirement-file arguments this is a "
+            "vNext authoritative-requirement start: the Controller "
+            "validates the Requirement Contract, freezes an immutable "
+            "Requirement Revision and explicitly activates it before "
+            "Development begins; development task_complete then only "
+            "requests the Controller completion audit, and final "
+            "completion is granted exclusively by the Controller "
+            "Completion Authority."
+        ),
     )
     _add_lookup_arguments(autonomous_start_parser)
     autonomous_start_parser.add_argument(
@@ -3729,6 +3782,22 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         type=Path,
         help="Clean Git repository to modify",
+    )
+    autonomous_start_parser.add_argument(
+        "--requirement-file",
+        action="append",
+        dest="requirement_files",
+        metavar="REPO_RELATIVE_PATH",
+        default=None,
+        help=(
+            "Authoritative Requirement Markdown file, relative to the "
+            "repository root. Repeatable; at least one file declares a "
+            "vNext authoritative-requirement start. The Controller "
+            "validates, freezes and explicitly activates the revision "
+            "before Development; failure stops the start before any "
+            "Claude invocation. Implies --persistent-plan. Without this "
+            "argument the task keeps legacy completion semantics."
+        ),
     )
     autonomous_start_description_group = autonomous_start_parser.add_mutually_exclusive_group(
         required=True,

@@ -509,6 +509,13 @@ The first implementation should prioritize reliable change detection over sophis
 
 The Controller freezes the authoritative requirement revision when the task starts.
 
+This "freeze at task start" is the explicit human start intent expressed
+through `autonomous-start --requirement-file ...`: the human declares the
+authoritative Requirement source files, and the Controller then creates an
+immutable Requirement Revision and explicitly activates it before Development
+begins. It is never an inference by the Controller (see the runtime
+foundation document: "Requirement activation is explicit").
+
 If the human intentionally changes the authoritative requirements during execution, that is a Requirement Revision.
 
 It is not an ordinary source-code edit.
