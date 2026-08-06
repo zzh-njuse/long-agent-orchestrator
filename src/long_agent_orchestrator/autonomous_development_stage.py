@@ -18,6 +18,9 @@ from long_agent_orchestrator.autonomous_stage_outcome import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
+from long_agent_orchestrator.requirement_source_authority import (
+    enforce_requirement_source_authority,
+)
 from long_agent_orchestrator.stage_runner import (
     new_stage_prompt,
 )
@@ -71,6 +74,26 @@ class DevelopmentStageService:
         task_directory = self.runtime.task_directory
         repository_path = self.runtime.repository_path
 
+        # vNext Development-stage entry boundary: no Development invocation
+        # may start while the authoritative Requirement sources drifted
+        # from the explicitly active revision.
+        fail_closed = (
+            enforce_requirement_source_authority(
+                state,
+                task_directory,
+                repository_path=(
+                    repository_path
+                ),
+            )
+        )
+
+        if fail_closed is not None:
+            return (
+                fail_closed,
+                stages_started,
+                "break",
+            )
+
         stage_number = state.stage_count + 1
         plan_stage = self.prepare_next_plan_stage(
             state,
@@ -122,6 +145,7 @@ class DevelopmentStageService:
         if processed.action in {
             "blocked",
             "task_complete",
+            "human_required",
         }:
             return (
                 processed.state,

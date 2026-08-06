@@ -14,6 +14,9 @@ from long_agent_orchestrator.handoff_docs import (
     HandoffValidationResult,
     clear_stage_snapshot,
 )
+from long_agent_orchestrator.requirement_source_authority import (
+    enforce_requirement_source_authority,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
 )
@@ -26,6 +29,7 @@ StageOutcomeAction = Literal[
     "waiting_input",
     "blocked",
     "task_complete",
+    "human_required",
 ]
 
 ValidateStageHandoff = Callable[
@@ -127,6 +131,29 @@ class StageOutcomeProcessor:
         """收敛一次 development 调用产生的状态。"""
         task_directory = self.runtime.task_directory
         repository_path = self.runtime.repository_path
+
+        # vNext Requirement source drift boundary: this is the first
+        # Controller seam after every Development invocation. If the stage
+        # (or anything else) changed the authoritative Requirement source
+        # bytes, the task escalates to HUMAN_REQUIRED(requirement_revision_
+        # required) before handoff validation, PLAN progress, recovery, or
+        # any Audit/Completion continuation.
+        fail_closed = (
+            enforce_requirement_source_authority(
+                state,
+                task_directory,
+                repository_path=(
+                    repository_path
+                ),
+            )
+        )
+
+        if fail_closed is not None:
+            return StageOutcome(
+                state=fail_closed,
+                effective_result=stage_result,
+                action="human_required",
+            )
 
         (
             effective_result,

@@ -88,6 +88,10 @@ from long_agent_orchestrator.repair_runtime_service import (
     RepairRuntimeRunResult,
     RepairRuntimeService,
 )
+from long_agent_orchestrator.requirement_source_authority import (
+    RequirementSourceDriftError,
+    assert_active_requirement_sources_unchanged,
+)
 from long_agent_orchestrator.task_audit_coordinator import (
     TaskAuditCoordinator,
     TaskAuditCoordinatorRunResult,
@@ -407,6 +411,44 @@ class TaskAuditCompletionRuntimeService:
             decision.action
             == "complete"
         ):
+            # Final Requirement source drift boundary: even a Verified Gate
+            # decision that allows completion must not grant TASK_COMPLETE
+            # while the authoritative Requirement sources drifted from the
+            # active revision. This re-check runs inside the same Controller
+            # lock, immediately before Completion Authority, so drift that
+            # appeared during the audit step itself still fails closed.
+            try:
+                (
+                    assert_active_requirement_sources_unchanged(
+                        repository_path=(
+                            self.coordinator
+                            .runtime
+                            .repository_path
+                        ),
+                        task_directory=(
+                            self.coordinator
+                            .runtime
+                            .task_directory
+                        ),
+                    )
+                )
+            except (
+                RequirementSourceDriftError
+            ) as exc:
+                return (
+                    self._escalate_human_required(
+                        current_state,
+                        reason=(
+                            "requirement_revision_required"
+                        ),
+                        detail=exc.detail,
+                        coordinator_result=(
+                            coordinator_result
+                        ),
+                        decision=decision,
+                    )
+                )
+
             completed_state = (
                 apply_task_completion_authority(
                     task_directory=(

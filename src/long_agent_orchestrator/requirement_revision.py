@@ -25,7 +25,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import (
     BaseModel,
@@ -210,6 +210,38 @@ class FrozenRequirementSource:
     markdown: str
 
 
+RequirementSourceDriftType = Literal[
+    "modified",
+    "missing",
+    "not_regular_file",
+    "path_escape",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class RequirementSourceDriftEntry:
+    """One classified drift entry for one authoritative source path.
+
+    ``drift_type`` semantics:
+
+    ``modified``
+        The path still resolves to a regular file inside the repository,
+        but its exact bytes no longer match the frozen fingerprint.
+
+    ``missing``
+        The path no longer exists.
+
+    ``not_regular_file``
+        The path exists but is no longer a regular file.
+
+    ``path_escape``
+        The path resolves outside the repository root.
+    """
+
+    source_path: str
+    drift_type: RequirementSourceDriftType
+
+
 @dataclass(frozen=True, slots=True)
 class RequirementSourceComparison:
     """Comparison between current source files and one frozen revision."""
@@ -219,6 +251,10 @@ class RequirementSourceComparison:
     current_fingerprint: str | None
     changed_paths: tuple[str, ...]
     unavailable_paths: tuple[str, ...]
+    drift_entries: tuple[
+        RequirementSourceDriftEntry,
+        ...,
+    ] = ()
 
 
 class _HashLike(Protocol):
@@ -1067,6 +1103,9 @@ def compare_requirement_sources(
     ] = []
     changed_paths: list[str] = []
     unavailable_paths: list[str] = []
+    drift_entries: list[
+        RequirementSourceDriftEntry
+    ] = []
 
     for entry in manifest.files:
         lexical_path = (
@@ -1082,6 +1121,14 @@ def compare_requirement_sources(
             unavailable_paths.append(
                 entry.source_path
             )
+            drift_entries.append(
+                RequirementSourceDriftEntry(
+                    source_path=(
+                        entry.source_path
+                    ),
+                    drift_type="missing",
+                )
+            )
             continue
 
         try:
@@ -1092,11 +1139,29 @@ def compare_requirement_sources(
             unavailable_paths.append(
                 entry.source_path
             )
+            drift_entries.append(
+                RequirementSourceDriftEntry(
+                    source_path=(
+                        entry.source_path
+                    ),
+                    drift_type="path_escape",
+                )
+            )
             continue
 
         if not resolved.is_file():
             unavailable_paths.append(
                 entry.source_path
+            )
+            drift_entries.append(
+                RequirementSourceDriftEntry(
+                    source_path=(
+                        entry.source_path
+                    ),
+                    drift_type=(
+                        "not_regular_file"
+                    ),
+                )
             )
             continue
 
@@ -1108,6 +1173,14 @@ def compare_requirement_sources(
         if fingerprint != entry.fingerprint:
             changed_paths.append(
                 entry.source_path
+            )
+            drift_entries.append(
+                RequirementSourceDriftEntry(
+                    source_path=(
+                        entry.source_path
+                    ),
+                    drift_type="modified",
+                )
             )
 
         current_snapshots.append(
@@ -1150,5 +1223,15 @@ def compare_requirement_sources(
         ),
         unavailable_paths=tuple(
             sorted(unavailable_paths)
+        ),
+        drift_entries=tuple(
+            sorted(
+                drift_entries,
+                key=(
+                    lambda item: (
+                        item.source_path
+                    )
+                ),
+            )
         ),
     )

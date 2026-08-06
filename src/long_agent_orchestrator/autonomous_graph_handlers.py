@@ -27,6 +27,9 @@ from long_agent_orchestrator.plan_revision_resolution import (
     PlanRevisionResolutionResult,
     apply_plan_revision_resolution,
 )
+from long_agent_orchestrator.requirement_source_authority import (
+    enforce_requirement_source_authority,
+)
 from long_agent_orchestrator.vnext_control_flow import (
     persist_authoritative_completion_state,
     resolve_requirement_verification_waiting,
@@ -94,6 +97,32 @@ def create_autonomous_runtime_action_handlers(
     def handle_waiting_input_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
+        # vNext Requirement source drift boundary: waiting-input resolution
+        # (Requirement Verification response application, PLAN revision
+        # resolution, stage decisions) is a semantic continuation. If the
+        # authoritative Requirement sources drifted while the task waited,
+        # fail closed before applying anything.
+        drift_fail_closed = (
+            enforce_requirement_source_authority(
+                state["autonomous_state"],
+                task_directory,
+                repository_path=(
+                    repository_path
+                ),
+            )
+        )
+
+        if drift_fail_closed is not None:
+            return {
+                "autonomous_state": (
+                    drift_fail_closed
+                ),
+                "reached_node": (
+                    "handle_waiting_input"
+                ),
+                "loop_directive": "break",
+            }
+
         # Requirement Verification waiting uses the shared Controller
         # transition so the continuous loop and explicit autonomous-resume
         # stay semantically identical. The generic Development waiting-input

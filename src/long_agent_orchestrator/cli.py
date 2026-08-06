@@ -161,6 +161,9 @@ from long_agent_orchestrator.requirement_bootstrap import (
     RequirementBootstrapError,
     bootstrap_authoritative_requirement_revision,
 )
+from long_agent_orchestrator.requirement_source_authority import (
+    enforce_requirement_source_authority,
+)
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
 )
@@ -1712,6 +1715,21 @@ def _run_completion_audit_once(
 ]:
     """Run vNext Task Audit or delegate explicitly to legacy completion."""
 
+    # vNext Requirement source authority boundary: both entry paths
+    # (explicit autonomous-resume and the continuous graph) reach Task
+    # Audit / completion auditing through this single function. No Auditor
+    # or Completion invocation may start while the authoritative
+    # Requirement sources drifted from the active revision.
+    audit_fail_closed = (
+        enforce_requirement_source_authority(
+            state,
+            task_directory,
+            repository_path=repository_path,
+        )
+    )
+    if audit_fail_closed is not None:
+        return audit_fail_closed, None
+
     task_audit = (
         _create_task_audit_completion_runtime_service(
             task_directory=task_directory,
@@ -1985,6 +2003,19 @@ def _run_recovery_once(
 ]:
     """Run one autonomous finalizer recovery attempt."""
 
+    # vNext Requirement source authority boundary: recovery is a model
+    # continuation seam of the continuous graph and must fail closed on
+    # Requirement source drift like every other continuation path.
+    recovery_fail_closed = (
+        enforce_requirement_source_authority(
+            state,
+            task_directory,
+            repository_path=repository_path,
+        )
+    )
+    if recovery_fail_closed is not None:
+        return recovery_fail_closed, "break"
+
     if not _can_attempt_recovery(
         state=state,
         stage_result=NO_MARKER_RESULT,
@@ -2251,6 +2282,26 @@ def _run_autonomous_start(
         )
         save_autonomous_state(initial_state, task_directory)
 
+        # vNext Requirement source authority boundary: the bootstrap just
+        # froze and activated the revision, so this check mechanically
+        # passes for a clean start; it still guards the seam uniformly and
+        # fails closed against any concurrent/external source mutation
+        # before the first Development invocation.
+        start_fail_closed = (
+            enforce_requirement_source_authority(
+                initial_state,
+                task_directory,
+                repository_path=repository_path,
+            )
+        )
+        if start_fail_closed is not None:
+            _print_autonomous_outcome(
+                start_fail_closed,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(start_fail_closed)
+
         # 首个阶段开始：取快照并持久化
         _prepare_stage(
             repository_path=repository_path,
@@ -2295,6 +2346,16 @@ def _run_autonomous_start(
             allow_incomplete_result=continuous,
         )
         state = processed.state
+
+        if processed.action == "human_required":
+            # HUMAN_REQUIRED（含 Requirement source drift）：不得进入
+            # continuous loop，直接以结构化升级状态结束本次启动。
+            _print_autonomous_outcome(
+                state,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(state)
 
         if processed.action == "blocked":
             _print_autonomous_outcome(
@@ -2508,6 +2569,30 @@ def _run_autonomous_resume(
 
         repository_path = Path(existing.repository_path).expanduser().resolve()
         _validate_repository(repository_path, require_clean=False)
+
+        # vNext Requirement source authority boundary: every explicit
+        # autonomous-resume is a Controller continuation. Before ANY
+        # waiting-input resolution, completion audit, recovery, repair
+        # continuation, or Development stage, the authoritative Requirement
+        # sources must still exactly match the explicitly active revision.
+        # Drift fails closed as durable HUMAN_REQUIRED
+        # (requirement_revision_required); a malformed active pointer /
+        # broken revision keeps the Phase 1 blocked semantics. Legacy tasks
+        # (no active revision) pass mechanically.
+        resume_fail_closed = (
+            enforce_requirement_source_authority(
+                existing,
+                task_directory,
+                repository_path=repository_path,
+            )
+        )
+        if resume_fail_closed is not None:
+            _print_autonomous_outcome(
+                resume_fail_closed,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(resume_fail_closed)
 
         # A residual plan_revision human-resolution.json is a durable
         # transaction intent. Route it back through waiting_input before
@@ -3045,6 +3130,16 @@ def _run_autonomous_resume(
             allow_incomplete_result=continuous,
         )
         state = processed.state
+
+        if processed.action == "human_required":
+            # HUMAN_REQUIRED（含 Requirement source drift）：不得进入
+            # continuous loop，直接以结构化升级状态结束本次 resume。
+            _print_autonomous_outcome(
+                state,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(state)
 
         if processed.action == "blocked":
             _print_autonomous_outcome(

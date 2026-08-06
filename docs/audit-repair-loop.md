@@ -1386,3 +1386,54 @@ The following implementation-level topics remain:
 
 These should be resolved during staged implementation design rather than by
 expanding the core architecture further.
+
+---
+
+## 65. Requirement source drift fails closed (Phase 3B ruling)
+
+The explicitly activated Requirement Revision is the sole semantic authority
+for a vNext task. The repository source files frozen into that revision
+remain the human-declared Requirement source, so any change to them during
+the task lifecycle is handled mechanically:
+
+    ACTIVE REVISION SOURCE SNAPSHOT
+        !=
+    CURRENT AUTHORITATIVE SOURCE BYTES
+        ->
+    REQUIREMENT SOURCE DRIFT
+        ->
+    durable HUMAN_REQUIRED
+    reason = requirement_revision_required
+
+Drift comparison uses exact source content and repository-relative path
+identity only. Filesystem metadata (mtime, inode), git status, and commit
+hashes never contribute to the decision.
+
+On drift the Controller does not reinterpret the changed bytes, does not
+create or activate a new Requirement Revision, does not modify
+`active.json` or Requirement State, and does not run Development, Auditor,
+Repair, or Completion Authority. The structured detail names the drift type
+(`modified`, `missing`, `not_regular_file`, `path_escape`) and the
+repository-relative source path(s); it never contains Requirement content.
+
+The guard is enforced at the authoritative Controller continuation
+boundaries:
+
+- autonomous-start before the first Development invocation;
+- every explicit autonomous-resume entry;
+- the continuous graph waiting-input resolution node;
+- Development stage entry and the post-Development outcome boundary;
+- the completion-audit entry shared by both entry paths;
+- the recovery continuation entry;
+- immediately before final Completion Authority (TASK_COMPLETE).
+
+Authority corruption stays distinct from source drift: a malformed
+`active.json` pointer or a broken frozen revision keeps the existing
+blocked `requirement_revision_invalid` semantics and is never reported as
+ordinary source drift.
+
+Creating the next Requirement Revision remains explicit human intent. This
+version provides no automatic revision creation and no revision-update
+workflow: after HUMAN_REQUIRED(requirement_revision_required) the task
+requires explicit human handling (restore/freeze the authoritative sources
+and restart the task, or a future explicit revision command).
