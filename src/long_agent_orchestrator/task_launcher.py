@@ -3,9 +3,11 @@ from pathlib import Path
 from typing import Final
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import TypeAdapter
 
+from long_agent_orchestrator.checkpoint_serialization import (
+    open_checkpoint_saver,
+)
 from long_agent_orchestrator.task_graph import build_task_graph
 from long_agent_orchestrator.task_retry import prepare_retry_state
 from long_agent_orchestrator.task_runtime import TaskRuntimeContext
@@ -77,7 +79,7 @@ def run_task(
 
     builder = build_task_graph()
 
-    with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
+    with open_checkpoint_saver(database_path) as checkpointer:
         graph = builder.compile(checkpointer=checkpointer)
 
         snapshot = graph.get_state(config)
@@ -161,7 +163,7 @@ def retry_task(
 
     builder = build_task_graph()
 
-    with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
+    with open_checkpoint_saver(database_path) as checkpointer:
         graph = builder.compile(checkpointer=checkpointer)
 
         snapshot = graph.get_state(config)

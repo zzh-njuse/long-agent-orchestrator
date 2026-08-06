@@ -1,9 +1,11 @@
 from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import TypeAdapter
 
+from long_agent_orchestrator.checkpoint_serialization import (
+    open_checkpoint_saver,
+)
 from long_agent_orchestrator.task_graph import build_task_graph
 from long_agent_orchestrator.task_state import TaskState
 
@@ -31,7 +33,7 @@ def load_task_state(
         }
     }
 
-    with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
+    with open_checkpoint_saver(database_path) as checkpointer:
         graph = build_task_graph().compile(checkpointer=checkpointer)
         snapshot = graph.get_state(config)
 

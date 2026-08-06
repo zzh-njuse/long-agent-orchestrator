@@ -2,11 +2,13 @@ import subprocess
 from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.sqlite import SqliteSaver
 
 from long_agent_orchestrator.budget import BudgetLimits
 from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedClaudeRunner,
+)
+from long_agent_orchestrator.checkpoint_serialization import (
+    open_checkpoint_saver,
 )
 from long_agent_orchestrator.task_graph import build_task_graph
 from long_agent_orchestrator.task_runtime import TaskRuntimeContext
@@ -371,7 +373,7 @@ def test_task_graph_inspects_and_persists_repository(
 
     builder = build_task_graph()
 
-    with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
+    with open_checkpoint_saver(database_path) as checkpointer:
         graph = builder.compile(checkpointer=checkpointer)
 
         result = graph.invoke(
@@ -499,7 +501,7 @@ def test_different_thread_ids_have_independent_states(
 
     builder = build_task_graph()
 
-    with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
+    with open_checkpoint_saver(database_path) as checkpointer:
         graph = builder.compile(checkpointer=checkpointer)
 
         first_result = graph.invoke(

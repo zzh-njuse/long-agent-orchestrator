@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import TypeAdapter
 
 from long_agent_orchestrator.autonomous_graph import (
@@ -18,6 +18,9 @@ from long_agent_orchestrator.autonomous_routing import (
     AutonomousNextAction,
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
+from long_agent_orchestrator.checkpoint_serialization import (
+    open_checkpoint_saver,
+)
 from long_agent_orchestrator.plan_revision_resolution import (
     prepare_plan_revision_recovery_state,
 )
@@ -25,6 +28,33 @@ from long_agent_orchestrator.plan_revision_resolution import (
 AUTONOMOUS_GRAPH_DATABASE_NAME = "autonomous-graph.sqlite3"
 
 _AUTONOMOUS_GRAPH_STATE_ADAPTER = TypeAdapter(AutonomousGraphState)
+
+
+def _validated_graph_state(values: Any) -> AutonomousGraphState:
+    """Validate checkpoint/invoke values fail-closed at the graph boundary.
+
+    The LangGraph serializer revives Pydantic envelopes through the
+    validating constructor, but falls back to unvalidated
+    ``model_construct`` when the payload does not validate, and blocked
+    envelopes degrade to raw dictionaries. Revalidating the persisted model
+    through its normal validating constructor guarantees neither path can
+    smuggle partially initialized state through the checkpoint boundary.
+    """
+
+    state = _AUTONOMOUS_GRAPH_STATE_ADAPTER.validate_python(values)
+
+    autonomous_state = AutonomousState.model_validate(
+        state["autonomous_state"].model_dump(mode="json"),
+    )
+
+    return AutonomousGraphState(
+        autonomous_state=autonomous_state,
+        stages_started=state["stages_started"],
+        max_stages=state["max_stages"],
+        next_action=state["next_action"],
+        reached_node=state["reached_node"],
+        loop_directive=state["loop_directive"],
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +125,7 @@ def run_autonomous_graph_once(
         max_stages=max_stages,
     )
 
-    with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
+    with open_checkpoint_saver(database_path) as checkpointer:
         graph = build_autonomous_graph(
             action_handlers=action_handlers,
         ).compile(
@@ -107,7 +137,7 @@ def run_autonomous_graph_once(
             config=config,
         )
 
-    validated_result = _AUTONOMOUS_GRAPH_STATE_ADAPTER.validate_python(result)
+    validated_result = _validated_graph_state(result)
 
     if validated_result["autonomous_state"].task_id != normalized_task_id:
         raise RuntimeError("Persisted autonomous task_id does not match thread_id")
@@ -131,7 +161,7 @@ def load_autonomous_graph_state(
         task_id=normalized_task_id,
     )
 
-    with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
+    with open_checkpoint_saver(database_path) as checkpointer:
         graph = build_autonomous_graph().compile(
             checkpointer=checkpointer,
         )
@@ -140,7 +170,7 @@ def load_autonomous_graph_state(
     if not snapshot.values:
         return None
 
-    state = _AUTONOMOUS_GRAPH_STATE_ADAPTER.validate_python(snapshot.values)
+    state = _validated_graph_state(snapshot.values)
 
     if state["autonomous_state"].task_id != normalized_task_id:
         raise RuntimeError("Persisted autonomous task_id does not match thread_id")

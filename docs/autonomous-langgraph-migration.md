@@ -282,6 +282,69 @@ CLI 中仍保留少量同名私有函数，作为旧测试、monkeypatch 和调�
 
 LangGraph checkpoint 负责控制流恢复，而 JSON 状态继续承担领域状态协议。
 
+### 4.1 职责边界：Checkpoint 不是 Task Authority（Phase 3E）
+
+| 数据 | 权威来源 | 职责 |
+|---|---|---|
+| `autonomous-state.json` 及 Controller artifacts（PLAN、Requirement State、human-resolution 等） | Controller authority | 任务的权威持久状态；resume/continue 决策只读这里 |
+| LangGraph checkpoint（SQLite） | 仅 Graph execution | workflow continuation / 控制流持久化；每个控制步骤由 Controller 用权威状态重新喂入 |
+
+约束：
+
+- checkpoint 内容不得覆盖 `autonomous-state.json`；
+- 不得从 checkpoint 自动恢复 REQREV / Requirement State；
+- 不得借 checkpoint 绕过 Requirement source guard、Completion Authority、
+  HUMAN_REQUIRED 或 durable PLAN state；
+- checkpoint 与权威 artifacts 冲突时，保持现有 fail-closed / reconciliation
+  语义：以 Controller authority 为准。
+
+### 4.2 Checkpoint Serializer 安全策略（Phase 3E）
+
+LangGraph 的 `JsonPlusSerializer` 默认是 permissive 模式：checkpoint payload
+里出现未注册的自定义类型时只打 warning（"Deserializing unregistered type
+..."），并将在未来版本升级为 hard error。本项目不使用该默认模式。
+
+策略（集中在 `checkpoint_serialization.py`，禁止第二处构造）：
+
+- **显式 allowlist**：`CHECKPOINT_SERIALIZER_ALLOWLIST` 只登记真实以独立
+  serializer envelope 进入 checkpoint 的类型。当前仅
+  `long_agent_orchestrator.autonomous_state.AutonomousState`。
+  `BudgetUsage` / `EnvironmentCapabilitySnapshot` / `McpServerCapability`
+  等嵌套模型以 `model_dump()` 字典形式包含在 `AutonomousState` envelope 内，
+  由其 Pydantic 构造器重建，不需要（也不允许）单独注册。
+- **无 wildcard、无模块前缀、无 `long_agent_orchestrator.*` 自动导入**：
+  allowlist 是精确 `(module, name)` 符号集合；未知类型 fail closed。
+- **禁止 pickle / 任意对象反序列化**：`pickle_fallback` 保持关闭；
+  不使用自定义 ext hook 绕过库的安全检查，也不 suppress warning。
+- **统一 factory**：所有 production 与 test 的 saver 构造点都必须经过
+  `open_checkpoint_saver()`（`SqliteSaver(conn, serde=make_checkpoint_serializer())`），
+  保证不存在"production 安全、test 不安全"的分叉构造路径。
+- **边界 fail-closed 校验**：checkpoint 读取边界
+  （`autonomous_graph_store._validated_graph_state`）对恢复出的
+  `AutonomousState` 重新走完整 Pydantic 校验，拒绝库在反序列化失败时
+  回退产生的未校验 `model_construct` 实例或退化为字典的 payload。
+
+Restart guarantee：
+
+> NEW PROCESS + SAME CHECKPOINT DATABASE = SAME SEMANTIC NEXT ACTION
+
+由于允许的类型全部经过显式注册，即使未来 LangGraph 把 unregistered-type
+warning 升级为 hard error，restart 依然成立；未注册类型出现在 payload 中
+时会以结构化错误失败，而不是静默构造任意 Python 对象。
+
+兼容性策略：
+
+- 旧 checkpoint（permissive writer 写出的 msgpack payload）与新 allowlist
+  读取路径字节级兼容，可直接恢复；
+- 旧 shape（缺少 Phase 2/3 新增 optional 字段）由 Pydantic 默认值补齐；
+- truncated / malformed / unknown-type payload 明确抛错，绝不静默返回
+  部分初始化的状态。
+
+测试把相关 serializer warning 升级为 error：通过官方
+`register_serde_event_listener` 事件通道 + serde logger 捕获
+（库用 logging 而非 `warnings.warn` 报告未注册类型，事件通道不受其
+进程级日志去重影响）。见 `tests/test_checkpoint_serialization.py`。
+
 ---
 
 ## 5. 主要状态流转

@@ -2,8 +2,11 @@ from pathlib import Path
 from typing import TypedDict
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
+
+from long_agent_orchestrator.checkpoint_serialization import (
+    open_checkpoint_saver,
+)
 
 
 class CheckpointState(TypedDict):
@@ -30,7 +33,7 @@ def test_sqlite_checkpoint(tmp_path: Path) -> None:
 
     initial_state: CheckpointState = {"value": 0}
 
-    with SqliteSaver.from_conn_string(str(database_path)) as checkpointer:
+    with open_checkpoint_saver(database_path) as checkpointer:
         graph = builder.compile(checkpointer=checkpointer)
 
         result = graph.invoke(initial_state, config=config)
