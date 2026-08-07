@@ -1,4 +1,6 @@
+import json
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
 
@@ -7,6 +9,12 @@ from long_agent_orchestrator.transient_api_retry import (
     DEFAULT_TRANSIENT_API_RETRY_POLICY,
     TransientApiRetryPolicy,
     is_transient_api_failure,
+)
+
+_RUN2_FIXTURE_PATH = (
+    Path(__file__).parent
+    / "fixtures"
+    / "run2_api_error_too_many_requests_with_permission_denials.json"
 )
 
 
@@ -103,4 +111,72 @@ def test_non_api_failures_are_not_transient(
         subtype=subtype,
     )
 
+    assert is_transient_api_failure(result) is False
+
+
+def test_run2_terminal_api_error_with_denials_is_transient() -> None:
+    # TEST 1（transient 部分）/ TEST 9：真实 Delta Run 2 raw response。
+    # terminal api_error 必须压过附带 permission_denials，进入现有
+    # bounded transient retry，而不是被当成 permanent permission_denied。
+    response = json.loads(_RUN2_FIXTURE_PATH.read_text(encoding="utf-8"))
+
+    result = ClaudeRunResult(
+        exit_code=1,
+        duration_seconds=2161.9,
+        is_error=bool(response.get("is_error", False)),
+        terminal_reason=str(response.get("terminal_reason")),
+        subtype=str(response.get("subtype")),
+        session_id=str(response.get("session_id")),
+        num_turns=int(response.get("num_turns") or 0),
+        result=str(response.get("result")),
+        raw_response=response,
+    )
+
+    assert result.failure_kind != "permission_denied"
+    assert result.failure_kind in {"rate_limited", "api_error"}
+    assert is_transient_api_failure(result) is True
+
+
+def test_too_many_requests_wording_is_transient() -> None:
+    # TEST 2：真实案例文案 "Too many requests" 必须识别为 transient。
+    result = _failure(
+        errors=[
+            "API Error: An error occurred in model serving, "
+            "error message is: [Too many requests.]"
+        ],
+    )
+
+    assert result.failure_kind == "rate_limited"
+    assert is_transient_api_failure(result) is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "HTTP 401 Unauthorized",
+        "status code: 403",
+        "Invalid API key",
+        "Authentication failed",
+    ],
+)
+def test_auth_failures_with_incidental_denials_stay_permanent(
+    message: str,
+) -> None:
+    # TEST 5 补充：真实认证/授权 terminal failure 即使附带 permission
+    # denial 历史也不能变成 transient。
+    result = ClaudeRunResult(
+        exit_code=1,
+        duration_seconds=1.0,
+        is_error=True,
+        terminal_reason="api_error",
+        subtype="error_api",
+        errors=[message],
+        raw_response={
+            "permission_denials": [
+                {"tool_name": "Bash"},
+            ]
+        },
+    )
+
+    assert result.failure_kind == "api_error"
     assert is_transient_api_failure(result) is False

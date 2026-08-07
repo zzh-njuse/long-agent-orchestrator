@@ -333,6 +333,52 @@ def test_rate_limit_exhausts_all_retries(
     assert counter_path.read_text(encoding="utf-8") == "4"
 
 
+def test_run2_rate_limit_with_incidental_denials_enters_transient_retry(
+    tmp_path: Path,
+) -> None:
+    # TEST 3 / TEST 9：真实 Delta Run 2 形状（terminal api_error +
+    # "[Too many requests.]" + 附带 permission_denials）必须进入现有
+    # BudgetedClaudeRunner bounded transient retry，retry_count > 0。
+    fixture_path = (
+        Path(__file__).parent
+        / "fixtures"
+        / "run2_api_error_too_many_requests_with_permission_denials.json"
+    )
+    run2_payload = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    fake_claude, counter_path, _ = _write_sequence_fake_claude(
+        tmp_path,
+        [
+            run2_payload,
+            _successful_result(),
+        ],
+        name="run2-rate-limit-retry",
+    )
+    delays: list[float] = []
+
+    runner = BudgetedClaudeRunner(
+        working_directory=tmp_path,
+        run_directory=tmp_path / "runs",
+        executable=str(fake_claude),
+        limits=BudgetLimits(max_total_tokens=1_000_000),
+        retry_policy=TransientApiRetryPolicy(
+            delays_seconds=(5.0, 15.0, 45.0),
+        ),
+        sleep_fn=delays.append,
+    )
+
+    outcome = runner.run("Retry terminal rate limit with denial history.")
+
+    assert outcome.success is True
+    assert outcome.attempt_count == 2
+    assert outcome.retry_count > 0
+    assert outcome.retry_count == 1
+    assert outcome.retry_exhausted is False
+    assert outcome.retry_delays_seconds == [5.0]
+    assert delays == [5.0]
+    assert counter_path.read_text(encoding="utf-8") == "2"
+
+
 def test_authentication_error_is_not_retried(
     tmp_path: Path,
 ) -> None:

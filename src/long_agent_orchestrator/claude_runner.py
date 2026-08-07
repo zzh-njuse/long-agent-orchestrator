@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -46,6 +47,27 @@ _PERMISSION_MODES = {
     "plan",
     "bypassPermissions",
 }
+
+# Generic rate-limit wording in terminal API error text. Huawei MaaS
+# code ModelArts.81101 is matched separately above these markers.
+_RATE_LIMIT_MARKERS = (
+    "too many requests",
+    "rate limited",
+    "rate limit exceeded",
+)
+
+# A bare "429" must match as a standalone status code, not as digits
+# embedded in an unrelated larger number.
+_RATE_LIMIT_STATUS_PATTERN = re.compile(r"(?:^|[^0-9])429(?:[^0-9]|$)")
+
+
+def _is_rate_limited_error_text(error_text: str) -> bool:
+    """判断错误文案是否为明确的限流失败。"""
+
+    if any(marker in error_text for marker in _RATE_LIMIT_MARKERS):
+        return True
+
+    return _RATE_LIMIT_STATUS_PATTERN.search(error_text) is not None
 
 
 class ClaudeRunResult(BaseModel):
@@ -172,12 +194,24 @@ class ClaudeRunResult(BaseModel):
         if self.terminal_reason == "invalid_json":
             return "invalid_json"
 
+        # Terminal cause dominates incidental history: an invocation can
+        # record tool permission denials during its run while still
+        # terminating on an API failure. When terminal_reason is
+        # "api_error", that terminal failure is the classification cause;
+        # the denial history must not override it (real Delta Run 2:
+        # terminal api_error "[Too many requests.]" plus an incidental
+        # Bash denial was misclassified as permission_denied, suppressing
+        # bounded transient retry).
+        if self.terminal_reason == "api_error":
+            if _is_rate_limited_error_text(error_text):
+                return "rate_limited"
+            return "api_error"
+
+        # Non-API terminal causes: a recorded tool permission denial
+        # remains the terminal failure cause.
         permission_denials = self.raw_response.get("permission_denials")
         if isinstance(permission_denials, list) and permission_denials:
             return "permission_denied"
-
-        if self.terminal_reason == "api_error":
-            return "api_error"
 
         if self.exit_code != 0 and not self.raw_response:
             return "process_error"

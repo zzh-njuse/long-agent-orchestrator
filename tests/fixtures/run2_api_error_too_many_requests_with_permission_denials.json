@@ -1,0 +1,24 @@
+{
+  "is_error": true,
+  "terminal_reason": "api_error",
+  "subtype": "error_api",
+  "session_id": "115bf2d9-0000-4000-8000-000000000000",
+  "num_turns": 57,
+  "total_cost_usd": 8.5,
+  "usage": {
+    "input_tokens": 400000,
+    "output_tokens": 40000,
+    "cache_read_input_tokens": 3200000,
+    "cache_creation_input_tokens": 60000
+  },
+  "result": "API Error: An error occurred in model serving, error message is: [Too many requests.]",
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "curl -s http://127.0.0.1:5173/ | head -5",
+        "description": "Check whether the dev server responds"
+      }
+    }
+  ]
+}
