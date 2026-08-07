@@ -111,6 +111,9 @@ def build_phase_b_final_verdict_prompt(
             "source_path": (
                 source.source_path
             ),
+            "source_role": (
+                source.source_role
+            ),
             "markdown": (
                 source.markdown
             ),
@@ -192,8 +195,16 @@ def build_phase_b_final_verdict_prompt(
         "\n"
         "## Authority\n"
         "\n"
-        "The frozen authoritative Requirement Markdown below is the sole "
-        "semantic product authority.\n"
+        "Two classes of frozen authoritative sources are supplied below, each "
+        "entry labeled with its source_role. Sources with source_role "
+        "'requirement_contract' define the tracked Requirements and are the "
+        "sole semantic product authority for Requirement IDs, Required flags, "
+        "and Verification modes. Sources with source_role "
+        "'authoritative_reference' are binding supporting specification: they "
+        "explain and refine interpretation and acceptance context, but they "
+        "can never create a Requirement ID or alter Required / Verification "
+        "authority. Base every Requirement verdict only on tracked "
+        "Requirements defined by the requirement_contract sources.\n"
         "\n"
         "The immutable Audit Plan is verification strategy, not proof.\n"
         "\n"
@@ -261,7 +272,7 @@ def build_phase_b_final_verdict_prompt(
             identity
         )
         + "\n\n"
-        "## Frozen authoritative Requirement sources\n"
+        "## Frozen authoritative sources (contracts and references)\n"
         "\n"
         + _json_block(
             frozen_sources

@@ -4,9 +4,17 @@ This is the production surface connecting explicit human start intent to the
 Requirement Revision foundation:
 
     autonomous-start --requirement-file <repo-relative> [--requirement-file ...]
-        -> validate the authoritative Requirement Contract
+                     [--requirement-reference <repo-relative> ...]
+        -> validate the authoritative Requirement Contract sources
+        -> freeze authoritative reference sources alongside them
         -> create an immutable Requirement Revision
         -> explicit activate
+
+Requirement Contract sources (``--requirement-file``) define tracked
+Requirements; Authoritative Reference sources (``--requirement-reference``)
+are frozen, drift-protected supporting specification that can never create a
+Requirement ID. At least one Requirement Contract source is required;
+references alone cannot activate vNext Requirement authority.
 
 The active revision pointer is bound to the current task runtime directory.
 No Development/Claude invocation happens before this bootstrap succeeds, and
@@ -51,19 +59,21 @@ def bootstrap_authoritative_requirement_revision(
     *,
     repository_path: Path,
     task_directory: Path,
-    source_paths: Sequence[Path],
+    source_paths: Sequence[Path] | None = None,
+    requirement_paths: Sequence[Path] | None = None,
+    reference_paths: Sequence[Path] = (),
 ) -> RequirementBootstrapResult:
     """Create and explicitly activate the authoritative revision.
+
+    Requirement Contract sources are supplied via ``requirement_paths`` (or
+    the legacy ``source_paths`` alias, meaning contract sources only);
+    Authoritative Reference sources are supplied via ``reference_paths``.
+    At least one Requirement Contract source is required: references alone
+    cannot activate vNext Requirement authority.
 
     This function must run under the autonomous Controller lock and before
     any Development/Claude invocation.
     """
-
-    if not source_paths:
-        raise RequirementBootstrapError(
-            "at least one authoritative Requirement "
-            "source file is required"
-        )
 
     root = requirement_revisions_root(
         task_directory
@@ -83,7 +93,17 @@ def bootstrap_authoritative_requirement_revision(
         manifest = create_requirement_revision(
             repository_path=repository_path,
             task_directory=task_directory,
-            source_paths=list(source_paths),
+            source_paths=(
+                list(source_paths)
+                if source_paths is not None
+                else None
+            ),
+            requirement_paths=(
+                list(requirement_paths)
+                if requirement_paths is not None
+                else None
+            ),
+            reference_paths=list(reference_paths),
         )
 
         pointer = activate_requirement_revision(

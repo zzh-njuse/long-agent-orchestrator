@@ -800,6 +800,9 @@ def _audit_input_fingerprint(
             "source_path": (
                 source.source_path
             ),
+            "source_role": (
+                source.source_role
+            ),
             "markdown": (
                 source.markdown
             ),

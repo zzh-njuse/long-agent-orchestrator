@@ -2226,9 +2226,24 @@ def _run_autonomous_start(
         for item in (getattr(arguments, "requirement_files", None) or [])
         if str(item).strip()
     )
+    requirement_references: tuple[str, ...] = tuple(
+        str(item).strip()
+        for item in (getattr(arguments, "requirement_references", None) or [])
+        if str(item).strip()
+    )
     vnext_requirement_start = bool(requirement_files)
     if vnext_requirement_start:
         persistent_plan = True
+
+    # Authoritative references are binding supporting specification for a
+    # vNext Requirement Revision; they can never activate Requirement
+    # authority on their own. Fail clearly before any Development.
+    if requirement_references and not vnext_requirement_start:
+        raise ValueError(
+            "--requirement-reference requires at least one "
+            "--requirement-file: authoritative references alone cannot "
+            "activate vNext Requirement authority"
+        )
 
     context_metrics_path = Path(arguments.context_metrics_file).expanduser().resolve()
     context_config = ContextGuardConfig(
@@ -2257,8 +2272,11 @@ def _run_autonomous_start(
                 bootstrap_authoritative_requirement_revision(
                     repository_path=repository_path,
                     task_directory=task_directory,
-                    source_paths=[
+                    requirement_paths=[
                         Path(item) for item in requirement_files
+                    ],
+                    reference_paths=[
+                        Path(item) for item in requirement_references
                     ],
                 )
             except RequirementBootstrapError as exc:
@@ -4083,7 +4101,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Development begins; development task_complete then only "
             "requests the Controller completion audit, and final "
             "completion is granted exclusively by the Controller "
-            "Completion Authority."
+            "Completion Authority. Optional --requirement-reference "
+            "arguments add authoritative reference sources (binding "
+            "supporting specification) to the same frozen revision; they "
+            "never create tracked Requirements and require at least one "
+            "--requirement-file."
         ),
     )
     _add_lookup_arguments(autonomous_start_parser)
@@ -4100,13 +4122,38 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="REPO_RELATIVE_PATH",
         default=None,
         help=(
-            "Authoritative Requirement Markdown file, relative to the "
-            "repository root. Repeatable; at least one file declares a "
-            "vNext authoritative-requirement start. The Controller "
-            "validates, freezes and explicitly activates the revision "
-            "before Development; failure stops the start before any "
-            "Claude invocation. Implies --persistent-plan. Without this "
-            "argument the task keeps legacy completion semantics."
+            "Authoritative Requirement CONTRACT Markdown file, relative to "
+            "the repository root. Must satisfy the strict Requirement "
+            "Contract ('### <ID> — <Title>' blocks with Required / "
+            "Verification / Requirement fields); its Requirement IDs are "
+            "parsed, tracked, and verified one by one. Repeatable; at least "
+            "one contract file declares a vNext authoritative-requirement "
+            "start. The Controller validates, freezes and explicitly "
+            "activates the revision before Development; failure stops the "
+            "start before any Claude invocation. Implies --persistent-plan. "
+            "Without this argument the task keeps legacy completion "
+            "semantics. Distinct from --requirement-reference, which is a "
+            "supporting specification and never creates Requirements."
+        ),
+    )
+    autonomous_start_parser.add_argument(
+        "--requirement-reference",
+        action="append",
+        dest="requirement_references",
+        metavar="REPO_RELATIVE_PATH",
+        default=None,
+        help=(
+            "Authoritative REFERENCE Markdown file, relative to the "
+            "repository root. Repeatable. A reference is a binding "
+            "supporting specification (for example a UI spec or acceptance "
+            "note): it is frozen, hashed, and drift-protected exactly like "
+            "a Requirement Contract, and it is supplied to the Auditor as "
+            "authoritative interpretation/acceptance context. It is NOT a "
+            "Requirement Contract: ordinary Markdown headings are legal, no "
+            "Requirement blocks are required, and it can never create a "
+            "Requirement ID or change Required/Verification authority. "
+            "Requires at least one --requirement-file; supplying references "
+            "without a Requirement Contract is an explicit error."
         ),
     )
     autonomous_start_description_group = autonomous_start_parser.add_mutually_exclusive_group(

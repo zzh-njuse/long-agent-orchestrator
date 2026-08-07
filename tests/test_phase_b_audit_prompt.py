@@ -207,6 +207,9 @@ def _context() -> PhaseBAuditContext:
                     source_path=(
                         "requirements.md"
                     ),
+                    source_role=(
+                        "requirement_contract"
+                    ),
                     markdown=(
                         "REQUIREMENT_MARKER: "
                         "observable product behavior"

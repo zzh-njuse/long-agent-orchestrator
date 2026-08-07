@@ -181,6 +181,9 @@ def _context(
                     source_path=(
                         "requirements.md"
                     ),
+                    source_role=(
+                        "requirement_contract"
+                    ),
                     markdown=(
                         "# Authoritative Requirements\n"
                     ),

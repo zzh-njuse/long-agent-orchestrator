@@ -872,6 +872,7 @@ def _phase_b_context(
 
     frozen_source = SimpleNamespace(
         source_path="requirements.md",
+        source_role="requirement_contract",
         markdown=frozen_markdown,
     )
 

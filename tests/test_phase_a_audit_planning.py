@@ -341,7 +341,16 @@ def test_phase_a_prompt_is_requirement_first(
     assert second.markdown in prompt
 
     assert (
-        "sole authoritative source of product requirements"
+        "Requirement Contract sources define the tracked "
+        "Requirements"
+        in prompt
+    )
+    assert (
+        "can never create a Requirement ID"
+        in prompt
+    )
+    assert (
+        "----- BEGIN FROZEN REQUIREMENT CONTRACT SOURCE -----"
         in prompt
     )
     assert (
