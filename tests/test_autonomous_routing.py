@@ -100,7 +100,14 @@ def test_ready_handoff_starts_development_stage(
 
 @pytest.mark.parametrize(
     "last_stage_result",
-    ["max_turns", "no_marker", "api_retry_exhausted"],
+    [
+        "max_turns",
+        "no_marker",
+        "api_retry_exhausted",
+        # A rejected structured-finalizer output routes to the bounded
+        # recovery seam for one read-only protocol-correction attempt.
+        "structured_finalizer_invalid",
+    ],
 )
 def test_incomplete_handoff_routes_to_recovery(
     last_stage_result: str,
@@ -118,6 +125,21 @@ def test_incomplete_handoff_routes_to_recovery(
         )
         == "run_recovery"
     )
+
+
+def test_structured_finalizer_invalid_never_routes_to_development() -> None:
+    state = _state(
+        handoff_ready=False,
+        last_stage_result="structured_finalizer_invalid",
+    )
+
+    action = decide_autonomous_next_action(
+        state,
+        stages_started=1,
+        max_stages=3,
+    )
+
+    assert action != "run_development_stage"
 
 
 def test_unknown_state_stops_without_guessing() -> None:

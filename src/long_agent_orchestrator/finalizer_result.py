@@ -372,7 +372,23 @@ def validate_finalizer_result_document(
 
 
 def finalizer_result_json_schema() -> dict[str, object]:
-    """Return the strict outer and flexible narrative JSON Schema."""
+    """Return the strict outer and flexible narrative JSON Schema.
+
+    The cross-field semantic contract is expressed as a top-level ``anyOf``
+    of two deterministic branches so the structured-output provider can
+    enforce it where supported:
+
+    - Branch A (``current_stage_acceptance_incomplete`` true):
+      ``acceptance_gap_reason`` must be a non-empty string and
+      ``human_request`` must be JSON null.
+    - Branch B (``current_stage_acceptance_incomplete`` false):
+      ``acceptance_gap_reason`` must be JSON null and ``human_request``
+      may be null or a valid HumanRequest object.
+
+    The runtime validator in ``validate_finalizer_result_document`` keeps
+    the authoritative strict semantics regardless of how much of this
+    schema a provider enforces.
+    """
 
     non_empty_string: dict[str, object] = {
         "type": "string",
@@ -399,6 +415,48 @@ def finalizer_result_json_schema() -> dict[str, object]:
             "recommendation": dict(non_empty_string),
             "fallback": dict(non_empty_string),
         },
+    }
+
+    # Branch A: acceptance incomplete. The gap reason is mandatory and
+    # human_request must be the JSON null value (never a placeholder
+    # object), because the two are mutually exclusive.
+    acceptance_incomplete_branch: dict[str, object] = {
+        "type": "object",
+        "properties": {
+            "current_stage_acceptance_incomplete": {
+                "const": True,
+            },
+            "acceptance_gap_reason": dict(non_empty_string),
+            "human_request": {"type": "null"},
+        },
+        "required": [
+            "current_stage_acceptance_incomplete",
+            "acceptance_gap_reason",
+            "human_request",
+        ],
+    }
+
+    # Branch B: acceptance complete. No gap reason is allowed; a genuine
+    # human request object (or null) remains expressible.
+    acceptance_complete_branch: dict[str, object] = {
+        "type": "object",
+        "properties": {
+            "current_stage_acceptance_incomplete": {
+                "const": False,
+            },
+            "acceptance_gap_reason": {"type": "null"},
+            "human_request": {
+                "anyOf": [
+                    human_request_schema,
+                    {"type": "null"},
+                ],
+            },
+        },
+        "required": [
+            "current_stage_acceptance_incomplete",
+            "acceptance_gap_reason",
+            "human_request",
+        ],
     }
 
     return {
@@ -454,4 +512,8 @@ def finalizer_result_json_schema() -> dict[str, object]:
                 ],
             },
         },
+        "anyOf": [
+            acceptance_incomplete_branch,
+            acceptance_complete_branch,
+        ],
     }

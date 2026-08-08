@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -418,3 +419,247 @@ def test_non_null_reason_is_not_coerced() -> None:
     assert document.acceptance_gap_reason == (
         "Null handling still requires development."
     )
+
+
+# ──────────────────────────────────────────────────────────────────
+# Provider-facing schema: cross-field acceptance/human_request
+# contract branches.
+# ──────────────────────────────────────────────────────────────────
+
+
+def _schema_applies(
+    schema: dict[str, object],
+    instance: object,
+) -> bool:
+    """Evaluate the restricted JSON Schema subset the finalizer uses.
+
+    Supports: ``type``, ``const``, ``enum``, ``properties``,
+    ``required``, ``additionalProperties``, ``items``, ``anyOf``,
+    ``minLength`` and ``pattern``. This mirrors the deterministic
+    construction of ``finalizer_result_json_schema`` without requiring
+    an external validator dependency.
+    """
+
+    schema_type = schema.get("type")
+
+    if schema_type == "object":
+        if not isinstance(instance, dict):
+            return False
+    elif schema_type == "array":
+        if not isinstance(instance, list):
+            return False
+    elif schema_type == "string":
+        if not isinstance(instance, str):
+            return False
+    elif schema_type == "integer":
+        if isinstance(instance, bool) or not isinstance(
+            instance,
+            int,
+        ):
+            return False
+    elif schema_type == "boolean":
+        if not isinstance(instance, bool):
+            return False
+    elif schema_type == "null":
+        if instance is not None:
+            return False
+
+    if "const" in schema:
+        expected = schema["const"]
+        if isinstance(expected, bool) or isinstance(instance, bool):
+            if instance is not expected:
+                return False
+        elif instance != expected:
+            return False
+
+    if "enum" in schema:
+        if instance not in schema["enum"]:
+            return False
+
+    if isinstance(instance, str):
+        min_length = schema.get("minLength")
+        if isinstance(min_length, int) and len(instance) < min_length:
+            return False
+
+        pattern = schema.get("pattern")
+        if isinstance(pattern, str):
+            if re.search(pattern, instance) is None:
+                return False
+
+    if "anyOf" in schema:
+        alternatives = schema["anyOf"]
+        assert isinstance(alternatives, list)
+
+        if not any(
+            _schema_applies(alternative, instance)
+            for alternative in alternatives
+            if isinstance(alternative, dict)
+        ):
+            return False
+
+    if isinstance(instance, dict):
+        properties = schema.get("properties")
+        properties = (
+            properties if isinstance(properties, dict) else {}
+        )
+
+        required = schema.get("required")
+        required = (
+            required if isinstance(required, list) else []
+        )
+
+        for required_key in required:
+            if required_key not in instance:
+                return False
+
+        for key, value in instance.items():
+            if key in properties:
+                sub_schema = properties[key]
+                assert isinstance(sub_schema, dict)
+
+                if not _schema_applies(sub_schema, value):
+                    return False
+            elif schema.get("additionalProperties") is False:
+                return False
+
+    if isinstance(instance, list):
+        items = schema.get("items")
+
+        if isinstance(items, dict):
+            for item in instance:
+                if not _schema_applies(items, item):
+                    return False
+
+    return True
+
+
+def _placeholder_human_request() -> dict[str, object]:
+    return {
+        "question": "None",
+        "recommendation": "None",
+        "fallback": "None",
+    }
+
+
+def test_schema_accepts_incomplete_with_null_human_request() -> None:
+    schema = finalizer_result_json_schema()
+    raw = _valid_result()
+
+    assert raw["current_stage_acceptance_incomplete"] is True
+    assert raw["human_request"] is None
+
+    assert _schema_applies(schema, raw)
+
+
+def test_schema_rejects_incomplete_with_human_request_object() -> None:
+    schema = finalizer_result_json_schema()
+    raw = _valid_result()
+    raw["human_request"] = {
+        "question": "Which approach should be used?",
+        "recommendation": "Use the safer option.",
+        "fallback": "Pause development.",
+    }
+
+    assert not _schema_applies(schema, raw)
+
+
+def test_schema_rejects_incomplete_with_placeholder_object() -> None:
+    schema = finalizer_result_json_schema()
+    raw = _valid_result()
+    raw["human_request"] = _placeholder_human_request()
+
+    assert not _schema_applies(schema, raw)
+
+
+def test_schema_rejects_incomplete_without_gap_reason() -> None:
+    schema = finalizer_result_json_schema()
+    raw = _valid_result()
+    raw["acceptance_gap_reason"] = None
+
+    assert not _schema_applies(schema, raw)
+
+
+def test_schema_accepts_complete_with_null_human_request() -> None:
+    schema = finalizer_result_json_schema()
+    raw = _valid_result()
+    raw["current_stage_acceptance_incomplete"] = False
+    raw["acceptance_gap_reason"] = None
+    raw["human_request"] = None
+
+    assert _schema_applies(schema, raw)
+
+
+def test_schema_accepts_complete_with_valid_human_request() -> None:
+    schema = finalizer_result_json_schema()
+    raw = _valid_result()
+    raw["current_stage_acceptance_incomplete"] = False
+    raw["acceptance_gap_reason"] = None
+    raw["human_request"] = {
+        "question": "Keep the fallback?",
+        "recommendation": "Keep it for one release.",
+        "fallback": "Remove it next stage.",
+    }
+
+    assert _schema_applies(schema, raw)
+
+
+def test_schema_rejects_complete_with_gap_reason() -> None:
+    schema = finalizer_result_json_schema()
+    raw = _valid_result()
+    raw["current_stage_acceptance_incomplete"] = False
+
+    assert not _schema_applies(schema, raw)
+
+
+def test_schema_exposes_both_cross_field_branches() -> None:
+    schema = finalizer_result_json_schema()
+
+    branches = schema.get("anyOf")
+    assert isinstance(branches, list)
+    assert len(branches) == 2
+
+    incomplete_branch, complete_branch = branches
+    assert isinstance(incomplete_branch, dict)
+    assert isinstance(complete_branch, dict)
+
+    incomplete_properties = incomplete_branch["properties"]
+    assert isinstance(incomplete_properties, dict)
+    assert incomplete_properties[
+        "current_stage_acceptance_incomplete"
+    ] == {"const": True}
+    assert incomplete_properties["human_request"] == {
+        "type": "null"
+    }
+
+    complete_properties = complete_branch["properties"]
+    assert isinstance(complete_properties, dict)
+    assert complete_properties[
+        "current_stage_acceptance_incomplete"
+    ] == {"const": False}
+    assert complete_properties["acceptance_gap_reason"] == {
+        "type": "null"
+    }
+
+
+def test_validator_rejects_placeholder_human_request_when_incomplete() -> None:
+    raw = _valid_result()
+    raw["human_request"] = _placeholder_human_request()
+
+    with pytest.raises(
+        FinalizerResultSchemaError,
+        match=(
+            "human_request must be null when "
+            "current_stage_acceptance_incomplete is true"
+        ),
+    ):
+        validate_finalizer_result_document(raw)
+
+
+def test_validator_does_not_normalize_placeholder_object_to_null() -> None:
+    # Fail closed: an ambiguous placeholder object in the incomplete
+    # branch must be rejected outright, never silently coerced to null.
+    raw = _valid_result()
+    raw["human_request"] = _placeholder_human_request()
+
+    with pytest.raises(FinalizerResultSchemaError):
+        validate_finalizer_result_document(raw)

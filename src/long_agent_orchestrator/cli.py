@@ -2061,6 +2061,13 @@ def _run_recovery_once(
         max_turns=max_turns,
     )
 
+    # An exhausted stage-local Development budget escalates
+    # HUMAN_REQUIRED(development_blocked) durably during failure
+    # recording inside recovery. The recovery seam must preserve that
+    # macro state instead of downgrading it to paused.
+    if state.status == "human_required":
+        return state, "break"
+
     if (
         state.handoff_ready
         and state.last_stage_result in ("stage_complete", "task_complete")

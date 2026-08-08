@@ -77,6 +77,10 @@ def decide_autonomous_next_action(
         "max_turns",
         "no_marker",
         "api_retry_exhausted",
+        # Rejected structured-finalizer output: one bounded read-only
+        # finalizer protocol-correction attempt may run. Eligibility and
+        # the recovery budget are enforced by can_attempt_recovery.
+        "structured_finalizer_invalid",
     ):
         return "run_recovery"
 

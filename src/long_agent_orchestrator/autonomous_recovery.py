@@ -36,6 +36,7 @@ from long_agent_orchestrator.stage_runner import (
 )
 from long_agent_orchestrator.structured_finalizer import (
     StructuredFinalizerService,
+    protocol_correction_error,
 )
 from long_agent_orchestrator.verification import (
     VerificationResultJsonError,
@@ -94,6 +95,11 @@ def can_attempt_recovery(
         "tool_execution_timeout",
         "timeout",
         "api_retry_exhausted",
+        # A rejected structured-finalizer output is a finalizer-protocol
+        # failure, not Development: the remaining bounded recovery budget
+        # may spend one fresh read-only finalizer protocol-correction
+        # attempt carrying the exact prior validation error.
+        "structured_finalizer_invalid",
     }
 
     if (
@@ -455,6 +461,20 @@ class RecoveryService:
             else verification.completed_at
         )
 
+        # When the previous structured-finalizer output was rejected, this
+        # bounded attempt is a read-only protocol correction: the prompt
+        # carries the exact prior validation error so the model fixes the
+        # structured representation instead of re-deriving evidence.
+        correction_error: str | None = None
+        if (
+            state.last_stage_result
+            == "structured_finalizer_invalid"
+        ):
+            correction_error = protocol_correction_error(
+                state.recovery_last_failure
+                or recovery_failure
+            )
+
         result = self.structured_finalizer.run(
             state=state,
             plan_stage=plan_stage,
@@ -466,6 +486,7 @@ class RecoveryService:
             interruption_context=interruption_context,
             recovery_failure=recovery_failure,
             updated_at=updated_at,
+            protocol_correction_error=correction_error,
         )
 
         return self._finish_recovery(

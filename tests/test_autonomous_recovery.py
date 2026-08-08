@@ -75,3 +75,38 @@ def test_recovery_attempt_limit_is_enforced() -> None:
         state=state,
         stage_result=NO_MARKER_RESULT,
     )
+
+
+def test_structured_finalizer_invalid_is_recoverable_protocol_failure() -> None:
+    # A rejected structured-finalizer output is a finalizer-protocol
+    # failure. With one recovery attempt already recorded and remaining
+    # bounded budget, exactly one protocol-correction attempt is
+    # eligible — without requiring allow_incomplete_result.
+    state = make_state(
+        last_stage_result="structured_finalizer_invalid",
+        stage_count=2,
+        recovery_attempted_stage=2,
+        recovery_attempt_count=1,
+    )
+
+    assert can_attempt_recovery(
+        state=state,
+        stage_result=NO_MARKER_RESULT,
+    )
+
+
+def test_structured_finalizer_invalid_respects_recovery_budget() -> None:
+    # After the bounded budget (two recovery/finalizer attempts for the
+    # same stage) is exhausted, a second rejected structured-finalizer
+    # result cannot start another attempt: no unbounded loop.
+    state = make_state(
+        last_stage_result="structured_finalizer_invalid",
+        stage_count=2,
+        recovery_attempted_stage=2,
+        recovery_attempt_count=2,
+    )
+
+    assert not can_attempt_recovery(
+        state=state,
+        stage_result=NO_MARKER_RESULT,
+    )

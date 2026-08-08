@@ -640,3 +640,113 @@ def test_human_request_is_rejected_when_external_verification_failed(
         repository
     ).read_bytes() == original_handoff
     assert stage_result_path(repository).exists() is False
+
+
+def test_prompt_documents_human_request_json_null_semantics(
+    tmp_path: Path,
+) -> None:
+    evidence = collect_structured_finalizer_evidence(
+        repository_path=tmp_path,
+        verification=_verification(),
+    )
+
+    prompt = build_structured_finalizer_prompt(
+        repository_path=tmp_path,
+        plan_stage=_plan_stage(),
+        evidence=evidence,
+        interruption_context="Previous session ended.",
+        recovery_failure=None,
+    )
+
+    # human_request is a required top-level field whose legal
+    # no-decision value is the JSON null literal.
+    assert "required TOP-LEVEL FIELD" in prompt
+    assert '"human_request": null' in prompt
+    assert "JSON null" in prompt
+
+    # Placeholder sentinel objects are forbidden; the validator fails
+    # closed instead of normalizing them.
+    assert "placeholder human_request object" in prompt
+    assert '"None"' in prompt
+    assert '"N/A"' in prompt
+
+    # Branch contract: acceptance incomplete forces human_request null
+    # and a non-empty acceptance_gap_reason.
+    assert (
+        "when current_stage_acceptance_incomplete is true, "
+        "human_request MUST be the JSON null value"
+        in prompt
+    )
+    assert (
+        "When current_stage_acceptance_incomplete is true, "
+        "acceptance_gap_reason MUST be a non-empty explanation"
+        in prompt
+    )
+
+
+def test_prompt_includes_protocol_correction_section(
+    tmp_path: Path,
+) -> None:
+    evidence = collect_structured_finalizer_evidence(
+        repository_path=tmp_path,
+        verification=_verification(),
+    )
+
+    prompt = build_structured_finalizer_prompt(
+        repository_path=tmp_path,
+        plan_stage=_plan_stage(),
+        evidence=evidence,
+        interruption_context="Previous session ended.",
+        recovery_failure=(
+            "invalid structured finalizer output: "
+            "human_request must be null when "
+            "current_stage_acceptance_incomplete is true"
+        ),
+        protocol_correction_error=(
+            "human_request must be null when "
+            "current_stage_acceptance_incomplete is true"
+        ),
+    )
+
+    assert "## Structured protocol correction" in prompt
+    assert "Previous structured output was rejected:" in prompt
+    assert (
+        "human_request must be null when "
+        "current_stage_acceptance_incomplete is true"
+        in prompt
+    )
+    assert (
+        "protocol correction, not development"
+        in prompt.lower()
+    )
+    assert (
+        "Use the authoritative external verification evidence "
+        "exactly as-is"
+        in prompt
+    )
+    assert "do not modify any product file" in prompt.lower()
+    assert (
+        "Do not reinterpret a failing verification result into "
+        "success merely to satisfy the schema"
+        in prompt
+    )
+
+
+def test_prompt_omits_protocol_correction_section_by_default(
+    tmp_path: Path,
+) -> None:
+    evidence = collect_structured_finalizer_evidence(
+        repository_path=tmp_path,
+        verification=_verification(),
+    )
+
+    prompt = build_structured_finalizer_prompt(
+        repository_path=tmp_path,
+        plan_stage=_plan_stage(),
+        evidence=evidence,
+        interruption_context="Previous session ended.",
+        recovery_failure=None,
+    )
+
+    assert "## Structured protocol correction" not in prompt
+    assert "Previous structured output was rejected:" not in prompt

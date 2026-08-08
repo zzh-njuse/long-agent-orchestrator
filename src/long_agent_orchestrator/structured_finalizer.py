@@ -62,6 +62,36 @@ _MAX_GIT_STATUS_CHARACTERS = 30_000
 _MAX_GIT_DIFF_CHARACTERS = 140_000
 _MAX_VERIFICATION_CHARACTERS = 80_000
 
+INVALID_FINALIZER_OUTPUT_PREFIX = (
+    "invalid structured finalizer output: "
+)
+
+
+def protocol_correction_error(
+    last_error: str | None,
+) -> str | None:
+    """Extract the exact prior validation error for a correction prompt.
+
+    Returns ``None`` when no prior rejection is recorded. The internal
+    orchestrator prefix is stripped so the prompt carries the exact
+    validation error text.
+    """
+
+    if last_error is None:
+        return None
+
+    text = last_error.strip()
+
+    if not text:
+        return None
+
+    if text.startswith(INVALID_FINALIZER_OUTPUT_PREFIX):
+        text = text[
+            len(INVALID_FINALIZER_OUTPUT_PREFIX):
+        ]
+
+    return text.strip() or None
+
 
 @dataclass(frozen=True)
 class StructuredFinalizerEvidence:
@@ -232,6 +262,7 @@ def build_structured_finalizer_prompt(
     evidence: StructuredFinalizerEvidence,
     interruption_context: str,
     recovery_failure: str | None,
+    protocol_correction_error: str | None = None,
 ) -> str:
     """Build a bounded prompt with strict authority and flexible narrative."""
 
@@ -240,6 +271,30 @@ def build_structured_finalizer_prompt(
         if recovery_failure is not None
         else "None recorded."
     )
+
+    protocol_correction_section = ""
+
+    if protocol_correction_error is not None:
+        protocol_correction_section = (
+            "## Structured protocol correction\n"
+            "\n"
+            "Previous structured output was rejected:\n"
+            f"{protocol_correction_error}\n"
+            "\n"
+            "This invocation is a protocol correction, not "
+            "Development:\n"
+            "\n"
+            "- Correct only the structured protocol representation "
+            "of the finalizer result so it satisfies the JSON Schema "
+            "and the cross-field contract described below.\n"
+            "- Use the authoritative external verification evidence "
+            "exactly as-is.\n"
+            "- Do not perform Development and do not modify any "
+            "product file.\n"
+            "- Do not reinterpret a failing verification result into "
+            "success merely to satisfy the schema.\n"
+            "\n"
+        )
 
     return (
         "You are an independent recovery finalizer.\n"
@@ -271,6 +326,7 @@ def build_structured_finalizer_prompt(
         "\n"
         f"{previous_failure}\n"
         "\n"
+        f"{protocol_correction_section}"
         "## Controller-collected Git status\n"
         "\n"
         "<git_status>\n"
@@ -320,8 +376,20 @@ def build_structured_finalizer_prompt(
         "acceptance_gap_reason must be a specific non-empty explanation "
         "identifying the unsatisfied CURRENT-stage objective or "
         "acceptance criterion and its supporting evidence.\n"
+        "- human_request is a required TOP-LEVEL FIELD of the "
+        "structured output; it is not a required object. When no human "
+        "decision is required, emit the JSON null value exactly: "
+        '"human_request": null.\n'
+        "- Never emit a placeholder human_request object whose fields "
+        'contain sentinel strings such as "None", "null", or "N/A". '
+        "If there is no genuine unresolved human decision, the only "
+        "legal value is JSON null.\n"
+        "- human_request and current_stage_acceptance_incomplete are "
+        "mutually exclusive: when current_stage_acceptance_incomplete "
+        "is true, human_request MUST be the JSON null value.\n"
+        "- When current_stage_acceptance_incomplete is true, "
+        "acceptance_gap_reason MUST be a non-empty explanation.\n"
         "- Use human_request only for a genuine unresolved human decision.\n"
-        "- human_request and current_stage_acceptance_incomplete are mutually exclusive.\n"
         "- Use human_request only when authoritative external verification passed.\n"
         "\n"
         "## Authority restrictions\n"
@@ -361,6 +429,7 @@ class StructuredFinalizerService:
         interruption_context: str,
         recovery_failure: str | None,
         updated_at: str,
+        protocol_correction_error: str | None = None,
     ) -> StructuredFinalizerRunResult:
         if max_turns < 1:
             raise ValueError(
@@ -378,6 +447,9 @@ class StructuredFinalizerService:
             evidence=evidence,
             interruption_context=interruption_context,
             recovery_failure=recovery_failure,
+            protocol_correction_error=(
+                protocol_correction_error
+            ),
         )
 
         finalizer_document: FinalizerResultDocument | None = None
@@ -433,8 +505,8 @@ class StructuredFinalizerService:
                     STAGE_RESULT_INVALID,
                     None,
                     (
-                        "invalid structured finalizer output: "
-                        f"{exc}"
+                        INVALID_FINALIZER_OUTPUT_PREFIX
+                        + f"{exc}"
                     )[:500],
                     None,
                 )
