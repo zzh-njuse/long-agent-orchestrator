@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from long_agent_orchestrator.autonomous_plan import (
+    DEFAULT_MAX_STAGE_ATTEMPTS,
     AutonomousPlanDocument,
     AutonomousPlanStage,
 )
@@ -166,6 +167,155 @@ def clear_plan_revision_request(repository_path: Path) -> None:
         plan_revision_request_path(repository_path).unlink()
     except FileNotFoundError:
         pass
+
+
+
+class CurrentStagePlanRevisionCandidate(BaseModel):
+    """Human-triggered candidate semantics for one exhausted PLAN stage.
+
+    The candidate contains semantic fields only. It cannot author stage IDs,
+    dependencies, repair coverage, runtime counters, request IDs, timestamps,
+    or PLAN revision numbers.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str = Field(min_length=1)
+    rationale: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    objective: str = Field(min_length=1)
+    acceptance_criteria: list[str] = Field(min_length=1)
+    verification_commands: list[str] = Field(min_length=1)
+
+
+def current_stage_plan_revision_candidate_json_schema() -> dict[str, object]:
+    """Return the provider-facing schema for a bounded stage revision."""
+
+    return CurrentStagePlanRevisionCandidate.model_json_schema()
+
+
+def build_current_stage_plan_revision_request(
+    *,
+    current_plan: AutonomousPlanDocument,
+    requested_by_stage_id: str,
+    candidate: CurrentStagePlanRevisionCandidate,
+    request_id: str,
+    created_at: datetime,
+) -> PlanRevisionRequest:
+    """Build one Controller-owned PLAN revision request.
+
+    The model/human candidate may only redefine the current stage's bounded
+    semantic work. Controller-owned PLAN runtime state is removed from the
+    proposed document before screening. If approved later,
+    ``merge_approved_plan`` restores runtime state for semantically unchanged
+    stages and resets the changed stage as a new logical definition.
+    """
+
+    normalized_request_id = request_id.strip()
+    if not normalized_request_id:
+        raise PlanRevisionRequestError(
+            "request_id must not be blank"
+        )
+
+    current_stage = next(
+        (
+            stage
+            for stage in current_plan.stages
+            if stage.stage_id == requested_by_stage_id
+        ),
+        None,
+    )
+
+    if current_stage is None:
+        raise PlanRevisionRequestError(
+            "requested_by_stage_id does not exist in the current PLAN: "
+            f"{requested_by_stage_id}"
+        )
+
+    proposed_plan = current_plan.model_copy(
+        deep=True
+    )
+    proposed_plan.revision = (
+        current_plan.revision + 1
+    )
+
+    # PLAN revision proposals contain semantics only. Runtime ownership stays
+    # with the Controller and is reconstructed by merge_approved_plan after
+    # explicit human approval.
+    for stage in proposed_plan.stages:
+        stage.status = "pending"
+        stage.attempts = 0
+        stage.max_attempts = (
+            DEFAULT_MAX_STAGE_ATTEMPTS
+        )
+        stage.completed_stage_number = None
+        stage.last_summary = None
+
+    proposed_stage = next(
+        stage
+        for stage in proposed_plan.stages
+        if stage.stage_id == requested_by_stage_id
+    )
+
+    proposed_stage.title = candidate.title
+    proposed_stage.objective = (
+        candidate.objective
+    )
+    proposed_stage.acceptance_criteria = list(
+        candidate.acceptance_criteria
+    )
+    proposed_stage.verification_commands = list(
+        candidate.verification_commands
+    )
+
+    change_types: list[
+        PlanRevisionChangeType
+    ] = []
+
+    if (
+        current_stage.title
+        != proposed_stage.title
+        or current_stage.objective
+        != proposed_stage.objective
+    ):
+        change_types.append(
+            "stage_structure"
+        )
+
+    if (
+        current_stage.acceptance_criteria
+        != proposed_stage.acceptance_criteria
+    ):
+        change_types.append(
+            "acceptance_criteria"
+        )
+
+    if (
+        current_stage.verification_commands
+        != proposed_stage.verification_commands
+    ):
+        change_types.append(
+            "verification_commands"
+        )
+
+    if not change_types:
+        raise PlanRevisionRequestError(
+            "current-stage revision contains no substantive semantic change"
+        )
+
+    return PlanRevisionRequest(
+        request_id=normalized_request_id,
+        task_id=current_plan.task_id,
+        base_revision=current_plan.revision,
+        requested_by_stage_id=(
+            requested_by_stage_id
+        ),
+        created_at=created_at,
+        summary=candidate.summary.strip(),
+        rationale=candidate.rationale.strip(),
+        change_types=change_types,
+        proposed_plan=proposed_plan,
+    )
 
 
 PlanRevisionScreeningDecision = Literal["human_review", "rejected"]

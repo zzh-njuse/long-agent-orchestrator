@@ -110,6 +110,12 @@ from long_agent_orchestrator.human_input_runtime import (
     create_pending_for_stage,
     handle_waiting_input,
 )
+from long_agent_orchestrator.human_required_plan_revision_planning import (
+    HumanRequiredPlanRevisionPlanningService,
+)
+from long_agent_orchestrator.human_required_plan_revision_runtime import (
+    publish_human_required_plan_revision_request,
+)
 from long_agent_orchestrator.human_verification_request import (
     load_human_verification_request,
 )
@@ -3274,6 +3280,215 @@ def _run_autonomous_resume(
         release_autonomous_lock(lock_fd)
 
 
+def _run_autonomous_revise_plan(
+    arguments: argparse.Namespace,
+) -> int:
+    """Explicit human PLAN-revision proposal after Development exhaustion.
+
+    This command is deliberately separate from autonomous-resume:
+
+        HUMAN_REQUIRED(development_blocked)
+            -> explicit human diagnosis
+            -> fresh read-only Planning invocation
+            -> Controller publication
+            -> waiting_input(plan_revision)
+
+    It never approves or applies the proposed PLAN and never performs
+    Development.
+    """
+
+    task_id = str(
+        arguments.task_id
+    ).strip()
+
+    diagnosis = str(
+        arguments.diagnosis
+    ).strip()
+
+    if not diagnosis:
+        raise ValueError(
+            "diagnosis must not be empty"
+        )
+
+    state_root = (
+        Path(
+            arguments.state_root
+        )
+        .expanduser()
+        .resolve()
+    )
+
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            "Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    # This command performs a model invocation and then a Controller state
+    # transition. It therefore owns the same task-level serialization boundary
+    # as autonomous-resume, unlike autonomous-answer which only writes a human
+    # response through its independent small lock.
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        existing = load_autonomous_state(
+            task_directory
+        )
+
+        if existing is None:
+            raise ValueError(
+                "Autonomous task does not exist: "
+                f"{task_id}"
+            )
+
+        # Keep the ordinary autonomous-resume HUMAN_REQUIRED barrier intact.
+        # This explicit command is the only bounded entry added for the
+        # development_blocked case; the Planning Service performs the detailed
+        # eligibility checks before any model call.
+        if existing.status != "human_required":
+            raise ValueError(
+                "autonomous-revise-plan requires "
+                "status='human_required'"
+            )
+
+        if (
+            existing.human_required_reason
+            != "development_blocked"
+        ):
+            raise ValueError(
+                "autonomous-revise-plan only supports "
+                "HUMAN_REQUIRED(development_blocked)"
+            )
+
+        repository_path = (
+            Path(
+                existing.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        # This explicit Controller entry point is an authoritative continuation
+        # boundary just like autonomous-resume. Requirement drift therefore
+        # receives the existing durable fail-closed transition before any
+        # Planning model invocation.
+        authority_failure = (
+            enforce_requirement_source_authority(
+                existing,
+                task_directory,
+                repository_path=(
+                    repository_path
+                ),
+            )
+        )
+
+        if authority_failure is not None:
+            _print_autonomous_outcome(
+                authority_failure,
+                json_output=(
+                    arguments.json_output
+                ),
+                task_directory=(
+                    task_directory
+                ),
+            )
+            return _autonomous_exit_code(
+                authority_failure
+            )
+
+        claude_executable = (
+            _resolve_claude_executable(
+                arguments.claude_executable
+            )
+        )
+
+        max_turns = int(
+            arguments.max_turns
+        )
+
+        effort = (
+            _resolve_autonomous_effort(
+                arguments.effort,
+                existing.effort,
+            )
+        )
+
+        # The planning invocation reads effort from the durable autonomous
+        # state exactly like the other stage-neutral invocation services.
+        existing.effort = effort
+
+        runtime = AutonomousInvocationContext(
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=(
+                claude_executable
+            ),
+        )
+
+        invocation = (
+            AutonomousInvocationService(
+                runtime=runtime,
+                utc_now_iso=_utc_now_iso,
+                seconds_since=_seconds_since,
+                repository_latest_mtime=(
+                    _repository_latest_mtime
+                ),
+            )
+        )
+
+        planning = (
+            HumanRequiredPlanRevisionPlanningService(
+                invocation=invocation
+            )
+        )
+
+        proposal = planning.run(
+            state=existing,
+            diagnosis=diagnosis,
+            max_turns=max_turns,
+        )
+
+        publish_human_required_plan_revision_request(
+            state=proposal.state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            request=proposal.request,
+        )
+
+        # PLAN revision runtime mutates and persists the supplied
+        # AutonomousState in place. Its result describes the publication
+        # action and intentionally does not own a second state object.
+        final_state = proposal.state
+
+        _print_autonomous_outcome(
+            final_state,
+            json_output=(
+                arguments.json_output
+            ),
+            task_directory=task_directory,
+        )
+
+        return _autonomous_exit_code(
+            final_state
+        )
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
+
 def _run_autonomous_status(
     arguments: argparse.Namespace,
 ) -> int:
@@ -4265,6 +4480,55 @@ def build_parser() -> argparse.ArgumentParser:
     _add_continuous_arguments(autonomous_resume_parser)
     _add_context_guard_arguments(autonomous_resume_parser, resume=True)
 
+    autonomous_revise_plan_parser = commands.add_parser(
+        "autonomous-revise-plan",
+        help=(
+            "Explicitly request a read-only PLAN revision proposal after "
+            "HUMAN_REQUIRED(development_blocked)"
+        ),
+        description=(
+            "Use an explicit human diagnosis to request a fresh read-only "
+            "Planning proposal for the exhausted current PLAN stage. The "
+            "Controller publishes the proposal for human review but does not "
+            "approve it, apply PLAN.json, or run Development."
+        ),
+    )
+    _add_lookup_arguments(
+        autonomous_revise_plan_parser
+    )
+    autonomous_revise_plan_parser.add_argument(
+        "--diagnosis",
+        required=True,
+        help=(
+            "Explicit human diagnosis explaining why the exhausted current "
+            "stage should be semantically revised"
+        ),
+    )
+    autonomous_revise_plan_parser.add_argument(
+        "--claude-executable",
+        help=(
+            "Claude Code executable path or command name"
+        ),
+    )
+    autonomous_revise_plan_parser.add_argument(
+        "--max-turns",
+        type=_positive_int,
+        default=40,
+        help=(
+            "Maximum turns for the read-only Planning invocation "
+            "(default: 40, must be >= 1)"
+        ),
+    )
+    autonomous_revise_plan_parser.add_argument(
+        "--effort",
+        choices=CLAUDE_EFFORT_LEVELS,
+        default=None,
+        help=(
+            "Override the persisted Claude Code effort for this Planning "
+            "invocation (default: reuse task setting)"
+        ),
+    )
+
     autonomous_status_parser = commands.add_parser(
         "autonomous-status",
         help="Show autonomous task status without invoking Claude",
@@ -4373,6 +4637,9 @@ def main(
 
         if arguments.command == "autonomous-resume":
             return _run_autonomous_resume(arguments)
+
+        if arguments.command == "autonomous-revise-plan":
+            return _run_autonomous_revise_plan(arguments)
 
         if arguments.command == "autonomous-status":
             return _run_autonomous_status(arguments)
