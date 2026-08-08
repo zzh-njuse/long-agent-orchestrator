@@ -166,6 +166,8 @@ class BudgetedClaudeRunner:
         process_started_callback: Callable[[int], None] | None = None,
         process_monitor_callback: Callable[[int], str | None] | None = None,
         process_monitor_interval_seconds: float = 1.0,
+        stream_events: bool = False,
+        stream_event_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> BudgetedRunResult:
         attempt_count = 0
         log_paths: list[Path] = []
@@ -240,6 +242,8 @@ class BudgetedClaudeRunner:
                 process_monitor_interval_seconds=(
                     process_monitor_interval_seconds
                 ),
+                stream_events=stream_events,
+                stream_event_callback=stream_event_callback,
             )
 
             attempt_count += 1

@@ -193,6 +193,20 @@ class AutonomousState(BaseModel):
     context_guard_triggered_at: str | None = None
     context_rotation_count: int = 0
 
+    # ── Progress Monitor V1 (actor-aware forward-progress observation) ──
+    # Real-time trusted progress telemetry. These fields replace the historical
+    # repository-mtime idle heuristic. Old states without them load with the
+    # deterministic defaults below. Only allowlisted trusted events advance
+    # ``progress_sequence`` / ``last_progress_at``; ``stream_event_sequence``
+    # counts every parsed stream event (observability only).
+    progress_active_actor: str = "NONE"  # NONE / MODEL / TOOL
+    progress_sequence: int = 0
+    stream_event_sequence: int = 0
+    last_progress_at: str | None = None
+    last_progress_type: str | None = None
+    active_tool_use_ids: list[str] = Field(default_factory=list)
+    tool_phase_started_at: str | None = None
+
     # ── Claude 自主规划 / docs/agent/PLAN.json ──
     # 仅在 autonomous-start 显式传入 --persistent-plan 时启用。旧任务
     # 默认关闭，以保持向后兼容；一旦启用，resume 会沿用持久化设置。

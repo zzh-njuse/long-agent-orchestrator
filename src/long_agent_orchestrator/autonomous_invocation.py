@@ -5,13 +5,28 @@ future independent Task Auditor calls.
 
 It deliberately does not interpret a model result as a Development Stage
 result and does not perform Stage state transitions.
+
+Progress Monitor V1
+-------------------
+Liveness is no longer derived from repository mtime or context metrics alone.
+The Claude invocation runs with real-time ``stream-json`` output; a centralized
+allowlist classifier turns trusted stream events (plus the repository watcher
+and genuinely new provider request metrics) into actor-aware forward progress.
+Two separate timeouts apply:
+
+* ``model_progress_timeout`` — only while the MODEL actor is active;
+* ``tool_execution_timeout`` — only while the TOOL actor is active.
+
+Context Guard remains a distinct context-capacity concern and is never required
+for liveness.
 """
 
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -28,14 +43,24 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedRunResult,
 )
+from long_agent_orchestrator.progress_monitor import (
+    RuntimeProgressState,
+)
 from long_agent_orchestrator.timeouts import (
-    IDLE_ACTIVITY_TIMEOUT_SECONDS,
+    MODEL_PROGRESS_TIMEOUT_SECONDS,
+    TOOL_EXECUTION_TIMEOUT_SECONDS,
     WRITE_CLAUDE_TIMEOUT_SECONDS,
 )
 
 UtcNowIso = Callable[[], str]
 SecondsSince = Callable[[str | None], float | None]
 RepositoryLatestMtime = Callable[[Path], float]
+Clock = Callable[[], float]
+
+# Progress telemetry is persisted at a bounded cadence (and always on lifecycle
+# transitions) so high-frequency thinking/text deltas do not rewrite
+# autonomous-state.json per token.
+PROGRESS_PERSIST_INTERVAL_SECONDS = 5.0
 
 
 @dataclass(
@@ -50,9 +75,7 @@ class AutonomousInvocationRunResult:
     context_guard_error: str | None
 
 
-@dataclass(
-    frozen=True,
-)
+@dataclass(frozen=True)
 class AutonomousInvocationService:
     """Run Claude while owning only invocation-level runtime state."""
 
@@ -60,6 +83,36 @@ class AutonomousInvocationService:
     utc_now_iso: UtcNowIso
     seconds_since: SecondsSince
     repository_latest_mtime: RepositoryLatestMtime
+    # Actor-aware timeout policy. Injectable for deterministic tests.
+    model_progress_timeout_seconds: float = (
+        MODEL_PROGRESS_TIMEOUT_SECONDS
+    )
+    tool_execution_timeout_seconds: float = (
+        TOOL_EXECUTION_TIMEOUT_SECONDS
+    )
+    progress_persist_interval_seconds: float = (
+        PROGRESS_PERSIST_INTERVAL_SECONDS
+    )
+    clock: Clock = field(default=time.monotonic)
+
+    def _sync_progress_to_state(
+        self,
+        state: AutonomousState,
+        progress: RuntimeProgressState,
+    ) -> None:
+        """Copy in-memory progress telemetry onto the persisted state model."""
+
+        state.progress_active_actor = progress.active_actor
+        state.progress_sequence = progress.progress_sequence
+        state.stream_event_sequence = progress.stream_event_sequence
+        state.last_progress_at = progress.last_progress_at
+        state.last_progress_type = progress.last_progress_type
+        state.active_tool_use_ids = progress.active_tool_use_ids()
+        state.tool_phase_started_at = progress.tool_phase_started_at
+
+        # Keep the historical activity marker meaningful for status display.
+        if progress.last_progress_at is not None:
+            state.last_activity_at = progress.last_progress_at
 
     def run(
         self,
@@ -168,11 +221,20 @@ class AutonomousInvocationService:
             )
         )
 
+        # Context Guard stays a separate context-capacity concern. It may be
+        # unavailable; liveness must never depend on it.
         context_monitor = (
             runtime.create_context_monitor(
                 state
             )
         )
+
+        # Actor-aware forward-progress state for this invocation.
+        progress = RuntimeProgressState(
+            utc_now_iso=self.utc_now_iso,
+            clock=self.clock,
+        )
+        last_progress_persist_mono = self.clock()
 
         context_guard_error: (
             str | None
@@ -224,10 +286,35 @@ class AutonomousInvocationService:
             None
         )
 
+        # Anchor the MODEL actor at invocation start so a completely silent
+        # invocation still times out under the model progress policy.
+        progress.mark_invocation_started()
+        self._sync_progress_to_state(state, progress)
+
         save_autonomous_state(
             state,
             task_directory,
         )
+
+        def _maybe_persist_progress(force: bool = False) -> None:
+            nonlocal last_progress_persist_mono
+
+            now_mono = self.clock()
+            elapsed = (
+                now_mono - last_progress_persist_mono
+            )
+            if not force and (
+                elapsed
+                < self.progress_persist_interval_seconds
+            ):
+                return
+
+            self._sync_progress_to_state(state, progress)
+            save_autonomous_state(
+                state,
+                task_directory,
+            )
+            last_progress_persist_mono = now_mono
 
         def _process_started(
             pid: int,
@@ -239,67 +326,37 @@ class AutonomousInvocationService:
                 task_directory,
             )
 
+        def _on_stream_event(
+            event: dict[str, Any],
+        ) -> None:
+            previous_actor = progress.active_actor
+            previous_tool_count = len(
+                progress.active_tool_ids
+            )
+
+            progress.observe_stream_event(event)
+
+            lifecycle_changed = (
+                progress.active_actor != previous_actor
+                or len(progress.active_tool_ids)
+                != previous_tool_count
+            )
+
+            _maybe_persist_progress(force=lifecycle_changed)
+
         def _process_monitor(
             _pid: int,
         ) -> str | None:
             nonlocal context_guard_error
             nonlocal last_repository_mtime
 
+            # 1. Context Guard (context capacity) — optional, never required
+            #    for liveness.
             observation = (
                 context_monitor.poll()
                 if context_monitor
                 is not None
                 else None
-            )
-
-            current_repository_mtime = (
-                self.repository_latest_mtime(
-                    invocation_working_directory
-                )
-            )
-
-            repository_changed = (
-                current_repository_mtime
-                > last_repository_mtime
-            )
-
-            if (
-                observation is None
-                and not repository_changed
-            ):
-                idle_seconds = (
-                    self.seconds_since(
-                        state.last_activity_at
-                    )
-                )
-
-                if (
-                    idle_seconds is not None
-                    and idle_seconds
-                    > IDLE_ACTIVITY_TIMEOUT_SECONDS
-                ):
-                    context_guard_error = (
-                        "Claude session idle timeout: "
-                        "no activity for "
-                        f"{idle_seconds:.0f}s"
-                    )
-
-                    save_autonomous_state(
-                        state,
-                        task_directory,
-                    )
-
-                    return "idle_timeout"
-
-                return None
-
-            if repository_changed:
-                last_repository_mtime = (
-                    current_repository_mtime
-                )
-
-            state.last_activity_at = (
-                self.utc_now_iso()
             )
 
             if observation is not None:
@@ -327,6 +384,15 @@ class AutonomousInvocationService:
                     observation.level
                 )
 
+                # A genuinely new provider request metric is a distinct strong
+                # trusted signal. Repeated identical metrics are deduplicated by
+                # signature and do not refresh progress.
+                signature = (
+                    f"{observation.timestamp}:"
+                    f"{observation.raw_body_bytes}"
+                )
+                progress.observe_request_sent(signature)
+
                 if (
                     observation.level
                     == "hard_limit"
@@ -345,6 +411,10 @@ class AutonomousInvocationService:
                         f"{state.context_hard_limit_bytes:,})."
                     )
 
+                    self._sync_progress_to_state(
+                        state,
+                        progress,
+                    )
                     save_autonomous_state(
                         state,
                         task_directory,
@@ -352,11 +422,47 @@ class AutonomousInvocationService:
 
                     return "context_guard"
 
-            save_autonomous_state(
-                state,
-                task_directory,
+            # 2. Repository change remains ONE trusted signal, but it no longer
+            #    defines liveness and never resets the absolute tool deadline.
+            current_repository_mtime = (
+                self.repository_latest_mtime(
+                    invocation_working_directory
+                )
             )
 
+            if (
+                current_repository_mtime
+                > last_repository_mtime
+            ):
+                last_repository_mtime = (
+                    current_repository_mtime
+                )
+                progress.observe_repository_changed()
+
+            # 3. Actor-aware watchdog. Only trusted forward progress (or the
+            #    lack of it) can terminate the invocation; PID liveness is never
+            #    consulted.
+            watchdog_reason = progress.evaluate_timeouts(
+                model_progress_timeout_seconds=(
+                    self.model_progress_timeout_seconds
+                ),
+                tool_execution_timeout_seconds=(
+                    self.tool_execution_timeout_seconds
+                ),
+            )
+
+            if watchdog_reason is not None:
+                self._sync_progress_to_state(
+                    state,
+                    progress,
+                )
+                save_autonomous_state(
+                    state,
+                    task_directory,
+                )
+                return watchdog_reason
+
+            _maybe_persist_progress(force=False)
             return None
 
         effective_metadata: dict[
@@ -416,14 +522,17 @@ class AutonomousInvocationService:
                 process_started_callback=(
                     _process_started
                 ),
+                # The progress watchdog always runs, independent of Context
+                # Guard availability.
                 process_monitor_callback=(
                     _process_monitor
-                    if context_monitor
-                    is not None
-                    else None
                 ),
                 process_monitor_interval_seconds=(
                     state.context_poll_seconds
+                ),
+                stream_events=True,
+                stream_event_callback=(
+                    _on_stream_event
                 ),
             )
         except BaseException:
@@ -445,6 +554,12 @@ class AutonomousInvocationService:
             )
             state.last_call_kind = (
                 call_kind
+            )
+
+            progress.mark_invocation_finished()
+            self._sync_progress_to_state(
+                state,
+                progress,
             )
 
             save_autonomous_state(
@@ -506,6 +621,12 @@ class AutonomousInvocationService:
         )
         state.last_call_retry_delays_seconds = list(
             outcome.retry_delays_seconds
+        )
+
+        progress.mark_invocation_finished()
+        self._sync_progress_to_state(
+            state,
+            progress,
         )
 
         save_autonomous_state(

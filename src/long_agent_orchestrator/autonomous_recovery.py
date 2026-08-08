@@ -90,6 +90,8 @@ def can_attempt_recovery(
         "max_turns",
         "context_limit",
         "idle_timeout",
+        "model_progress_timeout",
+        "tool_execution_timeout",
         "timeout",
         "api_retry_exhausted",
     }

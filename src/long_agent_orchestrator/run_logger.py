@@ -15,6 +15,24 @@ class RunLogger:
         self.run_directory = run_directory.resolve()
         self.run_directory.mkdir(parents=True, exist_ok=True)
 
+    def allocate_run(self) -> tuple[str, datetime, Path, Path]:
+        """Pre-allocate a run identifier and its log paths.
+
+        Streaming writes the event NDJSON while the Claude process is still
+        running, so both paths must be known before the call starts.  The
+        normalized final JSON log and the raw event log share one run id:
+
+            logs/<timestamp>_<run_id>.json
+            logs/<timestamp>_<run_id>.events.ndjson
+        """
+
+        created_at = datetime.now(UTC)
+        run_id = uuid4().hex
+        base = f"{created_at:%Y%m%dT%H%M%S.%fZ}_{run_id}"
+        json_path = self.run_directory / f"{base}.json"
+        events_path = self.run_directory / f"{base}.events.ndjson"
+        return run_id, created_at, json_path, events_path
+
     def log(
         self,
         *,
@@ -23,9 +41,13 @@ class RunLogger:
         task_id: str | None = None,
         node_name: str | None = None,
         metadata: dict[str, object] | None = None,
+        run_id: str | None = None,
+        created_at: datetime | None = None,
     ) -> Path:
-        created_at = datetime.now(UTC)
-        run_id = uuid4().hex
+        if created_at is None:
+            created_at = datetime.now(UTC)
+        if run_id is None:
+            run_id = uuid4().hex
 
         record = {
             "schema_version": 1,

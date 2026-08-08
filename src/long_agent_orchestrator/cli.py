@@ -2513,19 +2513,25 @@ def _should_resume_interrupted_plan_session(
 ) -> bool:
     """Return whether the same interrupted PLAN session should be resumed.
 
-    A 30-minute idle timeout remains a real failure and the Claude process
+    A progress/execution timeout remains a real failure and the Claude process
     stays terminated. This only decides whether a later autonomous-resume
     should start a new process with ``--resume`` so the unfinished stage can
     reuse its conversation context.
 
-    Each PLAN stage gets at most one such timeout-session recovery.
+    Each PLAN stage gets at most one such timeout-session recovery.  The
+    historical ``idle_timeout`` stays readable for backward compatibility.
     """
 
     current_stage_number = state.stage_count + 1
 
     return (
         state.status == "blocked"
-        and state.failure_kind in {"idle_timeout", "timeout"}
+        and state.failure_kind in {
+            "idle_timeout",
+            "model_progress_timeout",
+            "tool_execution_timeout",
+            "timeout",
+        }
         and state.claude_session_id is not None
         and (
             state.interrupted_resume_attempted_stage

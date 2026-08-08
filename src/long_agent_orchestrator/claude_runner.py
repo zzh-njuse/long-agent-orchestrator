@@ -1,5 +1,6 @@
 import json
 import os
+import queue
 import re
 import signal
 import subprocess
@@ -37,6 +38,8 @@ FailureKind = Literal[
     "process_error",
     "context_limit",
     "idle_timeout",
+    "model_progress_timeout",
+    "tool_execution_timeout",
     "unknown",
 ]
 
@@ -155,8 +158,15 @@ class ClaudeRunResult(BaseModel):
         if self.terminal_reason == "context_guard":
             return "context_limit"
 
+        # Historical idle_timeout remains readable for backward compatibility.
         if self.terminal_reason == "idle_timeout":
             return "idle_timeout"
+
+        if self.terminal_reason == "model_progress_timeout":
+            return "model_progress_timeout"
+
+        if self.terminal_reason == "tool_execution_timeout":
+            return "tool_execution_timeout"
 
         error_text = self.error_text
 
@@ -252,6 +262,9 @@ class ClaudeRunner:
         process_started_callback: Callable[[int], None] | None = None,
         process_monitor_callback: Callable[[int], str | None] | None = None,
         process_monitor_interval_seconds: float = 1.0,
+        stream_events: bool = False,
+        stream_event_callback: Callable[[dict[str, Any]], None] | None = None,
+        event_log_path: Path | None = None,
     ) -> ClaudeRunResult:
         if not prompt.strip():
             raise ValueError("Prompt must not be empty")
@@ -283,13 +296,21 @@ class ClaudeRunner:
         command.extend(
             [
                 "--output-format",
-                "json",
+                "stream-json" if stream_events else "json",
                 "--max-turns",
                 str(max_turns),
                 "--effort",
                 effort,
             ]
         )
+
+        if stream_events:
+            command.extend(
+                [
+                    "--verbose",
+                    "--include-partial-messages",
+                ]
+            )
 
         if resume_session_id is not None:
             command.extend(["--resume", resume_session_id])
@@ -457,6 +478,21 @@ class ClaudeRunner:
         deadline = started_at + effective_timeout
         monitor_reason: str | None = None
         timed_out = False
+
+        if stream_events:
+            return self._run_stream_json(
+                process=process,
+                started_at=started_at,
+                deadline=deadline,
+                effective_timeout=effective_timeout,
+                stdin_prompt=prompt if prompt_via_stdin else None,
+                process_monitor_callback=process_monitor_callback,
+                process_monitor_interval_seconds=(
+                    process_monitor_interval_seconds
+                ),
+                stream_event_callback=stream_event_callback,
+                event_log_path=event_log_path,
+            )
 
         if prompt_via_stdin:
             communication_result: list[tuple[str, str]] = []
@@ -731,6 +767,378 @@ class ClaudeRunner:
             output_tokens=int(usage.get("output_tokens") or 0),
             cache_read_input_tokens=int(usage.get("cache_read_input_tokens") or 0),
             cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
+            structured_output=structured_output,
+            result=response.get("result"),
+            errors=errors,
+            stderr=stderr,
+            raw_response=response,
+        )
+
+    def _run_stream_json(
+        self,
+        *,
+        process: subprocess.Popen[str],
+        started_at: float,
+        deadline: float,
+        effective_timeout: float,
+        stdin_prompt: str | None,
+        process_monitor_callback: Callable[[int], str | None] | None,
+        process_monitor_interval_seconds: float,
+        stream_event_callback: Callable[[dict[str, Any]], None] | None,
+        event_log_path: Path | None,
+    ) -> ClaudeRunResult:
+        """Consume ``--output-format stream-json`` NDJSON in real time.
+
+        Reads each NDJSON line while the process runs, forwards non-result
+        events to ``stream_event_callback`` for progress observation, and writes
+        every raw line to ``event_log_path``.  The final ``{"type": "result"}``
+        event is captured and normalized into the same ``ClaudeRunResult``
+        semantics the JSON path produces, so upper layers are unchanged.
+        """
+
+        # The process is always created with stdout/stderr pipes in this path.
+        stdout_stream = process.stdout
+        stderr_stream = process.stderr
+        assert stdout_stream is not None
+        assert stderr_stream is not None
+
+        eof = object()
+        line_queue: queue.Queue[object] = queue.Queue()
+
+        def _stdout_reader() -> None:
+            try:
+                for line in stdout_stream:
+                    line_queue.put(line)
+            finally:
+                line_queue.put(eof)
+
+        reader_thread = threading.Thread(
+            target=_stdout_reader,
+            name="claude-stream-reader",
+            daemon=True,
+        )
+        reader_thread.start()
+
+        stderr_chunks: list[str] = []
+
+        def _stderr_reader() -> None:
+            try:
+                stderr_chunks.append(stderr_stream.read() or "")
+            except (OSError, ValueError):
+                stderr_chunks.append("")
+
+        stderr_thread = threading.Thread(
+            target=_stderr_reader,
+            name="claude-stream-stderr",
+            daemon=True,
+        )
+        stderr_thread.start()
+
+        if stdin_prompt is not None:
+
+            def _stdin_writer() -> None:
+                try:
+                    if process.stdin is not None:
+                        process.stdin.write(stdin_prompt)
+                        process.stdin.close()
+                except (BrokenPipeError, OSError):
+                    pass
+
+            threading.Thread(
+                target=_stdin_writer,
+                name="claude-stream-stdin",
+                daemon=True,
+            ).start()
+
+        event_log_handle = None
+        if event_log_path is not None:
+            event_log_handle = event_log_path.open("w", encoding="utf-8")
+
+        final_result: dict[str, Any] | None = None
+        monitor_reason: str | None = None
+        timed_out = False
+        stopped_early = False
+
+        # Lines that are not individually valid NDJSON events are accumulated so
+        # that a legacy pretty-printed multi-line JSON final output can still be
+        # reconstructed and parsed once the stream ends.
+        legacy_fragments: list[str] = []
+
+        def _record_line(line: str, *, dispatch: bool) -> None:
+            nonlocal final_result
+
+            if event_log_handle is not None:
+                event_log_handle.write(
+                    line if line.endswith("\n") else line + "\n"
+                )
+
+            text = line.strip()
+            if not text:
+                return
+
+            try:
+                event = json.loads(text)
+            except json.JSONDecodeError:
+                legacy_fragments.append(text)
+                return
+
+            if not isinstance(event, dict):
+                legacy_fragments.append(text)
+                return
+
+            if event.get("type") == "result":
+                final_result = event
+                return
+
+            # Real stream-json tags every line with ``type``.  A JSON object
+            # without ``type`` is the legacy single-object final output
+            # (``--output-format json``); accept it as the final result so the
+            # streaming path stays compatible with non-streaming producers.
+            if "type" not in event and (
+                "is_error" in event
+                or "terminal_reason" in event
+                or "result" in event
+            ):
+                final_result = event
+                return
+
+            if dispatch and stream_event_callback is not None:
+                stream_event_callback(event)
+
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    stopped_early = True
+                    self._terminate_process_group(process)
+                    break
+
+                wait_seconds = min(
+                    process_monitor_interval_seconds,
+                    remaining,
+                )
+
+                try:
+                    item = line_queue.get(timeout=wait_seconds)
+                except queue.Empty:
+                    if process_monitor_callback is not None:
+                        monitor_reason = process_monitor_callback(
+                            process.pid
+                        )
+                        if monitor_reason is not None:
+                            stopped_early = True
+                            self._terminate_process_group(process)
+                            break
+                    continue
+
+                if item is eof:
+                    break
+
+                _record_line(str(item), dispatch=True)
+
+            # When we stopped the process early (watchdog / wall-clock timeout)
+            # Claude may flush a final result event on SIGTERM. Drain the
+            # remaining buffered lines so session/turn/usage metadata survives.
+            if stopped_early:
+                drain_deadline = time.monotonic() + 5.0
+                while time.monotonic() < drain_deadline:
+                    try:
+                        item = line_queue.get(timeout=0.25)
+                    except queue.Empty:
+                        if process.poll() is not None and line_queue.empty():
+                            break
+                        continue
+                    if item is eof:
+                        break
+                    _record_line(str(item), dispatch=False)
+        except BaseException:
+            self._terminate_process_group(process)
+            raise
+        finally:
+            if event_log_handle is not None:
+                event_log_handle.close()
+
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self._terminate_process_group(process)
+
+        stderr_thread.join(timeout=5)
+        stderr = stderr_chunks[0] if stderr_chunks else ""
+        duration_seconds = time.monotonic() - started_at
+
+        if final_result is None and legacy_fragments:
+            # A legacy producer may pretty-print the final JSON across several
+            # lines.  Rejoin the non-NDJSON fragments and attempt one parse so a
+            # SIGTERM-flushed or non-streaming output still yields metadata.
+            joined = "\n".join(legacy_fragments).strip()
+            if joined:
+                try:
+                    legacy = json.loads(joined)
+                except json.JSONDecodeError:
+                    legacy = None
+                if isinstance(legacy, dict) and (
+                    "is_error" in legacy
+                    or "terminal_reason" in legacy
+                    or "result" in legacy
+                ):
+                    final_result = legacy
+
+        if timed_out:
+            return ClaudeRunResult(
+                exit_code=process.returncode or -1,
+                timed_out=True,
+                duration_seconds=duration_seconds,
+                terminal_reason="timeout",
+                subtype="error_timeout",
+                errors=[
+                    f"Claude Code exceeded timeout of {effective_timeout} seconds"
+                ],
+                stderr=stderr,
+            )
+
+        if monitor_reason is not None:
+            monitor_error = (
+                "Claude Code was stopped by the outer process monitor: "
+                f"{monitor_reason}"
+            )
+
+            if final_result is not None:
+                response = final_result
+                raw_errors = response.get("errors")
+                embedded_errors = (
+                    [str(item) for item in raw_errors]
+                    if isinstance(raw_errors, list)
+                    else []
+                )
+                usage = response.get("usage")
+                if not isinstance(usage, dict):
+                    usage = {}
+                structured_output = response.get("structured_output")
+                if not isinstance(structured_output, dict):
+                    structured_output = None
+
+                return ClaudeRunResult(
+                    exit_code=process.returncode or -1,
+                    duration_seconds=duration_seconds,
+                    is_error=True,
+                    terminal_reason=monitor_reason,
+                    subtype=f"error_{monitor_reason}",
+                    session_id=response.get("session_id"),
+                    num_turns=response.get("num_turns"),
+                    total_cost_usd=float(
+                        response.get("total_cost_usd") or 0
+                    ),
+                    input_tokens=int(usage.get("input_tokens") or 0),
+                    output_tokens=int(usage.get("output_tokens") or 0),
+                    cache_read_input_tokens=int(
+                        usage.get("cache_read_input_tokens") or 0
+                    ),
+                    cache_creation_input_tokens=int(
+                        usage.get("cache_creation_input_tokens") or 0
+                    ),
+                    structured_output=structured_output,
+                    result=response.get("result"),
+                    errors=[monitor_error, *embedded_errors],
+                    stderr=stderr,
+                    raw_response=response,
+                )
+
+            return ClaudeRunResult(
+                exit_code=process.returncode or -1,
+                duration_seconds=duration_seconds,
+                terminal_reason=monitor_reason,
+                subtype=f"error_{monitor_reason}",
+                errors=[monitor_error],
+                stderr=stderr,
+            )
+
+        if final_result is None:
+            return ClaudeRunResult(
+                exit_code=process.returncode,
+                duration_seconds=duration_seconds,
+                terminal_reason="invalid_json",
+                subtype="error_invalid_json",
+                errors=[
+                    "Claude Code stream ended without a result event"
+                ],
+                stderr=stderr,
+            )
+
+        return self._result_from_stream_result(
+            final_result,
+            exit_code=process.returncode,
+            duration_seconds=duration_seconds,
+            stderr=stderr,
+        )
+
+    @staticmethod
+    def _stream_terminal_reason(response: dict[str, Any]) -> str | None:
+        """Normalize a stream ``result`` event to a terminal_reason.
+
+        The stream-json result event does not always carry an explicit
+        ``terminal_reason``; derive one that preserves the existing
+        ``ClaudeRunResult.failure_kind`` classification semantics.
+        """
+
+        explicit = response.get("terminal_reason")
+        if isinstance(explicit, str) and explicit:
+            return explicit
+
+        if not response.get("is_error", False):
+            return "completed"
+
+        subtype = response.get("subtype")
+        if subtype == "error_max_turns":
+            return "max_turns"
+
+        # Terminal API failures must keep precedence over incidental denial
+        # history; classify remaining error results as api_error so the
+        # existing rate-limit / permission precedence rules apply.
+        return "api_error"
+
+    def _result_from_stream_result(
+        self,
+        response: dict[str, Any],
+        *,
+        exit_code: int | None,
+        duration_seconds: float,
+        stderr: str,
+    ) -> ClaudeRunResult:
+        raw_errors = response.get("errors")
+        errors = (
+            [str(item) for item in raw_errors]
+            if isinstance(raw_errors, list)
+            else []
+        )
+
+        structured_output = response.get("structured_output")
+        if not isinstance(structured_output, dict):
+            structured_output = None
+
+        usage = response.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+
+        return ClaudeRunResult(
+            exit_code=exit_code if exit_code is not None else 0,
+            timed_out=False,
+            duration_seconds=duration_seconds,
+            is_error=bool(response.get("is_error", False)),
+            terminal_reason=self._stream_terminal_reason(response),
+            subtype=response.get("subtype"),
+            session_id=response.get("session_id"),
+            num_turns=response.get("num_turns"),
+            total_cost_usd=float(response.get("total_cost_usd") or 0),
+            input_tokens=int(usage.get("input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            cache_read_input_tokens=int(
+                usage.get("cache_read_input_tokens") or 0
+            ),
+            cache_creation_input_tokens=int(
+                usage.get("cache_creation_input_tokens") or 0
+            ),
             structured_output=structured_output,
             result=response.get("result"),
             errors=errors,

@@ -177,7 +177,14 @@ def _resolve_stage_result_after_run(
     这样可避免 Claude 已完成并写入结构化结果，却因为在最终回复前
     达到 turn 上限而被迫进行一次无意义 recovery。
     """
-    if failure_kind in {"max_turns", "context_limit", "idle_timeout", "timeout"}:
+    if failure_kind in {
+        "max_turns",
+        "context_limit",
+        "idle_timeout",
+        "model_progress_timeout",
+        "tool_execution_timeout",
+        "timeout",
+    }:
         (
             candidate_result,
             _resolve_error,
