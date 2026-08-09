@@ -432,8 +432,17 @@ class CandidateCheckResultProposal(
     The authoritative Requirement ID, origin, and check_spec are not accepted
     here. The Controller resolves them from the current Check universe.
 
-    The candidate may name only the immutable controlled-execution identity.
-    All execution metadata is resolved mechanically by the Controller.
+    A final Result may be supported either by static-inspection Evidence or by
+    controlled-execution-backed Evidence.
+
+    ``execution_id`` is therefore optional at the candidate protocol boundary:
+
+    - static-inspection-only Result -> execution_id is absent / null;
+    - execution-backed Result -> execution_id names the immutable Controller
+      EXEC identity that produced the supporting Evidence.
+
+    The Controller remains responsible for mechanically validating all
+    Evidence / EXEC provenance before persistence.
     """
 
     model_config = ConfigDict(
@@ -458,6 +467,11 @@ class CandidateCheckResultProposal(
         str | None
     ) = Field(
         default=None,
+        description=(
+            "Immutable Controller EXEC identity when this Result relies on "
+            "controlled-execution-backed Evidence. Omit or use null when the "
+            "Result relies only on static-inspection Evidence."
+        ),
         exclude_if=(
             lambda value: value is None
         ),
@@ -588,12 +602,6 @@ class CandidateCheckResultProposal(
             )
 
         if self.disposition == "executed":
-            if self.execution_id is None:
-                raise ValueError(
-                    "executed Check proposal "
-                    "requires execution_id"
-                )
-
             if self.outcome is None:
                 raise ValueError(
                     "executed Check proposal "

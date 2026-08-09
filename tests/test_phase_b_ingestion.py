@@ -13,6 +13,7 @@ from long_agent_orchestrator.phase_b_ingestion import (
     preflight_phase_b_turn,
 )
 from long_agent_orchestrator.phase_b_protocol import (
+    CandidatePhaseBTurn,
     PhaseBProtocolSchemaError,
     parse_candidate_phase_b_turn,
 )
@@ -165,7 +166,7 @@ def _install_runtime(
 
 
 def _static_observation_turn(
-) -> object:
+) -> CandidatePhaseBTurn:
     return parse_candidate_phase_b_turn(
         {
             "schema_version": 1,
@@ -1654,3 +1655,137 @@ def test_static_inspection_cannot_claim_execution_error(
     ] == [
         "invalid_static_inspection_result",
     ]
+
+
+def test_static_executed_result_accepts_static_evidence_without_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_evidence",
+        lambda **kwargs: (
+            SimpleNamespace(
+                requirement_id="REQ-001",
+                requirement_revision_id=(
+                    "REQREV-000001"
+                ),
+                project_snapshot_id=(
+                    "SNAP-000001"
+                ),
+                type="static_inspection",
+                source_execution_id=None,
+            )
+        ),
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "executed",
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001",
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    result = preflight_phase_b_turn(
+        repository_path=repository,
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        turn=turn,
+    )
+
+    proposal = (
+        result.check_result_proposals[
+            0
+        ].candidate
+    )
+
+    assert proposal.execution_id is None
+    assert proposal.outcome == "supports"
+
+
+def test_static_executed_result_rejects_execution_backed_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    monkeypatch.setattr(
+        ingestion,
+        "load_evidence",
+        lambda **kwargs: (
+            SimpleNamespace(
+                requirement_id="REQ-001",
+                requirement_revision_id=(
+                    "REQREV-000001"
+                ),
+                project_snapshot_id=(
+                    "SNAP-000001"
+                ),
+                type="test_execution",
+                source_execution_id=(
+                    "EXEC-000001"
+                ),
+            )
+        ),
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "executed",
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001",
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    assert (
+        "evidence_execution_mismatch"
+        in {
+            issue.type
+            for issue in (
+                exc_info.value.issues
+            )
+        }
+    )

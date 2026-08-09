@@ -829,3 +829,60 @@ def test_execution_request_rejects_controller_surface_fields(
             parse_candidate_phase_b_turn(
                 payload
             )
+
+
+def test_executed_result_accepts_static_evidence_without_execution_id(
+) -> None:
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "executed",
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001",
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    proposal = turn.check_result_proposals[0]
+
+    assert proposal.execution_id is None
+    assert proposal.outcome == "supports"
+    assert proposal.evidence_ids == (
+        "EVID-000001",
+    )
+
+
+def test_phase_b_schema_explains_static_result_execution_id(
+) -> None:
+    schema = candidate_phase_b_turn_json_schema()
+
+    definitions = schema["$defs"]
+    assert isinstance(definitions, dict)
+
+    proposal_schema = definitions[
+        "CandidateCheckResultProposal"
+    ]
+    assert isinstance(proposal_schema, dict)
+
+    properties = proposal_schema["properties"]
+    assert isinstance(properties, dict)
+
+    execution_schema = properties["execution_id"]
+    assert isinstance(execution_schema, dict)
+
+    description = execution_schema.get(
+        "description",
+        "",
+    )
+
+    assert "static-inspection" in description
+    assert "null" in description

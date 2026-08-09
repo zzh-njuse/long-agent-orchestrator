@@ -757,6 +757,7 @@ def _preflight_existing_evidence(
     expected_execution_id: (
         str | None
     ) = None,
+    require_static_only: bool = False,
     evidence_ids: tuple[
         str,
         ...
@@ -877,6 +878,42 @@ def _preflight_existing_evidence(
                         requirement_id
                     ),
                     detail=evidence_id,
+                )
+            )
+
+        if (
+            require_static_only
+            and (
+                evidence.type
+                != "static_inspection"
+                or evidence.source_execution_id
+                is not None
+            )
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=(
+                        action_index
+                    ),
+                    type=(
+                        "evidence_execution_mismatch"
+                    ),
+                    check_id=check_id,
+                    requirement_id=(
+                        requirement_id
+                    ),
+                    detail=(
+                        f"{evidence_id}: static "
+                        "Result requires "
+                        "static_inspection Evidence "
+                        "without source_execution_id; "
+                        f"got type={evidence.type}, "
+                        "source_execution_id="
+                        f"{evidence.source_execution_id}"
+                    ),
                 )
             )
 
@@ -1478,16 +1515,10 @@ def preflight_phase_b_turn(
         ):
             if (
                 result_proposal.execution_id
-                is None
+                is not None
             ):
-                raise PhaseBPreflightError(
-                    "executed Result passed "
-                    "protocol validation without "
-                    "execution_id"
-                )
-
-            issues.extend(
-                _preflight_result_execution(
+                issues.extend(
+                    _preflight_result_execution(
                     task_directory=(
                         task_directory
                     ),
@@ -1513,9 +1544,9 @@ def preflight_phase_b_turn(
                         result_proposal
                         .execution_id
                     ),
-                    action_index=index,
+                        action_index=index,
+                    )
                 )
-            )
 
             issues.extend(
                 _preflight_existing_evidence(
@@ -1542,6 +1573,11 @@ def preflight_phase_b_turn(
                     expected_execution_id=(
                         result_proposal
                         .execution_id
+                    ),
+                    require_static_only=(
+                        result_proposal
+                        .execution_id
+                        is None
                     ),
                     evidence_ids=(
                         result_proposal

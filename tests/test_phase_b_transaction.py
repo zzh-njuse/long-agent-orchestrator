@@ -3044,3 +3044,233 @@ def test_executed_result_semantic_recovery_requires_same_exec_identity(
                 ]
             ),
         )
+
+
+def test_static_executed_result_persistence_derives_static_check_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "executed",
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001",
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    preflight = PhaseBPreflightResult(
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        add_check_proposals=(),
+        observations=(),
+        check_result_proposals=(
+            ResolvedPhaseBCheckResultProposal(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                candidate=(
+                    turn
+                    .check_result_proposals[
+                        0
+                    ]
+                ),
+            ),
+        ),
+        phase_complete_requested=False,
+        execution_requests=(),
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+            created_at=(
+                "2026-08-04T12:30:00+00:00"
+            ),
+        )
+    )
+
+    write = intent.planned_writes[0]
+
+    monkeypatch.setattr(
+        transaction,
+        "load_evidence",
+        lambda **kwargs: (
+            SimpleNamespace(
+                evidence_id=(
+                    kwargs["evidence_id"]
+                ),
+                type="static_inspection",
+                source_execution_id=None,
+            )
+        ),
+    )
+
+    captured: dict[
+        str,
+        object,
+    ] = {}
+
+    def capture_result(
+        **kwargs: object,
+    ) -> object:
+        captured.update(kwargs)
+        return SimpleNamespace(
+            check_id=kwargs["check_id"],
+        )
+
+    monkeypatch.setattr(
+        transaction,
+        "persist_check_result",
+        capture_result,
+    )
+
+    transaction._persist_missing_planned_write(
+        task_directory=task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+        intent=intent,
+        write=write,
+    )
+
+    execution = captured["execution"]
+
+    assert isinstance(
+        execution,
+        transaction.CheckExecution,
+    )
+    assert execution.execution_id is None
+    assert (
+        execution.actual_method
+        == "static_inspection"
+    )
+    assert execution.tools == ()
+    assert (
+        execution.started_at
+        == "2026-08-04T12:30:00+00:00"
+    )
+    assert (
+        execution.completed_at
+        == "2026-08-04T12:30:00+00:00"
+    )
+    assert captured["outcome"] == "supports"
+    assert captured["evidence_ids"] == (
+        "EVID-000001",
+    )
+
+
+def test_static_result_transaction_rejects_execution_backed_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "executed",
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "outcome": "supports",
+                    "evidence_ids": [
+                        "EVID-000001",
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    preflight = PhaseBPreflightResult(
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        add_check_proposals=(),
+        observations=(),
+        check_result_proposals=(
+            ResolvedPhaseBCheckResultProposal(
+                requirement_id=(
+                    "REQ-001"
+                ),
+                candidate=(
+                    turn
+                    .check_result_proposals[
+                        0
+                    ]
+                ),
+            ),
+        ),
+        phase_complete_requested=False,
+        execution_requests=(),
+    )
+
+    intent = (
+        create_phase_b_transaction_intent(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+            preflight=preflight,
+        )
+    )
+
+    write = intent.planned_writes[0]
+
+    monkeypatch.setattr(
+        transaction,
+        "load_evidence",
+        lambda **kwargs: (
+            SimpleNamespace(
+                evidence_id=(
+                    kwargs["evidence_id"]
+                ),
+                type="test_execution",
+                source_execution_id=(
+                    "EXEC-000001"
+                ),
+            )
+        ),
+    )
+
+    with pytest.raises(
+        PhaseBTransactionIntegrityError,
+        match=(
+            "static Check Result references "
+            "non-static or execution-backed Evidence"
+        ),
+    ):
+        transaction._persist_missing_planned_write(
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            intent=intent,
+            write=write,
+        )

@@ -3048,6 +3048,48 @@ def _persist_missing_planned_write(
     ) = None
 
     if (
+        result_proposal.disposition
+        == "executed"
+        and result_proposal.execution_id
+        is None
+    ):
+        for evidence_id in (
+            result_proposal.evidence_ids
+        ):
+            evidence = load_evidence(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=audit_cycle,
+                evidence_id=evidence_id,
+            )
+
+            if (
+                evidence.type
+                != "static_inspection"
+                or evidence.source_execution_id
+                is not None
+            ):
+                raise (
+                    PhaseBTransactionIntegrityError(
+                        "static Check Result "
+                        "references non-static or "
+                        "execution-backed Evidence: "
+                        f"{evidence_id}"
+                    )
+                )
+
+        check_execution = CheckExecution(
+            execution_id=None,
+            actual_method=(
+                "static_inspection"
+            ),
+            tools=(),
+            started_at=intent.created_at,
+            completed_at=intent.created_at,
+        )
+
+    elif (
         result_proposal.execution_id
         is not None
     ):
