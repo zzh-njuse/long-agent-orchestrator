@@ -294,10 +294,21 @@ def test_phase_a_service_runs_with_hard_isolation_and_persists_plan(
     source = (
         repository / "requirements.md"
     )
-    source.write_text(
+    drifted = (
         _requirement_text(
             "Perform later repository drift."
-        ),
+        )
+        .replace(
+            "Acceptance:\n"
+            "- The observable result is correct.\n",
+            "Acceptance:\n"
+            "- The observable result is correct.\n"
+            "- Drift-only acceptance criterion.\n",
+        )
+    )
+
+    source.write_text(
+        drifted,
         encoding="utf-8",
     )
 
@@ -390,6 +401,21 @@ def test_phase_a_service_runs_with_hard_isolation_and_persists_plan(
         "Perform later repository drift."
         not in prompt
     )
+    assert (
+        "Drift-only acceptance criterion."
+        not in prompt
+    )
+
+    index_text = prompt.split(
+        "----- BEGIN CONTROLLER REQUIREMENT INDEX -----\n",
+        1,
+    )[1].split(
+        "\n----- END CONTROLLER REQUIREMENT INDEX -----",
+        1,
+    )[0]
+
+    assert '"ACC-1"' in index_text
+    assert '"ACC-2"' not in index_text
 
     schema = call[
         "json_schema"

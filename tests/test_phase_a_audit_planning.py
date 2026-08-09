@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,10 @@ from long_agent_orchestrator.audit_plan import (
 )
 from long_agent_orchestrator.phase_a_audit_planning import (
     build_phase_a_audit_prompt,
+)
+from long_agent_orchestrator.requirement_contract_runtime import (
+    build_requirement_index,
+    parse_requirement_markdown,
 )
 from long_agent_orchestrator.requirement_revision import (
     FrozenRequirementSource,
@@ -328,11 +333,33 @@ def test_phase_a_prompt_is_requirement_first(
         ),
     )
 
+    parsed_requirements = (
+        build_requirement_index(
+            [
+                *parse_requirement_markdown(
+                    first.markdown,
+                    source_file=(
+                        first.source_path
+                    ),
+                ),
+                *parse_requirement_markdown(
+                    second.markdown,
+                    source_file=(
+                        second.source_path
+                    ),
+                ),
+            ]
+        )
+    )
+
     prompt = build_phase_a_audit_prompt(
         sources=(
             first,
             second,
-        )
+        ),
+        parsed_requirements=(
+            parsed_requirements
+        ),
     )
 
     assert '"docs/a.md"' in prompt
@@ -386,5 +413,141 @@ def test_phase_a_prompt_requires_frozen_sources(
         match="at least one frozen",
     ):
         build_phase_a_audit_prompt(
-            sources=()
+            sources=(),
+            parsed_requirements={},
         )
+
+
+
+def test_phase_a_requirement_index_keeps_requirement_body_bullets_in_req(
+) -> None:
+    source = FrozenRequirementSource(
+        source_path="requirements.md",
+        markdown="""\
+### REQ-AMMO-001 — Ammunition behavior
+Required: yes
+Verification: auto
+
+Requirement:
+
+    At minimum:
+
+    - behavior A
+    - behavior B
+    - behavior C
+""",
+    )
+
+    parsed_requirements = (
+        build_requirement_index(
+            list(
+                parse_requirement_markdown(
+                    source.markdown,
+                    source_file=(
+                        source.source_path
+                    ),
+                )
+            )
+        )
+    )
+
+    assert (
+        parsed_requirements[
+            "REQ-AMMO-001"
+        ].clause_refs
+        == ("REQ",)
+    )
+
+    prompt = (
+        build_phase_a_audit_prompt(
+            sources=(source,),
+            parsed_requirements=(
+                parsed_requirements
+            ),
+        )
+    )
+
+    index_text = prompt.split(
+        "----- BEGIN CONTROLLER REQUIREMENT INDEX -----\n",
+        1,
+    )[1].split(
+        "\n----- END CONTROLLER REQUIREMENT INDEX -----",
+        1,
+    )[0]
+
+    index = json.loads(
+        index_text
+    )
+
+    assert (
+        index[
+            "REQ-AMMO-001"
+        ][
+            "clauses"
+        ]
+        == ["REQ"]
+    )
+
+    assert "ACC-1" not in index_text
+    assert "ACC-2" not in index_text
+    assert "ACC-3" not in index_text
+
+
+def test_phase_a_requirement_index_exposes_exact_structured_clause_refs(
+) -> None:
+    source = FrozenRequirementSource(
+        source_path="requirements.md",
+        markdown=_requirement(
+            "REQ-STRUCTURED-001",
+            "Perform the required behavior.",
+        ),
+    )
+
+    parsed_requirements = (
+        build_requirement_index(
+            list(
+                parse_requirement_markdown(
+                    source.markdown,
+                    source_file=(
+                        source.source_path
+                    ),
+                )
+            )
+        )
+    )
+
+    prompt = (
+        build_phase_a_audit_prompt(
+            sources=(source,),
+            parsed_requirements=(
+                parsed_requirements
+            ),
+        )
+    )
+
+    index_text = prompt.split(
+        "----- BEGIN CONTROLLER REQUIREMENT INDEX -----\n",
+        1,
+    )[1].split(
+        "\n----- END CONTROLLER REQUIREMENT INDEX -----",
+        1,
+    )[0]
+
+    index = json.loads(
+        index_text
+    )
+
+    assert (
+        index[
+            "REQ-STRUCTURED-001"
+        ][
+            "clauses"
+        ]
+        == [
+            "REQ",
+            "PRE-1",
+            "ACC-1",
+            "FAIL-1",
+            "VC-1",
+        ]
+    )

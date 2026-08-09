@@ -981,8 +981,31 @@ def test_frozen_loader_exposes_role_to_contexts(
         ),
     }
 
-    # Phase A consumes the same role-bearing sources.
-    prompt = build_phase_a_audit_prompt(sources=sources)
+    # Phase A consumes the same role-bearing sources plus mechanical
+    # metadata parsed only from Requirement Contract sources.
+    parsed_requirements = (
+        parse_frozen_requirement_revision(
+            task_directory=task,
+            requirement_revision_id=(
+                "REQREV-000001"
+            ),
+        )
+    )
+
+    assert set(
+        parsed_requirements
+    ) == {
+        "REQ-001",
+    }
+
+    prompt = (
+        build_phase_a_audit_prompt(
+            sources=sources,
+            parsed_requirements=(
+                parsed_requirements
+            ),
+        )
+    )
     assert '"docs/product.md"' in prompt
     assert '"docs/reference.md"' in prompt
     assert _CONTRACT_MARKER in prompt
@@ -1091,6 +1114,7 @@ def test_phase_a_prompt_rejects_reference_only_sources(
     ):
         build_phase_a_audit_prompt(
             sources=reference_only,
+            parsed_requirements={},
         )
 
 

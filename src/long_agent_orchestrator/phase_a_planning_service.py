@@ -4,6 +4,7 @@ This service connects the already-defined Phase A pieces:
 
 - immutable audit-context identity;
 - integrity-checked frozen Requirement Markdown;
+- Controller-parsed mechanical Requirement metadata;
 - requirement-first prompt construction;
 - genuinely isolated Claude working directory;
 - stage-neutral autonomous invocation;
@@ -44,6 +45,7 @@ from long_agent_orchestrator.phase_a_audit_planning import (
 )
 from long_agent_orchestrator.requirement_revision import (
     load_frozen_requirement_sources,
+    parse_frozen_requirement_revision,
 )
 
 _PHASE_A_WORKSPACE_DIRECTORY = (
@@ -313,9 +315,24 @@ class PhaseAPlanningService:
             )
         )
 
+        parsed_requirements = (
+            parse_frozen_requirement_revision(
+                task_directory=(
+                    task_directory
+                ),
+                requirement_revision_id=(
+                    context
+                    .requirement_revision_id
+                ),
+            )
+        )
+
         prompt = (
             build_phase_a_audit_prompt(
                 sources=sources,
+                parsed_requirements=(
+                    parsed_requirements
+                ),
                 protocol_correction_feedback=(
                     protocol_correction_feedback
                 ),
