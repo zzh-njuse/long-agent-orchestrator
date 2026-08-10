@@ -1511,3 +1511,161 @@ def test_coordinator_passes_phase_b_protocol_budget(
     )
 
     assert phase_b.protocol_budgets == [7]
+
+
+def test_phase_a_budget_enforcement_uses_epoch_effective_usage(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import long_agent_orchestrator.task_audit_coordinator as coordinator_module
+    from long_agent_orchestrator.audit_protocol_budget import (
+        load_protocol_correction_record,
+        record_phase_a_protocol_correction,
+    )
+
+    _patch_coordinator_environment(
+        monkeypatch,
+        tmp_path,
+    )
+
+    task = tmp_path / "task"
+    (task / "audit" / "cycle-001").mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    for _ in range(3):
+        record_phase_a_protocol_correction(
+            task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+        )
+
+    observed: list[int] = []
+
+    def effective_usage(
+        **kwargs: object,
+    ) -> int:
+        assert kwargs["phase"] == "phase_a"
+        total = kwargs["cumulative_total"]
+        assert isinstance(total, int)
+        observed.append(total)
+        return total - 3
+
+    monkeypatch.setattr(
+        coordinator_module,
+        "protocol_correction_usage_in_epoch",
+        effective_usage,
+    )
+
+    phase_a = _SequencedPhaseA(
+        [
+            PhaseAPlanningProtocolError("epoch invalid 1"),
+            PhaseAPlanningProtocolError("epoch invalid 2"),
+            "ok",
+        ]
+    )
+
+    coordinator = _make_coordinator(
+        tmp_path,
+        phase_a=phase_a,
+        final_verdict=_SequencedFinalVerdict(["ok"]),
+        max_phase_a=2,
+    )
+
+    result = coordinator.run(
+        state=_state(tmp_path),
+        model_max_turns=5,
+        phase_b_max_interactions=2,
+    )
+
+    assert result.phase_a_ran
+    assert observed == [4, 5]
+
+    record = load_protocol_correction_record(
+        task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+    )
+
+    assert record is not None
+    assert record.phase_a_protocol_corrections == 5
+
+
+def test_final_verdict_budget_enforcement_uses_epoch_effective_usage(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import long_agent_orchestrator.task_audit_coordinator as coordinator_module
+    from long_agent_orchestrator.audit_protocol_budget import (
+        load_protocol_correction_record,
+        record_audit_result_protocol_correction,
+    )
+
+    _patch_coordinator_environment(
+        monkeypatch,
+        tmp_path,
+    )
+
+    task = tmp_path / "task"
+    (task / "audit" / "cycle-001").mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    for _ in range(3):
+        record_audit_result_protocol_correction(
+            task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+        )
+
+    observed: list[int] = []
+
+    def effective_usage(
+        **kwargs: object,
+    ) -> int:
+        assert kwargs["phase"] == "audit_result"
+        total = kwargs["cumulative_total"]
+        assert isinstance(total, int)
+        observed.append(total)
+        return total - 3
+
+    monkeypatch.setattr(
+        coordinator_module,
+        "protocol_correction_usage_in_epoch",
+        effective_usage,
+    )
+
+    final_verdict = _SequencedFinalVerdict(
+        [
+            PhaseBFinalVerdictProtocolError("epoch verdict 1"),
+            PhaseBFinalVerdictProtocolError("epoch verdict 2"),
+            "ok",
+        ]
+    )
+
+    coordinator = _make_coordinator(
+        tmp_path,
+        phase_a=_SequencedPhaseA(["ok"]),
+        final_verdict=final_verdict,
+        max_result=2,
+    )
+
+    result = coordinator.run(
+        state=_state(tmp_path),
+        model_max_turns=5,
+        phase_b_max_interactions=2,
+    )
+
+    assert result.final_verdict_ran
+    assert observed == [4, 5]
+
+    record = load_protocol_correction_record(
+        task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+    )
+
+    assert record is not None
+    assert record.audit_result_protocol_corrections == 5

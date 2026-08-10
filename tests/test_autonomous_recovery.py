@@ -110,3 +110,29 @@ def test_structured_finalizer_invalid_respects_recovery_budget() -> None:
         state=state,
         stage_result=NO_MARKER_RESULT,
     )
+
+
+def test_epoch_reauthorization_can_override_exhausted_local_recovery(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import long_agent_orchestrator.autonomous_recovery as recovery_module
+
+    state = make_state(
+        last_stage_result="max_turns",
+        stage_count=3,
+        recovery_attempted_stage=3,
+        recovery_attempt_count=2,
+    )
+
+    monkeypatch.setattr(
+        recovery_module,
+        "recovery_usage_in_epoch",
+        lambda **kwargs: 0,
+    )
+
+    assert can_attempt_recovery(
+        state=state,
+        stage_result=NO_MARKER_RESULT,
+        task_directory=tmp_path,
+    )

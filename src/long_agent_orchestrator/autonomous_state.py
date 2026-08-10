@@ -122,6 +122,23 @@ class AutonomousState(BaseModel):
     human_required_detail: str | None = None
     human_required_at: str | None = None
 
+    # Controller routing facts captured immediately before the first
+    # transition into HUMAN_REQUIRED. They preserve the workflow
+    # continuation point without classifying the concrete failure.
+    human_required_source_status: AutonomousStatus | None = None
+    human_required_source_last_stage_result: str | None = None
+    human_required_source_handoff_ready: bool | None = None
+    human_required_source_pending_input_type: PendingInputType | None = None
+    human_required_source_pending_human_verification_cycle: int | None = None
+
+    # Runtime pointer to the Controller-owned intervention currently
+    # authorizing the next bounded autonomy epoch. Historical authority
+    # remains in immutable operator-interventions/INT-* artifacts.
+    active_operator_intervention_id: str | None = Field(
+        default=None,
+        pattern=r"^INT-[0-9]{6}$",
+    )
+
     # ── 运行中可观测性 ──
     # active_call_sequence 统计已经开始的 Claude CLI 调用。它会在调用前
     # 立即增加，因此运行中的 status 不再长期显示 Calls: 0。
@@ -170,6 +187,15 @@ class AutonomousState(BaseModel):
     # 同一阶段最多允许有限次数恢复，避免 recovery 失败后无限进入开发循环。
     recovery_required: bool = False
     recovery_attempt_count: int = 0
+
+    # Historical Recovery accounting. Unlike recovery_attempt_count,
+    # these per-logical-stage totals are monotonic and never reset.
+    # They provide durable accounting for Operator Intervention epochs
+    # without changing legacy local Recovery semantics.
+    recovery_attempt_totals_by_stage: dict[str, int] = Field(
+        default_factory=dict
+    )
+
     recovery_last_failure: str | None = None
 
     # ── 外部上下文容量保护 ──

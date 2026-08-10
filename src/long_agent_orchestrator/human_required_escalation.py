@@ -70,6 +70,32 @@ def enter_human_required(
 
     escalated = state.model_copy(deep=True)
 
+    # Capture continuation only when crossing into HUMAN_REQUIRED.
+    # Re-escalating an already HUMAN_REQUIRED task must preserve the
+    # original Controller workflow facts rather than replacing them
+    # with the HUMAN_REQUIRED macro-state itself.
+    if state.status != "human_required":
+        escalated.human_required_source_status = (
+            state.status
+        )
+        escalated.human_required_source_last_stage_result = (
+            state.last_stage_result
+        )
+        escalated.human_required_source_handoff_ready = (
+            state.handoff_ready
+        )
+        escalated.human_required_source_pending_input_type = (
+            state.pending_input_type
+        )
+        escalated.human_required_source_pending_human_verification_cycle = (
+            state.pending_human_verification_cycle
+        )
+
+    # HUMAN_REQUIRED terminates the currently authorized bounded
+    # Autonomy Epoch. Historical INT artifacts remain immutable; a later
+    # explicit human intervention allocates/activates a new epoch.
+    escalated.active_operator_intervention_id = None
+
     escalated.status = "human_required"
     escalated.human_required_reason = reason
     escalated.human_required_detail = (

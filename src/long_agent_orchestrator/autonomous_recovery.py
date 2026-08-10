@@ -24,6 +24,10 @@ from long_agent_orchestrator.handoff_docs import (
     HandoffValidationResult,
     clear_stage_snapshot,
 )
+from long_agent_orchestrator.operator_intervention_epoch_budget import (
+    recovery_cumulative_total,
+    recovery_usage_in_epoch,
+)
 from long_agent_orchestrator.stage_attempt_budget import (
     record_retryable_stage_attempt_failure,
 )
@@ -78,6 +82,7 @@ def can_attempt_recovery(
     state: AutonomousState,
     stage_result: StageResult,
     allow_incomplete_result: bool = False,
+    task_directory: Path | None = None,
 ) -> bool:
     """判断是否可以启动独立 fresh-session finalizer。"""
 
@@ -121,10 +126,25 @@ def can_attempt_recovery(
     if not recoverable:
         return False
 
-    if (
-        state.recovery_attempted_stage == state.stage_count
-        and state.recovery_attempt_count >= 2
-    ):
+    if task_directory is None:
+        if (
+            state.recovery_attempted_stage
+            == state.stage_count
+        ):
+            recovery_attempts_used = (
+                state.recovery_attempt_count
+            )
+        else:
+            recovery_attempts_used = 0
+    else:
+        recovery_attempts_used = (
+            recovery_usage_in_epoch(
+                task_directory=task_directory,
+                state=state,
+            )
+        )
+
+    if recovery_attempts_used >= 2:
         return False
 
     return True
@@ -568,6 +588,14 @@ class RecoveryService:
         recovering_handoff_only = (
             state.last_stage_result == "handoff_invalid"
         )
+
+        stage_key = str(state.stage_count)
+        cumulative_before = recovery_cumulative_total(
+            state=state,
+        )
+        state.recovery_attempt_totals_by_stage[
+            stage_key
+        ] = cumulative_before + 1
 
         state.recovery_attempted_stage = state.stage_count
         state.recovery_attempt_count += 1

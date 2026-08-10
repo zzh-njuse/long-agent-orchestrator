@@ -1165,7 +1165,11 @@ def _build_retry_failure_context(
         parts.extend(
             [
                 "",
-                current_stage_attempt_context(plan_stage),
+                current_stage_attempt_context(
+                    plan_stage,
+                    state=state,
+                    task_directory=task_directory,
+                ),
             ]
         )
 
@@ -1570,12 +1574,14 @@ def _can_attempt_recovery(
     state: AutonomousState,
     stage_result: StageResult,
     allow_incomplete_result: bool = False,
+    task_directory: Path | None = None,
 ) -> bool:
     """兼容入口：委托恢复资格策略判断。"""
     return can_attempt_recovery(
         state=state,
         stage_result=stage_result,
         allow_incomplete_result=(allow_incomplete_result),
+        task_directory=task_directory,
     )
 
 
@@ -1867,6 +1873,7 @@ def _create_stage_outcome_processor(
             state=target_state,
             stage_result=stage_result,
             allow_incomplete_result=(allow_incomplete_result),
+            task_directory=task_directory,
         )
 
     def recover_stage_once_callback(
@@ -2054,6 +2061,7 @@ def _run_recovery_once(
         state=state,
         stage_result=NO_MARKER_RESULT,
         allow_incomplete_result=True,
+        task_directory=task_directory,
     ):
         state.status = "paused"
         save_autonomous_state(
@@ -3448,6 +3456,211 @@ def _run_autonomous_fresh_audit(
         )
 
 
+
+def _run_autonomous_intervene(
+    arguments: argparse.Namespace,
+) -> int:
+    """Record and activate one generic Operator Intervention.
+
+    This command performs no model invocation. Autonomous work continues
+    only through a later ordinary autonomous-resume.
+    """
+
+    from long_agent_orchestrator.operator_intervention_runtime import (
+        activate_operator_intervention,
+    )
+
+    task_id = str(
+        arguments.task_id
+    ).strip()
+
+    message = str(
+        arguments.message
+    )
+
+    if not message.strip():
+        raise ValueError(
+            "--message must not be blank"
+        )
+
+    state_root = (
+        Path(
+            arguments.state_root
+        )
+        .expanduser()
+        .resolve()
+    )
+
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            "Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        existing = load_autonomous_state(
+            task_directory
+        )
+
+        if existing is None:
+            raise ValueError(
+                "Autonomous task does not exist: "
+                f"{task_id}"
+            )
+
+        source_state = existing.model_copy(
+            deep=True
+        )
+
+        working_state = existing
+
+        if existing.status == "running":
+            if _pid_is_alive(
+                existing.active_call_pid
+            ):
+                raise ValueError(
+                    "Task is still running; "
+                    "Operator Intervention cannot "
+                    "preempt a live autonomous process"
+                )
+
+            # Do not persist this normalization yet. If intervention
+            # crashes before its artifacts are durable, the original
+            # stale-running state remains available for an exact retry.
+            working_state = existing.model_copy(
+                deep=True
+            )
+            working_state.active_call = False
+            working_state.active_call_pid = None
+            working_state.active_call_kind = None
+            working_state.active_context_guard_level = (
+                None
+            )
+            working_state.active_resume_session_id = (
+                None
+            )
+            working_state.active_claude_executable = (
+                None
+            )
+            working_state.orchestrator_pid = None
+            working_state.status = "paused"
+
+        repository_path = (
+            Path(
+                working_state.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        authority_failure = (
+            enforce_requirement_source_authority(
+                working_state,
+                task_directory,
+                repository_path=(
+                    repository_path
+                ),
+            )
+        )
+
+        if authority_failure is not None:
+            _print_autonomous_outcome(
+                authority_failure,
+                json_output=(
+                    arguments.json_output
+                ),
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(
+                authority_failure
+            )
+
+        result = (
+            activate_operator_intervention(
+                task_directory=task_directory,
+                state=working_state,
+                intent_source_state=(
+                    source_state
+                ),
+                repository_path=(
+                    repository_path
+                ),
+                operator_message=message,
+            )
+        )
+
+        if arguments.json_output:
+            print(
+                json.dumps(
+                    {
+                        "task_id": task_id,
+                        "intervention_id": (
+                            result
+                            .intent
+                            .intervention_id
+                        ),
+                        "recovery_anchor": (
+                            result
+                            .recovery_anchor
+                            .kind
+                        ),
+                        "recovery_identities": (
+                            result
+                            .recovery_anchor
+                            .identities
+                        ),
+                        "resumed_activation": (
+                            result
+                            .resumed_activation
+                        ),
+                        "status": (
+                            result.state.status
+                        ),
+                        "last_stage_result": (
+                            result
+                            .state
+                            .last_stage_result
+                        ),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(
+                "Operator Intervention activated: "
+                f"{result.intent.intervention_id}"
+            )
+            print(
+                "Recovery Anchor: "
+                f"{result.recovery_anchor.kind}"
+            )
+            print(
+                "No model call was made. "
+                "Run autonomous-resume to continue."
+            )
+
+        return 0
+
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
 def _run_autonomous_revise_plan(
     arguments: argparse.Namespace,
 ) -> int:
@@ -4604,6 +4817,25 @@ def build_parser() -> argparse.ArgumentParser:
     _add_continuous_arguments(autonomous_start_parser)
     _add_context_guard_arguments(autonomous_start_parser, resume=False)
 
+    autonomous_intervene_parser = commands.add_parser(
+        "autonomous-intervene",
+        help=(
+            "Record free-form human guidance and "
+            "authorize safe workflow continuation"
+        ),
+    )
+    _add_lookup_arguments(
+        autonomous_intervene_parser
+    )
+    autonomous_intervene_parser.add_argument(
+        "--message",
+        required=True,
+        help=(
+            "Free-form human guidance preserved "
+            "verbatim for the next autonomy epoch"
+        ),
+    )
+
     autonomous_fresh_audit_parser = commands.add_parser(
         "autonomous-fresh-audit",
         help=(
@@ -4814,6 +5046,9 @@ def main(
 
         if arguments.command == "autonomous-start":
             return _run_autonomous_start(arguments)
+
+        if arguments.command == "autonomous-intervene":
+            return _run_autonomous_intervene(arguments)
 
         if arguments.command == "autonomous-fresh-audit":
             return _run_autonomous_fresh_audit(arguments)

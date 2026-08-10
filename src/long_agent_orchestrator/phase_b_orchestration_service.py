@@ -47,6 +47,9 @@ from long_agent_orchestrator.audit_protocol_budget import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
+from long_agent_orchestrator.operator_intervention_epoch_budget import (
+    protocol_correction_usage_in_epoch,
+)
 from long_agent_orchestrator.phase_b_auditor_turn_service import (
     PhaseBAuditorTurnProtocolError,
     PhaseBAuditorTurnService,
@@ -467,17 +470,32 @@ class PhaseBOrchestrationService:
                     )
                 )
 
+                epoch_corrections = (
+                    protocol_correction_usage_in_epoch(
+                        task_directory=(
+                            task_directory
+                        ),
+                        state=current_state,
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                        phase="phase_b",
+                        cumulative_total=(
+                            record
+                            .phase_b_protocol_corrections
+                        ),
+                    )
+                )
+
                 if (
-                    record
-                    .phase_b_protocol_corrections
+                    epoch_corrections
                     > max_protocol_repairs
                 ):
                     raise (
                         AuditProtocolBudgetExhaustedError(
                             phase="phase_b",
                             corrections_used=(
-                                record
-                                .phase_b_protocol_corrections
+                                epoch_corrections
                                 - 1
                             ),
                             max_corrections=(

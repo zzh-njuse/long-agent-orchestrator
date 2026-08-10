@@ -142,6 +142,17 @@ class AutonomousInvocationService:
                 "call_kind must not be blank"
             )
 
+        from long_agent_orchestrator.operator_intervention_delivery import (
+            PreparedOperatorGuidanceDelivery,
+            complete_operator_guidance_delivery,
+            prepare_operator_guidance_delivery,
+        )
+
+        operator_guidance_delivery: (
+            PreparedOperatorGuidanceDelivery
+            | None
+        ) = None
+
         runtime = self.runtime
         task_directory = (
             runtime.task_directory
@@ -248,15 +259,9 @@ class AutonomousInvocationService:
                 + capability_prompt
             )
 
-        if (
-            post_capability_prompt
-            is not None
-            and post_capability_prompt.strip()
-        ):
-            effective_prompt += (
-                "\n\n"
-                + post_capability_prompt.rstrip()
-            )
+        # Node-specific protocol text is intentionally appended later,
+        # after human guidance, so a node's authoritative structured
+        # protocol remains the final prompt section.
 
         if before_active_call is not None:
             before_active_call()
@@ -295,6 +300,36 @@ class AutonomousInvocationService:
             state,
             task_directory,
         )
+
+        operator_guidance_delivery = (
+            prepare_operator_guidance_delivery(
+                task_directory=task_directory,
+                state=state,
+                call_sequence=(
+                    state.active_call_sequence
+                ),
+                call_kind=call_kind,
+                attempted_at=(
+                    self.utc_now_iso()
+                ),
+            )
+        )
+
+        if operator_guidance_delivery is not None:
+            effective_prompt += (
+                "\n\n"
+                + operator_guidance_delivery.prompt
+            )
+
+        if (
+            post_capability_prompt
+            is not None
+            and post_capability_prompt.strip()
+        ):
+            effective_prompt += (
+                "\n\n"
+                + post_capability_prompt.rstrip()
+            )
 
         def _maybe_persist_progress(force: bool = False) -> None:
             nonlocal last_progress_persist_mono
@@ -568,6 +603,23 @@ class AutonomousInvocationService:
             )
 
             raise
+
+        if operator_guidance_delivery is not None:
+            complete_operator_guidance_delivery(
+                task_directory=task_directory,
+                state=state,
+                prepared=(
+                    operator_guidance_delivery
+                ),
+                completed_at=(
+                    self.utc_now_iso()
+                ),
+            )
+
+            # Guidance delivery is now complete, but the INT identity
+            # remains active as the Autonomy Epoch authority. Subsequent
+            # model calls observe the completion artifact and do not
+            # receive the guidance again.
 
         state.segment_count += 1
         state.budget_usage = (

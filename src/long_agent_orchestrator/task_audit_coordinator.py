@@ -74,6 +74,9 @@ from long_agent_orchestrator.autonomous_runtime import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
+from long_agent_orchestrator.operator_intervention_epoch_budget import (
+    protocol_correction_usage_in_epoch,
+)
 from long_agent_orchestrator.phase_a_planning_service import (
     PhaseAPlanningProtocolError,
     PhaseAPlanningService,
@@ -578,9 +581,21 @@ class TaskAuditCoordinator:
                         )
                     )
 
+                    phase_a_epoch_corrections = (
+                        protocol_correction_usage_in_epoch(
+                            task_directory=task_directory,
+                            state=current_state,
+                            audit_cycle=audit_cycle,
+                            phase="phase_a",
+                            cumulative_total=(
+                                record
+                                .phase_a_protocol_corrections
+                            ),
+                        )
+                    )
+
                     if (
-                        record
-                        .phase_a_protocol_corrections
+                        phase_a_epoch_corrections
                         > self
                         .max_phase_a_protocol_repairs
                     ):
@@ -588,8 +603,7 @@ class TaskAuditCoordinator:
                             AuditProtocolBudgetExhaustedError(
                                 phase="phase_a",
                                 corrections_used=(
-                                    record
-                                    .phase_a_protocol_corrections
+                                    phase_a_epoch_corrections
                                     - 1
                                 ),
                                 max_corrections=(
@@ -796,9 +810,21 @@ class TaskAuditCoordinator:
                     )
                 )
 
+                audit_result_epoch_corrections = (
+                    protocol_correction_usage_in_epoch(
+                        task_directory=task_directory,
+                        state=current_state,
+                        audit_cycle=audit_cycle,
+                        phase="audit_result",
+                        cumulative_total=(
+                            record
+                            .audit_result_protocol_corrections
+                        ),
+                    )
+                )
+
                 if (
-                    record
-                    .audit_result_protocol_corrections
+                    audit_result_epoch_corrections
                     > self
                     .max_audit_result_protocol_repairs
                 ):
@@ -806,8 +832,7 @@ class TaskAuditCoordinator:
                         AuditProtocolBudgetExhaustedError(
                             phase="audit_result",
                             corrections_used=(
-                                record
-                                .audit_result_protocol_corrections
+                                audit_result_epoch_corrections
                                 - 1
                             ),
                             max_corrections=(

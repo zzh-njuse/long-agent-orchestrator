@@ -66,6 +66,9 @@ from long_agent_orchestrator.human_verification_request import (
     HumanVerificationRequestDocument,
     create_human_verification_request,
 )
+from long_agent_orchestrator.operator_intervention_epoch_budget import (
+    audit_repair_usage_in_epoch,
+)
 from long_agent_orchestrator.phase_a_planning_service import (
     PhaseAPlanningProtocolError,
 )
@@ -80,7 +83,6 @@ from long_agent_orchestrator.phase_b_orchestration_service import (
 )
 from long_agent_orchestrator.repair_budget import (
     current_repair_round,
-    repair_budget_exhausted,
 )
 from long_agent_orchestrator.repair_planning_invocation import (
     RepairPlanningProtocolError,
@@ -530,31 +532,31 @@ class TaskAuditCompletionRuntimeService:
             .task_directory
         )
 
-        # Controller-owned hard limit (docs/audit-repair-loop.md §37-38).
-        # max_audit_repair_rounds = N allows at most N real repair rounds.
-        # Once N rounds are durably consumed, the next blocking audit must
-        # not create another Repair Request / repair PLAN: the task
-        # escalates to HUMAN_REQUIRED(repair_limit_reached). Neither a new
-        # audit cycle nor a resume can grant additional rounds.
-        if repair_budget_exhausted(
+        # Historical Repair Requests remain immutable and cumulative.
+        # Ordinary resume does not renew this authority. An explicit
+        # Operator Intervention may establish a new finite Autonomy
+        # Epoch whose usage is measured from its immutable baseline.
+        cumulative_consumed = current_repair_round(
             task_directory=task_directory,
             expected_task_id=(
                 current_state.task_id
             ),
-            max_audit_repair_rounds=(
-                current_state
-                .max_audit_repair_rounds
-            ),
-        ):
-            consumed = current_repair_round(
-                task_directory=(
-                    task_directory
-                ),
-                expected_task_id=(
-                    current_state.task_id
+        )
+
+        epoch_consumed = (
+            audit_repair_usage_in_epoch(
+                task_directory=task_directory,
+                state=current_state,
+                cumulative_total=(
+                    cumulative_consumed
                 ),
             )
+        )
 
+        if (
+            epoch_consumed
+            >= current_state.max_audit_repair_rounds
+        ):
             return (
                 self._escalate_human_required(
                     current_state,
@@ -562,7 +564,7 @@ class TaskAuditCompletionRuntimeService:
                     detail=(
                         "autonomous repair budget "
                         "exhausted: "
-                        f"{consumed}/"
+                        f"{epoch_consumed}/"
                         f"{current_state.max_audit_repair_rounds} "
                         "repair rounds consumed; audit "
                         f"cycle {decision.audit_cycle} "

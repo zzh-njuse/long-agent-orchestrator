@@ -24,6 +24,9 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
+from long_agent_orchestrator.operator_intervention_epoch_budget import (
+    stage_attempt_usage_in_epoch,
+)
 from long_agent_orchestrator.stage_attempt_budget import (
     commit_pending_stage_attempt,
     escalate_stage_development_blocked,
@@ -103,7 +106,13 @@ def prepare_next_plan_stage(
         current_stage_id = state.current_plan_stage_id
         if current_stage_id is not None:
             current = get_plan_stage(plan, current_stage_id)
-            if current.status == "in_progress":
+            if (
+                current.status == "in_progress"
+                or (
+                    current.status == "blocked"
+                    and state.stage_attempt_retry_pending
+                )
+            ):
                 # Same-stage continuation seam. When a retryable
                 # same-stage failure was recorded, this commencement
                 # commits the next stage-local attempt durably before any
@@ -149,7 +158,24 @@ def prepare_next_plan_stage(
             save_autonomous_state(state, task_directory)
             return None
 
-        plan = begin_plan_stage(plan, selected.stage_id)
+        selected_attempts_used = (
+            stage_attempt_usage_in_epoch(
+                task_directory=task_directory,
+                state=state,
+                plan_revision=plan.revision,
+                stage_id=selected.stage_id,
+                cumulative_total=selected.attempts,
+            )
+        )
+
+        plan = begin_plan_stage(
+            plan,
+            selected.stage_id,
+            attempts_exhausted=(
+                selected_attempts_used
+                >= selected.max_attempts
+            ),
+        )
         save_autonomous_plan(repository_path, plan)
         save_plan_runtime_snapshot(task_directory, plan)
         selected = get_plan_stage(plan, selected.stage_id)
@@ -226,7 +252,39 @@ def apply_plan_progress(
 
         # The bootstrap stage exists only after Claude creates PLAN.json.
         if current.status == "pending":
-            plan = begin_plan_stage(plan, stage_id)
+            begin_attempts_used = (
+                stage_attempt_usage_in_epoch(
+                    task_directory=task_directory,
+                    state=state,
+                    plan_revision=plan.revision,
+                    stage_id=current.stage_id,
+                    cumulative_total=current.attempts,
+                )
+            )
+
+            plan = begin_plan_stage(
+                plan,
+                stage_id,
+                attempts_exhausted=(
+                    begin_attempts_used
+                    >= current.max_attempts
+                ),
+            )
+
+            current = get_plan_stage(
+                plan,
+                stage_id,
+            )
+
+        current_attempts_used = (
+            stage_attempt_usage_in_epoch(
+                task_directory=task_directory,
+                state=state,
+                plan_revision=plan.revision,
+                stage_id=current.stage_id,
+                cumulative_total=current.attempts,
+            )
+        )
 
         plan = finish_plan_stage(
             plan,
@@ -234,6 +292,10 @@ def apply_plan_progress(
             stage_number=stage_document.stage_number,
             summary=stage_document.summary,
             verification_passed=verification_result.passed,
+            attempts_exhausted=(
+                current_attempts_used
+                >= current.max_attempts
+            ),
         )
         save_autonomous_plan(repository_path, plan)
         clear_plan_runtime_snapshot(task_directory)
@@ -254,14 +316,14 @@ def apply_plan_progress(
                 # stage budget consumption.
                 state.last_plan_error = (
                     f"{stage_id} failed external verification after "
-                    f"{current.attempts} attempts "
+                    f"{current_attempts_used} attempts "
                     f"(status={verification_result.status})"
                 )
                 escalate_stage_development_blocked(
                     state,
                     task_directory,
                     stage_id=stage_id,
-                    attempts_used=current.attempts,
+                    attempts_used=current_attempts_used,
                     max_attempts=current.max_attempts,
                     last_failure=state.last_plan_error,
                 )

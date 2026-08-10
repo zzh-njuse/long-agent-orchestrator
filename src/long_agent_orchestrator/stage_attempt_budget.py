@@ -69,6 +69,9 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.human_required_escalation import (
     enter_human_required,
 )
+from long_agent_orchestrator.operator_intervention_epoch_budget import (
+    stage_attempt_usage_in_epoch,
+)
 
 # Stage results that route back into Development of the SAME logical
 # stage. These are re-development attempts, never new logical stages, so
@@ -184,6 +187,23 @@ def _normalize_bootstrap_plan_for_budget(
     return validated
 
 
+def _effective_stage_attempts(
+    *,
+    state: AutonomousState,
+    plan: AutonomousPlanDocument,
+    stage: AutonomousPlanStage,
+    task_directory: Path,
+) -> int:
+    """Return stage-attempt usage under current Autonomy Epoch."""
+
+    return stage_attempt_usage_in_epoch(
+        task_directory=task_directory,
+        state=state,
+        plan_revision=plan.revision,
+        stage_id=stage.stage_id,
+        cumulative_total=stage.attempts,
+    )
+
 def record_retryable_stage_attempt_failure(
     state: AutonomousState,
     repository_path: Path,
@@ -234,12 +254,19 @@ def record_retryable_stage_attempt_failure(
     except AutonomousPlanSchemaError:
         return state
 
-    if stage.attempts >= stage.max_attempts:
+    attempts_used = _effective_stage_attempts(
+        state=state,
+        plan=plan,
+        stage=stage,
+        task_directory=task_directory,
+    )
+
+    if attempts_used >= stage.max_attempts:
         escalate_stage_development_blocked(
             state,
             task_directory,
             stage_id=stage.stage_id,
-            attempts_used=stage.attempts,
+            attempts_used=attempts_used,
             max_attempts=stage.max_attempts,
             last_failure=(
                 state.last_error or state.last_stage_result
@@ -278,12 +305,19 @@ def commit_pending_stage_attempt(
 
     stage = get_plan_stage(plan, stage_id)
 
-    if stage.attempts >= stage.max_attempts:
+    attempts_used = _effective_stage_attempts(
+        state=state,
+        plan=plan,
+        stage=stage,
+        task_directory=task_directory,
+    )
+
+    if attempts_used >= stage.max_attempts:
         escalate_stage_development_blocked(
             state,
             task_directory,
             stage_id=stage.stage_id,
-            attempts_used=stage.attempts,
+            attempts_used=attempts_used,
             max_attempts=stage.max_attempts,
             last_failure=(
                 state.last_error or state.last_stage_result
@@ -293,6 +327,15 @@ def commit_pending_stage_attempt(
 
     updated = plan.model_copy(deep=True)
     pending_stage = get_plan_stage(updated, stage_id)
+
+    if pending_stage.status == "blocked":
+        pending_stage.status = "in_progress"
+    elif pending_stage.status != "in_progress":
+        raise AutonomousPlanSchemaError(
+            f"cannot commit retry for {stage_id}: "
+            f"status is {pending_stage.status}"
+        )
+
     pending_stage.attempts += 1
     validated = AutonomousPlanDocument.model_validate(
         updated.model_dump(mode="json")
@@ -311,11 +354,38 @@ def commit_pending_stage_attempt(
 
 def current_stage_attempt_context(
     stage: AutonomousPlanStage,
+    *,
+    state: AutonomousState | None = None,
+    task_directory: Path | None = None,
 ) -> str:
-    """Render the committed attempt number for retry prompts."""
+    """Render historical and epoch-local retry accounting."""
+
+    attempts_used = stage.attempts
+
+    if (
+        state is not None
+        and task_directory is not None
+        and state.plan_revision is not None
+    ):
+        attempts_used = stage_attempt_usage_in_epoch(
+            task_directory=task_directory,
+            state=state,
+            plan_revision=state.plan_revision,
+            stage_id=stage.stage_id,
+            cumulative_total=stage.attempts,
+        )
+
+    if attempts_used == stage.attempts:
+        return (
+            f"Stage attempt: {stage.attempts} of "
+            f"{stage.max_attempts} for {stage.stage_id}."
+        )
+
     return (
-        f"Stage attempt: {stage.attempts} of "
-        f"{stage.max_attempts} for {stage.stage_id}."
+        f"Current Autonomy Epoch stage attempt: "
+        f"{attempts_used} of {stage.max_attempts} "
+        f"for {stage.stage_id}. "
+        f"Historical committed attempt: {stage.attempts}."
     )
 
 

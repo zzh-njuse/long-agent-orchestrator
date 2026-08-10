@@ -383,6 +383,8 @@ def next_ready_plan_stage(
 def begin_plan_stage(
     plan: AutonomousPlanDocument,
     stage_id: str,
+    *,
+    attempts_exhausted: bool | None = None,
 ) -> AutonomousPlanDocument:
     """Mark a ready pending stage in progress and increment attempts."""
 
@@ -395,7 +397,12 @@ def begin_plan_stage(
         raise AutonomousPlanSchemaError(
             f"cannot begin {stage_id}: status is {stage.status}"
         )
-    if stage.attempts >= stage.max_attempts:
+    if attempts_exhausted is None:
+        attempts_exhausted = (
+            stage.attempts >= stage.max_attempts
+        )
+
+    if attempts_exhausted:
         stage.status = "blocked"
         raise AutonomousPlanSchemaError(
             f"cannot begin {stage_id}: maximum attempts reached"
@@ -422,6 +429,7 @@ def finish_plan_stage(
     stage_number: int,
     summary: str,
     verification_passed: bool,
+    attempts_exhausted: bool | None = None,
 ) -> AutonomousPlanDocument:
     """Apply a verified stage result to the plan runtime state.
 
@@ -436,6 +444,11 @@ def finish_plan_stage(
     if stage.attempts == 0:
         stage.attempts = 1
 
+    if attempts_exhausted is None:
+        attempts_exhausted = (
+            stage.attempts >= stage.max_attempts
+        )
+
     if verification_passed:
         stage.status = "completed"
         stage.completed_stage_number = stage_number
@@ -444,7 +457,9 @@ def finish_plan_stage(
         stage.completed_stage_number = None
         stage.last_summary = summary.strip()
         stage.status = (
-            "blocked" if stage.attempts >= stage.max_attempts else "pending"
+            "blocked"
+            if attempts_exhausted
+            else "pending"
         )
 
     return AutonomousPlanDocument.model_validate(updated.model_dump(mode="json"))

@@ -39,6 +39,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 import long_agent_orchestrator.cli as cli_module
 from long_agent_orchestrator.autonomous_development_stage import (
     DevelopmentStageService,
@@ -1872,3 +1874,118 @@ def test_same_stage_retry_result_set() -> None:
     assert not is_same_stage_retry_result(None)
     assert not is_same_stage_retry_result("api_retry_exhausted")
     assert not is_same_stage_retry_result("max_turns")
+
+
+def test_authorized_blocked_stage_commits_historical_attempt_four(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import long_agent_orchestrator.stage_attempt_budget as budget_module
+
+    repository = tmp_path / "repo"
+    repository.mkdir()
+
+    task_directory = tmp_path / "task"
+    task_directory.mkdir()
+
+    plan = _write_plan(
+        repository,
+        [
+            _plan_stage(
+                1,
+                status="blocked",
+                attempts=3,
+            )
+        ],
+    )
+
+    save_plan_runtime_snapshot(
+        task_directory,
+        plan,
+    )
+
+    state = _state(
+        repository,
+        task_directory,
+        current_plan_stage_id="stage-001",
+        handoff_ready=False,
+        last_stage_result="verification_failed",
+        stage_attempt_retry_pending=True,
+    )
+
+    monkeypatch.setattr(
+        budget_module,
+        "stage_attempt_usage_in_epoch",
+        lambda **kwargs: 0,
+    )
+
+    resumed = prepare_next_plan_stage(
+        state=state,
+        repository_path=repository,
+        task_directory=task_directory,
+    )
+
+    assert resumed is not None
+    assert resumed.stage_id == "stage-001"
+    assert resumed.status == "in_progress"
+
+    # Historical PLAN attempts are never reset.
+    assert resumed.attempts == 4
+    assert resumed.max_attempts == 3
+
+    reloaded = load_autonomous_state(
+        task_directory
+    )
+    assert reloaded is not None
+    assert reloaded.stage_attempt_retry_pending is False
+
+
+def test_retry_prompt_separates_epoch_attempt_from_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import long_agent_orchestrator.stage_attempt_budget as budget_module
+
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    task_directory = tmp_path / "task"
+    task_directory.mkdir()
+
+    state = AutonomousState(
+        task_id="task-1",
+        repository_path=str(repository),
+        task_description="test task",
+        base_commit="abc123",
+        status="paused",
+        plan_required=True,
+        plan_revision=1,
+        active_operator_intervention_id="INT-000001",
+    )
+
+    stage = _plan_stage(
+        1,
+        status="in_progress",
+        attempts=4,
+    )
+
+    monkeypatch.setattr(
+        budget_module,
+        "stage_attempt_usage_in_epoch",
+        lambda **kwargs: 1,
+    )
+
+    text = current_stage_attempt_context(
+        stage,
+        state=state,
+        task_directory=task_directory,
+    )
+
+    assert (
+        "Current Autonomy Epoch stage attempt: 1 of 3"
+        in text
+    )
+    assert (
+        "Historical committed attempt: 4."
+        in text
+    )
