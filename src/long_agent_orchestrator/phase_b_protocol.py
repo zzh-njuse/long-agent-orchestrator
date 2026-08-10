@@ -38,7 +38,6 @@ from pydantic import (
     JsonValue,
     ValidationError,
     field_validator,
-    model_validator,
 )
 
 from long_agent_orchestrator.audit_plan import (
@@ -49,7 +48,6 @@ from long_agent_orchestrator.check_result import (
 )
 from long_agent_orchestrator.evidence_store import (
     EvidenceResult,
-    EvidenceType,
 )
 
 SCHEMA_VERSION = 1
@@ -170,7 +168,12 @@ class CandidateTaskAuditorObservation(
     )
 
     check_id: str
-    evidence_type: EvidenceType
+    evidence_type: Literal[
+        "static_inspection",
+        "test_execution",
+        "runtime_interaction",
+        "measurement",
+    ]
     result: EvidenceResult
 
     source_execution_id: (
@@ -274,45 +277,6 @@ class CandidateTaskAuditorObservation(
             normalized
         )
 
-    @model_validator(
-        mode="after",
-    )
-    def _execution_source_contract(
-        self,
-    ) -> CandidateTaskAuditorObservation:
-        controlled_types = {
-            "test_execution",
-            "runtime_interaction",
-            "measurement",
-        }
-
-        if (
-            self.evidence_type
-            in controlled_types
-        ):
-            if (
-                self.source_execution_id
-                is None
-            ):
-                raise ValueError(
-                    "controlled-execution "
-                    "Observation requires "
-                    "source_execution_id"
-                )
-
-            return self
-
-        if (
-            self.source_execution_id
-            is not None
-        ):
-            raise ValueError(
-                "non-controlled Observation "
-                "must use "
-                "source_execution_id=null"
-            )
-
-        return self
 
 
 class CandidateControlledExecutionRequest(
@@ -587,67 +551,6 @@ class CandidateCheckResultProposal(
 
         return value
 
-    @model_validator(
-        mode="after",
-    )
-    def _result_contract(
-        self,
-    ) -> CandidateCheckResultProposal:
-        if self.check_id in (
-            self.related_check_ids
-        ):
-            raise ValueError(
-                "related_check_ids must not "
-                "reference the Check itself"
-            )
-
-        if self.disposition == "executed":
-            if self.outcome is None:
-                raise ValueError(
-                    "executed Check proposal "
-                    "requires outcome"
-                )
-
-            if not self.evidence_ids:
-                raise ValueError(
-                    "executed Check proposal "
-                    "requires at least one "
-                    "Controller-assigned Evidence ID"
-                )
-
-            if (
-                self.disposition_reason
-                is not None
-            ):
-                raise ValueError(
-                    "executed Check proposal normally "
-                    "uses disposition_reason=null"
-                )
-
-            return self
-
-        if (
-            self.disposition_reason
-            is None
-        ):
-            raise ValueError(
-                "non-executed Check proposal "
-                "requires disposition_reason"
-            )
-
-        if self.execution_id is not None:
-            raise ValueError(
-                "non-executed Check proposal "
-                "must use execution_id=null"
-            )
-
-        if self.outcome is not None:
-            raise ValueError(
-                "non-executed Check proposal "
-                "must use outcome=null"
-            )
-
-        return self
 
 
 class CandidatePhaseBTurn(
@@ -707,37 +610,6 @@ class CandidatePhaseBTurn(
 
         return value
 
-    @model_validator(
-        mode="after",
-    )
-    def _turn_contract(
-        self,
-    ) -> CandidatePhaseBTurn:
-        has_actions = any(
-            (
-                self.add_check_proposals,
-                self.observations,
-                self.execution_requests,
-                self.check_result_proposals,
-            )
-        )
-
-        if self.phase_complete:
-            if has_actions:
-                raise ValueError(
-                    "phase_complete=true requires "
-                    "an action-free terminal turn"
-                )
-
-            return self
-
-        if not has_actions:
-            raise ValueError(
-                "non-terminal Phase B turn "
-                "must contain at least one action"
-            )
-
-        return self
 
 
 def candidate_phase_b_turn_json_schema(

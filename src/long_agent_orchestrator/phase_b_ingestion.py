@@ -79,6 +79,7 @@ PhaseBPreflightActionKind = Literal[
     "observation",
     "execution_request",
     "check_result_proposal",
+    "phase_complete",
 ]
 
 PhaseBPreflightIssueType = Literal[
@@ -99,6 +100,18 @@ PhaseBPreflightIssueType = Literal[
     "execution_method_mismatch",
     "duplicate_check_result_proposal",
     "observation_result_same_turn",
+    "execution_result_same_turn",
+    "terminal_turn_has_actions",
+    "empty_nonterminal_turn",
+    "premature_phase_complete",
+    "controlled_observation_missing_execution",
+    "static_observation_has_execution",
+    "result_self_reference",
+    "executed_result_missing_outcome",
+    "executed_result_missing_evidence",
+    "non_executed_result_missing_reason",
+    "non_executed_result_has_execution",
+    "non_executed_result_has_outcome",
     "unknown_related_check",
     "invalid_evidence",
     "evidence_requirement_mismatch",
@@ -1072,6 +1085,70 @@ def preflight_phase_b_turn(
         result_target_counts
     )
 
+    has_actions = any(
+        (
+            turn.add_check_proposals,
+            turn.observations,
+            turn.execution_requests,
+            turn.check_result_proposals,
+        )
+    )
+
+    if turn.phase_complete and has_actions:
+        issues.append(
+            PhaseBPreflightIssue(
+                action_kind="phase_complete",
+                action_index=1,
+                type="terminal_turn_has_actions",
+                detail=(
+                    "phase_complete=true requires "
+                    "an action-free terminal turn"
+                ),
+            )
+        )
+
+    if not turn.phase_complete and not has_actions:
+        issues.append(
+            PhaseBPreflightIssue(
+                action_kind="phase_complete",
+                action_index=1,
+                type="empty_nonterminal_turn",
+                detail=(
+                    "a non-terminal Phase B turn "
+                    "must contain at least one action"
+                ),
+            )
+        )
+
+    if turn.phase_complete:
+        for check_id, authoritative in sorted(
+            checks.items()
+        ):
+            if _check_is_finalized(
+                task_directory=task_directory,
+                audit_cycle=audit_cycle,
+                check_id=check_id,
+            ):
+                continue
+
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind="phase_complete",
+                    action_index=1,
+                    type="premature_phase_complete",
+                    check_id=check_id,
+                    requirement_id=(
+                        authoritative.requirement_id
+                    ),
+                    detail=(
+                        "phase_complete=true requires "
+                        "every current-cycle Check to "
+                        "already have an authoritative "
+                        "final Check Result"
+                    ),
+                )
+            )
+
     for index, added_proposal in enumerate(
         turn.add_check_proposals,
         start=1,
@@ -1148,11 +1225,11 @@ def preflight_phase_b_turn(
         turn.observations,
         start=1,
     ):
-        authoritative = checks.get(
+        observation_check = checks.get(
             observation.check_id
         )
 
-        if authoritative is None:
+        if observation_check is None:
             issues.append(
                 PhaseBPreflightIssue(
                     action_kind="observation",
@@ -1185,7 +1262,7 @@ def preflight_phase_b_turn(
                         observation.check_id
                     ),
                     requirement_id=(
-                        authoritative
+                        observation_check
                         .requirement_id
                     ),
                 )
@@ -1197,61 +1274,98 @@ def preflight_phase_b_turn(
             "measurement",
         }
 
+        source_execution_id = (
+            observation.source_execution_id
+        )
+
         if (
             observation.evidence_type
             in controlled_observation_types
         ):
-            if (
-                observation
-                .source_execution_id
-                is None
-            ):
-                raise PhaseBPreflightError(
-                    "controlled Observation "
-                    "passed protocol validation "
-                    "without source_execution_id"
+            if source_execution_id is None:
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind="observation",
+                        action_index=index,
+                        type=(
+                            "controlled_observation_missing_execution"
+                        ),
+                        check_id=(
+                            observation.check_id
+                        ),
+                        requirement_id=(
+                            observation_check.requirement_id
+                        ),
+                        detail=(
+                            "controlled-execution "
+                            "Observation requires an "
+                            "existing Controller-assigned "
+                            "source_execution_id"
+                        ),
+                    )
                 )
-
-            issues.extend(
-                _preflight_observation_execution(
-                    task_directory=(
-                        task_directory
-                    ),
-                    audit_cycle=audit_cycle,
-                    expected_task_id=(
-                        expected_task_id
-                    ),
-                    check_id=(
-                        observation.check_id
-                    ),
-                    requirement_id=(
-                        authoritative
-                        .requirement_id
-                    ),
-                    requirement_revision_id=(
-                        context
-                        .requirement_revision_id
-                    ),
-                    project_snapshot_id=(
-                        context
-                        .project_snapshot_id
-                    ),
-                    evidence_type=(
-                        observation
-                        .evidence_type
-                    ),
-                    execution_id=(
-                        observation
-                        .source_execution_id
-                    ),
-                    action_index=index,
+            else:
+                issues.extend(
+                    _preflight_observation_execution(
+                        task_directory=(
+                            task_directory
+                        ),
+                        audit_cycle=audit_cycle,
+                        expected_task_id=(
+                            expected_task_id
+                        ),
+                        check_id=(
+                            observation.check_id
+                        ),
+                        requirement_id=(
+                            observation_check
+                            .requirement_id
+                        ),
+                        requirement_revision_id=(
+                            context
+                            .requirement_revision_id
+                        ),
+                        project_snapshot_id=(
+                            context
+                            .project_snapshot_id
+                        ),
+                        evidence_type=(
+                            observation.evidence_type
+                        ),
+                        execution_id=(
+                            source_execution_id
+                        ),
+                        action_index=index,
+                    )
                 )
-            )
 
         elif (
             observation.evidence_type
-            != "static_inspection"
+            == "static_inspection"
         ):
+            if source_execution_id is not None:
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind="observation",
+                        action_index=index,
+                        type=(
+                            "static_observation_has_execution"
+                        ),
+                        check_id=(
+                            observation.check_id
+                        ),
+                        requirement_id=(
+                            observation_check.requirement_id
+                        ),
+                        detail=(
+                            "static_inspection Observation "
+                            "must use "
+                            "source_execution_id=null"
+                        ),
+                    )
+                )
+
+        else:
             issues.append(
                 PhaseBPreflightIssue(
                     action_kind="observation",
@@ -1263,7 +1377,7 @@ def preflight_phase_b_turn(
                         observation.check_id
                     ),
                     requirement_id=(
-                        authoritative
+                        observation_check
                         .requirement_id
                     ),
                     detail=(
@@ -1290,7 +1404,7 @@ def preflight_phase_b_turn(
                         observation.check_id
                     ),
                     requirement_id=(
-                        authoritative
+                        observation_check
                         .requirement_id
                     ),
                     detail=(
@@ -1315,7 +1429,7 @@ def preflight_phase_b_turn(
                         observation.check_id
                     ),
                     requirement_id=(
-                        authoritative
+                        observation_check
                         .requirement_id
                     ),
                     detail=(
@@ -1329,7 +1443,7 @@ def preflight_phase_b_turn(
         resolved_observations.append(
             ResolvedPhaseBObservation(
                 requirement_id=(
-                    authoritative
+                    observation_check
                     .requirement_id
                 ),
                 candidate=observation,
@@ -1340,11 +1454,11 @@ def preflight_phase_b_turn(
         turn.execution_requests,
         start=1,
     ):
-        authoritative = checks.get(
+        execution_check = checks.get(
             request.check_id
         )
 
-        if authoritative is None:
+        if execution_check is None:
             issues.append(
                 PhaseBPreflightIssue(
                     action_kind=(
@@ -1381,17 +1495,38 @@ def preflight_phase_b_turn(
                         request.check_id
                     ),
                     requirement_id=(
-                        authoritative
+                        execution_check
                         .requirement_id
                     ),
                 )
             )
             continue
 
+        if request.check_id in result_target_ids:
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind="execution_request",
+                    action_index=index,
+                    type="execution_result_same_turn",
+                    check_id=request.check_id,
+                    requirement_id=(
+                        execution_check.requirement_id
+                    ),
+                    detail=(
+                        "a newly requested controlled "
+                        "execution is not authoritative "
+                        "EXEC provenance until after the "
+                        "current turn commits; finalize "
+                        "the Check only in a later fresh "
+                        "Phase B turn"
+                    ),
+                )
+            )
+
         resolved_execution_requests.append(
             ResolvedPhaseBExecutionRequest(
                 requirement_id=(
-                    authoritative
+                    execution_check
                     .requirement_id
                 ),
                 candidate=request,
@@ -1402,11 +1537,11 @@ def preflight_phase_b_turn(
         turn.check_result_proposals,
         start=1,
     ):
-        authoritative = checks.get(
+        result_check = checks.get(
             result_proposal.check_id
         )
 
-        if authoritative is None:
+        if result_check is None:
             issues.append(
                 PhaseBPreflightIssue(
                     action_kind=(
@@ -1422,9 +1557,133 @@ def preflight_phase_b_turn(
             continue
 
         requirement_id = (
-            authoritative
+            result_check
             .requirement_id
         )
+
+        if (
+            result_proposal.check_id
+            in result_proposal.related_check_ids
+        ):
+            issues.append(
+                PhaseBPreflightIssue(
+                    action_kind=(
+                        "check_result_proposal"
+                    ),
+                    action_index=index,
+                    type="result_self_reference",
+                    check_id=(
+                        result_proposal.check_id
+                    ),
+                    requirement_id=requirement_id,
+                    detail=(
+                        "related_check_ids must not "
+                        "reference the Check itself"
+                    ),
+                )
+            )
+
+        if (
+            result_proposal.disposition
+            == "executed"
+        ):
+            if result_proposal.outcome is None:
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind=(
+                            "check_result_proposal"
+                        ),
+                        action_index=index,
+                        type=(
+                            "executed_result_missing_outcome"
+                        ),
+                        check_id=(
+                            result_proposal.check_id
+                        ),
+                        requirement_id=requirement_id,
+                    )
+                )
+
+            if not result_proposal.evidence_ids:
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind=(
+                            "check_result_proposal"
+                        ),
+                        action_index=index,
+                        type=(
+                            "executed_result_missing_evidence"
+                        ),
+                        check_id=(
+                            result_proposal.check_id
+                        ),
+                        requirement_id=requirement_id,
+                        detail=(
+                            "executed Check Result requires "
+                            "at least one already-authoritative "
+                            "Controller Evidence ID"
+                        ),
+                    )
+                )
+
+        else:
+            if (
+                result_proposal
+                .disposition_reason
+                is None
+            ):
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind=(
+                            "check_result_proposal"
+                        ),
+                        action_index=index,
+                        type=(
+                            "non_executed_result_missing_reason"
+                        ),
+                        check_id=(
+                            result_proposal.check_id
+                        ),
+                        requirement_id=requirement_id,
+                    )
+                )
+
+            if (
+                result_proposal.execution_id
+                is not None
+            ):
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind=(
+                            "check_result_proposal"
+                        ),
+                        action_index=index,
+                        type=(
+                            "non_executed_result_has_execution"
+                        ),
+                        check_id=(
+                            result_proposal.check_id
+                        ),
+                        requirement_id=requirement_id,
+                    )
+                )
+
+            if result_proposal.outcome is not None:
+                issues.append(
+                    PhaseBPreflightIssue(
+                        action_kind=(
+                            "check_result_proposal"
+                        ),
+                        action_index=index,
+                        type=(
+                            "non_executed_result_has_outcome"
+                        ),
+                        check_id=(
+                            result_proposal.check_id
+                        ),
+                        requirement_id=requirement_id,
+                    )
+                )
 
         if (
             result_target_counts[

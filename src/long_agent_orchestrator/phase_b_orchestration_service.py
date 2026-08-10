@@ -46,6 +46,7 @@ from long_agent_orchestrator.phase_b_auditor_turn_service import (
     PhaseBAuditorTurnService,
 )
 from long_agent_orchestrator.phase_b_ingestion import (
+    PhaseBPreflightValidationError,
     preflight_phase_b_turn,
 )
 from long_agent_orchestrator.phase_b_protocol import (
@@ -142,6 +143,41 @@ class PhaseBOrchestrationService:
             .transaction_id
         )
 
+        recovered_turn = (
+            incomplete
+            .intent
+            .candidate_turn
+        )
+
+        # A legacy incomplete terminal PBTXN may have been created before
+        # terminal completeness became a pre-persistence invariant. Terminal
+        # turns are action-free, so they can be safely re-preflighted before
+        # reconciliation without replaying candidate writes.
+        if recovered_turn.phase_complete:
+            try:
+                preflight_phase_b_turn(
+                    repository_path=(
+                        repository_path
+                    ),
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=audit_cycle,
+                    expected_task_id=(
+                        expected_task_id
+                    ),
+                    turn=recovered_turn,
+                )
+            except (
+                PhaseBPreflightValidationError
+            ) as exc:
+                raise PhaseBOrchestrationError(
+                    "refusing to reconcile an "
+                    "incomplete terminal Phase B "
+                    "transaction that no longer "
+                    "satisfies terminal preflight"
+                ) from exc
+
         reconcile_phase_b_transaction(
             repository_path=(
                 repository_path
@@ -156,12 +192,6 @@ class PhaseBOrchestrationService:
             transaction_id=(
                 transaction_id
             ),
-        )
-
-        recovered_turn = (
-            incomplete
-            .intent
-            .candidate_turn
         )
 
         return (

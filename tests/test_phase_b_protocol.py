@@ -149,106 +149,73 @@ def test_terminal_turn_is_action_free(
     assert turn.phase_complete is True
 
 
-def test_empty_non_terminal_turn_is_invalid(
+
+def test_empty_non_terminal_turn_is_structurally_valid(
 ) -> None:
-    with pytest.raises(
-        PhaseBProtocolSchemaError,
-        match="must contain at least one action",
-    ):
-        parse_candidate_phase_b_turn(
-            {
-                "schema_version": 1,
-                "add_check_proposals": [],
-                "observations": [],
-                "execution_requests": [],
-                "check_result_proposals": [],
-                "phase_complete": False,
-            }
-        )
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "add_check_proposals": [],
+            "observations": [],
+            "execution_requests": [],
+            "check_result_proposals": [],
+            "phase_complete": False,
+        }
+    )
+
+    assert turn.phase_complete is False
 
 
-def test_terminal_turn_cannot_hide_actions(
+def test_terminal_turn_with_actions_is_structurally_valid(
 ) -> None:
-    with pytest.raises(
-        PhaseBProtocolSchemaError,
-        match="action-free terminal turn",
-    ):
-        parse_candidate_phase_b_turn(
-            {
-                "schema_version": 1,
-                "add_check_proposals": [
-                    {
-                        "requirement_id": (
-                            "REQ-001"
-                        ),
-                        "check_spec": (
-                            _check_spec()
-                        ),
-                    }
-                ],
-                "phase_complete": True,
-            }
-        )
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "add_check_proposals": [
+                {
+                    "requirement_id": "REQ-001",
+                    "check_spec": _check_spec(),
+                }
+            ],
+            "phase_complete": True,
+        }
+    )
 
+    assert turn.phase_complete is True
+    assert len(turn.add_check_proposals) == 1
 
-@pytest.mark.parametrize(
-    "forbidden_field,value",
-    [
-        (
-            "check_id",
-            "CHK-999999",
-        ),
-        (
-            "task_id",
-            "task-1",
-        ),
-        (
-            "audit_cycle",
-            1,
-        ),
-        (
-            "requirement_revision_id",
-            "REQREV-000001",
-        ),
-        (
-            "project_snapshot_id",
-            "SNAP-000001",
-        ),
-        (
-            "origin",
-            "phase_b_added",
-        ),
-    ],
-)
 def test_added_check_proposal_rejects_controller_owned_fields(
-    forbidden_field: str,
-    value: object,
 ) -> None:
-    proposal: dict[
-        str,
-        object,
-    ] = {
-        "requirement_id": (
-            "REQ-001"
-        ),
-        "check_spec": (
-            _check_spec()
-        ),
-        forbidden_field: value,
+    forbidden_fields = {
+        "check_id": "CHK-999999",
+        "task_id": "task-1",
+        "audit_cycle": 1,
+        "requirement_revision_id": "REQREV-000001",
+        "project_snapshot_id": "SNAP-000001",
+        "origin": "phase_b_added",
+        "evidence_id": "EVID-000001",
+        "producer": "task_auditor",
     }
 
-    with pytest.raises(
-        PhaseBProtocolSchemaError,
-    ):
-        parse_candidate_phase_b_turn(
-            {
-                "schema_version": 1,
-                "add_check_proposals": [
-                    proposal
-                ],
-                "phase_complete": False,
-            }
-        )
+    for forbidden_field, value in forbidden_fields.items():
+        payload = {
+            "schema_version": 1,
+            "add_check_proposals": [
+                {
+                    "requirement_id": "REQ-001",
+                    "check_spec": _check_spec(),
+                    forbidden_field: value,
+                }
+            ],
+            "phase_complete": False,
+        }
+
+        with pytest.raises(
+            PhaseBProtocolSchemaError,
+        ):
+            parse_candidate_phase_b_turn(
+                payload
+            )
 
 
 @pytest.mark.parametrize(
@@ -383,39 +350,31 @@ def test_execution_request_contains_no_shell_command_surface(
         )
 
 
-def test_executed_result_requires_controller_assigned_evidence(
-) -> None:
-    with pytest.raises(
-        PhaseBProtocolSchemaError,
-        match=(
-            "requires at least one "
-            "Controller-assigned Evidence ID"
-        ),
-    ):
-        parse_candidate_phase_b_turn(
-            {
-                "schema_version": 1,
-                "check_result_proposals": [
-                    {
-                        "check_id": (
-                            "CHK-000001"
-                        ),
-                        "disposition": (
-                            "executed"
-                        ),
-                        "disposition_reason": None,
-                        "related_check_ids": [],
-                "execution_id": (
-                    "EXEC-000001"
-                ),
-                        "outcome": "supports",
-                        "evidence_ids": [],
-                    }
-                ],
-                "phase_complete": False,
-            }
-        )
 
+def test_executed_result_without_evidence_is_structurally_valid(
+) -> None:
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "executed",
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "execution_id": None,
+                    "outcome": "supports",
+                    "evidence_ids": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    assert (
+        turn.check_result_proposals[0].evidence_ids
+        == ()
+    )
 
 def test_executed_result_accepts_existing_evidence_ids(
 ) -> None:
@@ -462,62 +421,59 @@ def test_executed_result_accepts_existing_evidence_ids(
     )
 
 
-def test_nonexecuted_result_requires_reason_and_no_outcome(
+
+def test_nonexecuted_result_semantics_are_not_parser_rules(
 ) -> None:
-    with pytest.raises(
-        PhaseBProtocolSchemaError,
-    ):
-        parse_candidate_phase_b_turn(
-            {
-                "schema_version": 1,
-                "check_result_proposals": [
-                    {
-                        "check_id": (
-                            "CHK-000001"
-                        ),
-                        "disposition": (
-                            "not_applicable"
-                        ),
-                        "disposition_reason": None,
-                        "related_check_ids": [],
-                        "outcome": None,
-                        "evidence_ids": [],
-                    }
-                ],
-                "phase_complete": False,
-            }
-        )
+    missing_reason = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "not_applicable",
+                    "disposition_reason": None,
+                    "related_check_ids": [],
+                    "execution_id": None,
+                    "outcome": None,
+                    "evidence_ids": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
 
-    with pytest.raises(
-        PhaseBProtocolSchemaError,
-    ):
-        parse_candidate_phase_b_turn(
-            {
-                "schema_version": 1,
-                "check_result_proposals": [
-                    {
-                        "check_id": (
-                            "CHK-000001"
-                        ),
-                        "disposition": (
-                            "redundant"
-                        ),
-                        "disposition_reason": (
-                            "Equivalent Check exists."
-                        ),
-                        "related_check_ids": [
-                            "CHK-000002"
-                        ],
-                        "outcome": (
-                            "supports"
-                        ),
-                        "evidence_ids": [],
-                    }
-                ],
-                "phase_complete": False,
-            }
-        )
+    has_outcome = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "redundant",
+                    "disposition_reason": (
+                        "Equivalent Check exists."
+                    ),
+                    "related_check_ids": [],
+                    "execution_id": None,
+                    "outcome": "supports",
+                    "evidence_ids": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
 
+    assert (
+        missing_reason
+        .check_result_proposals[0]
+        .disposition_reason
+        is None
+    )
+    assert (
+        has_outcome
+        .check_result_proposals[0]
+        .outcome
+        == "supports"
+    )
 
 def test_json_schema_exposes_candidate_actions_without_authoritative_creation(
 ) -> None:
@@ -886,3 +842,46 @@ def test_phase_b_schema_explains_static_result_execution_id(
 
     assert "static-inspection" in description
     assert "null" in description
+
+
+
+def test_executed_result_allows_nonblank_disposition_reason() -> None:
+    from long_agent_orchestrator.phase_b_protocol import (
+        CandidateCheckResultProposal,
+    )
+
+    result = CandidateCheckResultProposal.model_validate(
+        {
+            "check_id": "CHK-000001",
+            "disposition": "executed",
+            "disposition_reason": (
+                "The attempted verification had a material "
+                "environment limitation."
+            ),
+            "execution_id": None,
+            "outcome": "inconclusive",
+            "evidence_ids": ["EVID-000001"],
+        }
+    )
+
+    assert result.disposition == "executed"
+    assert result.disposition_reason is not None
+
+
+def test_phase_b_observation_schema_rejects_human_observation() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from long_agent_orchestrator.phase_b_protocol import (
+        CandidateTaskAuditorObservation,
+    )
+
+    with pytest.raises(ValidationError):
+        CandidateTaskAuditorObservation.model_validate(
+            {
+                "check_id": "CHK-000001",
+                "evidence_type": "human_observation",
+                "result": "supports",
+                "summary": "not valid Phase B Auditor evidence",
+            }
+        )

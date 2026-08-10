@@ -78,6 +78,9 @@ from long_agent_orchestrator.phase_a_planning_service import (
     PhaseAPlanningService,
     reset_phase_a_workspace,
 )
+from long_agent_orchestrator.phase_b_audit_context import (
+    build_phase_b_audit_context,
+)
 from long_agent_orchestrator.phase_b_final_verdict_service import (
     PhaseBFinalVerdictProtocolError,
     PhaseBFinalVerdictService,
@@ -638,6 +641,38 @@ class TaskAuditCoordinator:
             terminal_transaction
             is not None
         ):
+            terminal_context = (
+                build_phase_b_audit_context(
+                    repository_path=(
+                        repository_path
+                    ),
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=audit_cycle,
+                    expected_task_id=(
+                        current_state.task_id
+                    ),
+                )
+            )
+
+            if (
+                terminal_context
+                .outstanding_check_ids
+            ):
+                raise (
+                    TaskAuditCoordinatorCheckpointError(
+                        "committed terminal Phase B "
+                        "checkpoint no longer satisfies "
+                        "terminal completeness; "
+                        "outstanding="
+                        + ",".join(
+                            terminal_context
+                            .outstanding_check_ids
+                        )
+                    )
+                )
+
             recovered_terminal_transaction_id = (
                 terminal_transaction
                 .intent

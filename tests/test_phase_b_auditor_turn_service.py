@@ -640,6 +640,7 @@ def test_invalid_candidate_schema_still_cleans_product_view(
         structured_output={
             "schema_version": 1,
             "phase_complete": False,
+            "unexpected_controller_field": True,
         },
         events=events,
     )

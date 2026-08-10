@@ -344,6 +344,7 @@ def _install_common(
         PhaseBTransactionState,
         ...
     ] = (),
+    outstanding_check_ids: tuple[str, ...] = (),
     gate_status: str = "allowed",
 ) -> None:
     task = (
@@ -443,6 +444,16 @@ def _install_common(
         coordinator,
         "list_phase_b_transactions",
         list_transactions,
+    )
+
+    monkeypatch.setattr(
+        coordinator,
+        "build_phase_b_audit_context",
+        lambda **_: SimpleNamespace(
+            outstanding_check_ids=(
+                outstanding_check_ids
+            ),
+        ),
     )
 
     def evaluate(
@@ -1055,4 +1066,73 @@ def test_positive_limits_required(
                 int,
                 phase_b_max_interactions,
             ),
+        )
+
+
+
+def test_committed_terminal_checkpoint_with_outstanding_checks_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    events: list[str] = []
+
+    terminal = _transaction(
+        "PBTXN-000002",
+        committed=True,
+        terminal=True,
+    )
+
+    _install_common(
+        monkeypatch,
+        tmp_path,
+        events,
+        plan_exists=True,
+        result_exists=False,
+        transactions=(
+            _transaction(
+                "PBTXN-000001",
+                committed=True,
+                terminal=False,
+            ),
+            terminal,
+        ),
+        outstanding_check_ids=(
+            "CHK-000001",
+        ),
+    )
+
+    service, _, phase_b, final = _service(
+        tmp_path,
+        events,
+    )
+
+    def forbidden_run(
+        **_: object,
+    ) -> object:
+        raise AssertionError(
+            "no later Phase B or Final Verdict work "
+            "may run from an invalid terminal checkpoint"
+        )
+
+    monkeypatch.setattr(
+        phase_b,
+        "run",
+        forbidden_run,
+    )
+    monkeypatch.setattr(
+        final,
+        "run",
+        forbidden_run,
+    )
+
+    with pytest.raises(
+        coordinator.TaskAuditCoordinatorCheckpointError,
+        match=(
+            "terminal completeness.*CHK-000001"
+        ),
+    ):
+        service.run(
+            state=_state(),
+            model_max_turns=4,
+            phase_b_max_interactions=6,
         )

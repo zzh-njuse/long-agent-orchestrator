@@ -14,7 +14,6 @@ from long_agent_orchestrator.phase_b_ingestion import (
 )
 from long_agent_orchestrator.phase_b_protocol import (
     CandidatePhaseBTurn,
-    PhaseBProtocolSchemaError,
     parse_candidate_phase_b_turn,
 )
 
@@ -452,41 +451,55 @@ def test_added_check_clause_validator_failure_is_reported(
     )
 
 
-def test_controlled_observation_requires_execution_source_at_protocol_boundary(
+
+def test_controlled_observation_missing_execution_is_rejected_by_preflight(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    del tmp_path
+    repository, task, _ = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                {
+                    "check_id": "CHK-000001",
+                    "evidence_type": (
+                        "runtime_interaction"
+                    ),
+                    "result": "supports",
+                    "summary": (
+                        "Observed runtime behavior."
+                    ),
+                    "details": {},
+                    "artifacts": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
 
     with pytest.raises(
-        PhaseBProtocolSchemaError,
-        match="source_execution_id",
-    ):
-        parse_candidate_phase_b_turn(
-            {
-                "schema_version": 1,
-                "observations": [
-                    {
-                        "check_id": (
-                            "CHK-000001"
-                        ),
-                        "evidence_type": (
-                            "runtime_interaction"
-                        ),
-                        "result": (
-                            "supports"
-                        ),
-                        "summary": (
-                            "Observed runtime "
-                            "behavior."
-                        ),
-                        "details": {},
-                        "artifacts": [],
-                    }
-                ],
-                "phase_complete": False,
-            }
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
         )
 
+    assert (
+        "controlled_observation_missing_execution"
+        in {
+            issue.type
+            for issue in exc_info.value.issues
+        }
+    )
 
 def test_execution_observation_rejects_missing_execution_provenance(
     monkeypatch: pytest.MonkeyPatch,
@@ -1426,15 +1439,11 @@ def test_finalized_check_rejects_new_observation(
     )
 
 
-def test_terminal_claim_can_be_preflighted_but_is_not_accepted_as_completion(
+def test_terminal_claim_with_outstanding_check_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    (
-        repository,
-        task,
-        snapshot_calls,
-    ) = _install_runtime(
+    repository, task, snapshot_calls = _install_runtime(
         monkeypatch,
         tmp_path,
     )
@@ -1446,23 +1455,84 @@ def test_terminal_claim_can_be_preflighted_but_is_not_accepted_as_completion(
         }
     )
 
-    result = preflight_phase_b_turn(
-        repository_path=repository,
-        task_directory=task,
-        audit_cycle=1,
-        expected_task_id="task-1",
-        turn=turn,
-    )
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
 
-    assert (
-        result.phase_complete_requested
-        is True
-    )
+    assert {
+        issue.type
+        for issue in exc_info.value.issues
+    } == {"premature_phase_complete"}
 
     assert snapshot_calls == [
         "checked",
         "checked",
     ]
+
+
+def test_execution_request_and_result_for_same_check_are_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "execution_requests": [
+                {
+                    "check_id": "CHK-000001",
+                    "requested_method": "runtime_interaction",
+                    "executor": "command",
+                    "request": "Read the frozen project file.",
+                    "argv": [
+                        "cat",
+                        "README.md",
+                    ],
+                }
+            ],
+            "check_result_proposals": [
+                {
+                    "check_id": "CHK-000001",
+                    "disposition": "not_applicable",
+                    "disposition_reason": "Final disposition.",
+                    "related_check_ids": [],
+                    "outcome": None,
+                    "evidence_ids": [],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    assert (
+        "execution_result_same_turn"
+        in {
+            issue.type
+            for issue in exc_info.value.issues
+        }
+    )
 
 
 def test_duplicate_check_result_targets_are_rejected_as_one_batch(
@@ -1789,3 +1859,206 @@ def test_static_executed_result_rejects_execution_backed_evidence(
             )
         }
     )
+
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_issue"),
+    [
+        (
+            {
+                "schema_version": 1,
+                "phase_complete": False,
+            },
+            "empty_nonterminal_turn",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "execution_requests": [
+                    {
+                        "check_id": "CHK-000001",
+                        "requested_method": (
+                            "runtime_interaction"
+                        ),
+                        "executor": "command",
+                        "request": "Read product state.",
+                        "argv": ["cat", "README.md"],
+                    }
+                ],
+                "phase_complete": True,
+            },
+            "terminal_turn_has_actions",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "observations": [
+                    {
+                        "check_id": "CHK-000001",
+                        "evidence_type": (
+                            "static_inspection"
+                        ),
+                        "result": "supports",
+                        "source_execution_id": (
+                            "EXEC-000001"
+                        ),
+                        "summary": "Static evidence.",
+                    }
+                ],
+                "phase_complete": False,
+            },
+            "static_observation_has_execution",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "check_result_proposals": [
+                    {
+                        "check_id": "CHK-000001",
+                        "disposition": "executed",
+                        "disposition_reason": None,
+                        "related_check_ids": [],
+                        "execution_id": None,
+                        "outcome": "supports",
+                        "evidence_ids": [],
+                    }
+                ],
+                "phase_complete": False,
+            },
+            "executed_result_missing_evidence",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "check_result_proposals": [
+                    {
+                        "check_id": "CHK-000001",
+                        "disposition": "executed",
+                        "disposition_reason": None,
+                        "related_check_ids": [],
+                        "execution_id": None,
+                        "outcome": None,
+                        "evidence_ids": [],
+                    }
+                ],
+                "phase_complete": False,
+            },
+            "executed_result_missing_outcome",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "check_result_proposals": [
+                    {
+                        "check_id": "CHK-000001",
+                        "disposition": (
+                            "not_applicable"
+                        ),
+                        "disposition_reason": None,
+                        "related_check_ids": [],
+                        "execution_id": None,
+                        "outcome": None,
+                        "evidence_ids": [],
+                    }
+                ],
+                "phase_complete": False,
+            },
+            "non_executed_result_missing_reason",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "check_result_proposals": [
+                    {
+                        "check_id": "CHK-000001",
+                        "disposition": "redundant",
+                        "disposition_reason": (
+                            "Equivalent Check exists."
+                        ),
+                        "related_check_ids": [],
+                        "execution_id": (
+                            "EXEC-000001"
+                        ),
+                        "outcome": None,
+                        "evidence_ids": [],
+                    }
+                ],
+                "phase_complete": False,
+            },
+            "non_executed_result_has_execution",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "check_result_proposals": [
+                    {
+                        "check_id": "CHK-000001",
+                        "disposition": "redundant",
+                        "disposition_reason": (
+                            "Equivalent Check exists."
+                        ),
+                        "related_check_ids": [],
+                        "execution_id": None,
+                        "outcome": "supports",
+                        "evidence_ids": [],
+                    }
+                ],
+                "phase_complete": False,
+            },
+            "non_executed_result_has_outcome",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "check_result_proposals": [
+                    {
+                        "check_id": "CHK-000001",
+                        "disposition": "redundant",
+                        "disposition_reason": (
+                            "Duplicate Check."
+                        ),
+                        "related_check_ids": [
+                            "CHK-000001"
+                        ],
+                        "execution_id": None,
+                        "outcome": None,
+                        "evidence_ids": [],
+                    }
+                ],
+                "phase_complete": False,
+            },
+            "result_self_reference",
+        ),
+    ],
+)
+def test_candidate_cross_field_semantics_are_preflighted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    payload: dict[str, object],
+    expected_issue: str,
+) -> None:
+    repository, task, _ = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    turn = parse_candidate_phase_b_turn(
+        payload
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    assert expected_issue in {
+        issue.type
+        for issue in exc_info.value.issues
+    }

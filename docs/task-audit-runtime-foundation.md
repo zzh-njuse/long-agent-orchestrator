@@ -3197,6 +3197,42 @@ committed transactions.
 service does not create `audit-result.json`, aggregate Requirement verdicts,
 implement the Verified Gate, repair the product, or decide `TASK_COMPLETE`.
 
+#### Phase B Controller-owned identity lifecycle
+
+Phase B is a multi-turn Controller-mediated protocol.
+
+A Controller-owned `CHK`, `EXEC`, or `EVID` identity may be consumed by the
+Auditor only after the candidate turn that creates it has been accepted and
+durably persisted by the Controller, and that identity is exposed again in a
+later fresh Phase B turn.
+
+The authoritative lifecycle is:
+
+```text
+add_check proposal
+    -> Controller assigns CHK
+    -> later fresh Phase B turn may reference CHK
+
+static Observation
+    -> Controller assigns EVID
+    -> later fresh Phase B turn
+    -> final Check Result references EVID
+
+execution_request
+    -> Controller assigns EXEC
+    -> later fresh Phase B turn
+    -> Observation references EXEC
+    -> Controller assigns EVID
+    -> later fresh Phase B turn
+    -> final Check Result references EXEC + EVID
+```
+
+Therefore one candidate turn must never predict, invent, pre-allocate, or
+consume a Controller-owned identity that is being created by that same turn.
+
+`phase_complete=true` is accepted only for an action-free candidate turn when
+the authoritative current-cycle Check state contains no outstanding Checks.
+
 ### Phase 3D-4a — Audit Result schema and mechanical verdict validation
 
 The runtime now defines the candidate and authoritative in-memory schema for a

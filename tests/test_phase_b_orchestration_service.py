@@ -527,6 +527,7 @@ def test_incomplete_terminal_transaction_recovers_without_new_model_call(
     assert fake.calls == []
 
     assert events == [
+        "preflight",
         "reconcile:PBTXN-000099",
     ]
 
@@ -720,3 +721,78 @@ def test_limits_require_positive_integers(
                 max_interactions,
             ),
         )
+
+
+
+def test_incomplete_terminal_transaction_rejects_invalid_legacy_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from long_agent_orchestrator.phase_b_ingestion import (
+        PhaseBPreflightIssue,
+        PhaseBPreflightValidationError,
+    )
+
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    task = tmp_path / "task"
+    task.mkdir()
+
+    events: list[str] = []
+    terminal = _terminal_turn()
+
+    _install_controller_pipeline(
+        monkeypatch=monkeypatch,
+        events=events,
+        incomplete_turn=terminal,
+    )
+
+    def reject_terminal(
+        **_: object,
+    ) -> object:
+        events.append("preflight:reject")
+        raise PhaseBPreflightValidationError(
+            (
+                PhaseBPreflightIssue(
+                    action_kind="phase_complete",
+                    action_index=1,
+                    type="premature_phase_complete",
+                    check_id="CHK-000001",
+                    requirement_id="REQ-001",
+                    detail=(
+                        "legacy terminal still has "
+                        "an outstanding Check"
+                    ),
+                ),
+            )
+        )
+
+    monkeypatch.setattr(
+        orchestration,
+        "preflight_phase_b_turn",
+        reject_terminal,
+    )
+
+    service, fake = _service(
+        repository=repository,
+        task_directory=task,
+        turns=[],
+        events=events,
+    )
+
+    with pytest.raises(
+        orchestration.PhaseBOrchestrationError,
+        match="refusing to reconcile",
+    ):
+        service.run(
+            state=_state(repository),
+            audit_cycle=1,
+            model_max_turns=4,
+            max_interactions=3,
+        )
+
+    assert fake.calls == []
+    assert events == [
+        "preflight:reject",
+    ]
