@@ -76,7 +76,10 @@ DependencyPolicy = Literal[
     "verified_dependency_binding_v1",
 ]
 
-FilesystemPolicy = Literal["snapshot_workspace_chroot_v1",]
+FilesystemPolicy = Literal[
+    "snapshot_workspace_chroot_v1",
+    "snapshot_workspace_chroot_ephemeral_dependencies_v2",
+]
 
 NetworkPolicy = Literal["isolated_network_namespace_v1",]
 

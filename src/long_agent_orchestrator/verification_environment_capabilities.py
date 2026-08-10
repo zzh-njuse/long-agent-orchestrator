@@ -233,7 +233,11 @@ class VerificationEnvironmentSnapshot(BaseModel):
 
 
 class EnvironmentBinding(BaseModel):
-    """One verified read-only dependency/environment bind mount."""
+    """One verified dependency/environment binding identity.
+
+    The sandbox filesystem policy decides whether the verified host source is
+    exposed read-only or through an ephemeral copy-on-write dependency layer.
+    """
 
     model_config = ConfigDict(
         extra="forbid",

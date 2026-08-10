@@ -85,6 +85,21 @@ class SandboxReadOnlyBindMount:
     frozen=True,
     slots=True,
 )
+class SandboxCopyOnWriteBindMount:
+    """One immutable host dependency exposed through sandbox-local COW.
+
+    The host source remains immutable. Writes are confined to an ephemeral
+    sandbox-local overlay or disposable workspace copy.
+    """
+
+    source: Path
+    target: str
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
 class SandboxExecutionResult:
     """Factual in-memory result of one sandboxed command attempt."""
 
@@ -272,6 +287,13 @@ def _unshare_command(
         ],
         ...,
     ],
+    copy_on_write_binds: tuple[
+        tuple[
+            str,
+            str,
+        ],
+        ...,
+    ],
 ) -> tuple[str, ...]:
     binding_arguments: list[str] = []
 
@@ -279,6 +301,14 @@ def _unshare_command(
         binding_arguments.extend(
             (
                 "--bind-ro",
+                f"{source}:{target}",
+            )
+        )
+
+    for source, target in copy_on_write_binds:
+        binding_arguments.extend(
+            (
+                "--bind-cow",
                 f"{source}:{target}",
             )
         )
@@ -324,13 +354,15 @@ def run_linux_namespace_command(
     timeout_seconds: float = (_DEFAULT_TIMEOUT_SECONDS),
     max_output_characters: int = (_DEFAULT_MAX_OUTPUT_CHARACTERS),
     read_only_binds: Sequence[SandboxReadOnlyBindMount] = (),
+    copy_on_write_binds: Sequence[SandboxCopyOnWriteBindMount] = (),
 ) -> SandboxExecutionResult:
     """Execute one Controller-approved argv in linux_namespace_v1.
 
     The provided workspace is the only writable product tree intentionally
-    exposed inside the chroot. Verified read-only environment bindings may
-    additionally expose dependency surfaces; they are never writable and
-    never part of Product State.
+    exposed inside the chroot. Controller-verified dependency surfaces may
+    additionally be exposed either read-only or through a sandbox-local
+    ephemeral writable layer. Host dependency sources remain immutable and
+    dependency state is never part of Product State.
 
     This function does not implement Auditor command-policy approval. The caller
     must not expose it directly as a general model tool.
@@ -348,6 +380,39 @@ def run_linux_namespace_command(
     validated_binds = _validate_read_only_binds(
         read_only_binds
     )
+
+    validated_copy_on_write_binds = (
+        _validate_read_only_binds(
+            tuple(
+                SandboxReadOnlyBindMount(
+                    source=bind.source,
+                    target=bind.target,
+                )
+                for bind in copy_on_write_binds
+            )
+        )
+    )
+
+    read_only_targets = {
+        target
+        for _source, target in validated_binds
+    }
+    copy_on_write_targets = {
+        target
+        for _source, target in validated_copy_on_write_binds
+    }
+
+    overlapping_targets = (
+        read_only_targets
+        & copy_on_write_targets
+    )
+
+    if overlapping_targets:
+        raise ControlledExecutionBindMountError(
+            "sandbox bind target cannot be both "
+            "read-only and copy-on-write: "
+            + ", ".join(sorted(overlapping_targets))
+        )
 
     capability = probe_linux_namespace_sandbox()
 
@@ -368,6 +433,9 @@ def run_linux_namespace_command(
         workspace=(resolved_workspace),
         argv=(normalized_argv),
         read_only_binds=(validated_binds),
+        copy_on_write_binds=(
+            validated_copy_on_write_binds
+        ),
     )
 
     started = time.monotonic()
@@ -417,7 +485,21 @@ def run_linux_namespace_command(
 
         returncode = process.returncode
 
-        if returncode == 125 and stderr.startswith("SANDBOX_SETUP_ERROR:"):
+        if returncode == 125 and stderr.startswith(
+            "SANDBOX_ENVIRONMENT_UNAVAILABLE:"
+        ):
+            detail = stderr.removeprefix(
+                "SANDBOX_ENVIRONMENT_UNAVAILABLE:"
+            ).strip()
+
+            raise ControlledExecutionSandboxUnavailable(
+                detail
+                or "controlled execution environment unavailable"
+            )
+
+        if returncode == 125 and stderr.startswith(
+            "SANDBOX_SETUP_ERROR:"
+        ):
             status: SandboxExecutionStatus = "setup_error"
 
         elif returncode == 0:

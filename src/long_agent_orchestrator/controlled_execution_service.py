@@ -56,6 +56,7 @@ from long_agent_orchestrator.controlled_execution_environment_unavailable import
 )
 from long_agent_orchestrator.controlled_execution_launcher import (
     ControlledExecutionSandboxUnavailable,
+    SandboxCopyOnWriteBindMount,
     SandboxExecutionResult,
     SandboxReadOnlyBindMount,
     run_linux_namespace_command,
@@ -828,12 +829,22 @@ def execute_candidate_controlled_request(
 
         return blocked
 
+    copy_on_write_mounts = tuple(
+        SandboxCopyOnWriteBindMount(
+            source=Path(binding.source_path),
+            target=binding.target_path,
+        )
+        for binding in decision.bindings
+        if binding.kind == "node_dependency_surface"
+    )
+
     bind_mounts = tuple(
         SandboxReadOnlyBindMount(
             source=Path(binding.source_path),
             target=binding.target_path,
         )
         for binding in decision.bindings
+        if binding.kind != "node_dependency_surface"
     )
 
     started_at = _utc_now_iso()
@@ -845,6 +856,9 @@ def execute_candidate_controlled_request(
             timeout_seconds=(timeout_seconds),
             max_output_characters=(max_output_characters),
             read_only_binds=(bind_mounts),
+            copy_on_write_binds=(
+                copy_on_write_mounts
+            ),
         )
     except (
         ControlledExecutionSandboxUnavailable
@@ -930,7 +944,11 @@ def execute_candidate_controlled_request(
         project_fingerprint=(workspace.project_fingerprint),
         workspace_file_count=(workspace.file_count),
         sandbox_provider=(result.provider),
-        filesystem_policy=("snapshot_workspace_chroot_v1"),
+        filesystem_policy=(
+            "snapshot_workspace_chroot_ephemeral_dependencies_v2"
+            if copy_on_write_mounts
+            else "snapshot_workspace_chroot_v1"
+        ),
         network_policy=("isolated_network_namespace_v1"),
         privilege_policy=("drop_all_caps_no_new_privs_v1"),
         actual_argv=(result.argv),

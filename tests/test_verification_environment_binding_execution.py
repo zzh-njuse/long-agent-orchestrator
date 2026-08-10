@@ -59,6 +59,7 @@ from long_agent_orchestrator.requirement_state import (
 )
 from long_agent_orchestrator.verification_environment_capabilities import (
     VerificationEnvironmentUnavailableError,
+    structural_directory_digest,
 )
 
 _REQUIREMENT_TEMPLATE = """\
@@ -176,7 +177,13 @@ def _write_node_product_files(
         )
     else:
         (tests / "run.js").write_text(
+            "const fs = require('fs');\n"
             "const greet = require('greet');\n"
+            "fs.mkdirSync('node_modules/.vite', { recursive: true });\n"
+            "fs.writeFileSync("
+            "'node_modules/.vite/cache.marker', "
+            "'sandbox-only\\\\n'"
+            ");\n"
             "if (greet() !== 'hello') {\n"
             "  console.error('ASSERT-FAIL');\n"
             "  process.exit(1);\n"
@@ -422,6 +429,15 @@ def test_live_npm_test_executes_with_verified_binding(
 
     product_file_count = len(manifest.files)
 
+    host_dependency_surface = (
+        repository / "node_modules"
+    )
+    dependency_digest_before, _ = (
+        structural_directory_digest(
+            host_dependency_surface
+        )
+    )
+
     document = execute_candidate_controlled_request(
         repository_path=repository,
         task_directory=task_directory,
@@ -437,9 +453,23 @@ def test_live_npm_test_executes_with_verified_binding(
     assert document.exit_code == 0
     assert "GREET-OK" in document.stdout
 
+    dependency_digest_after, _ = (
+        structural_directory_digest(
+            host_dependency_surface
+        )
+    )
+
+    assert dependency_digest_after == (
+        dependency_digest_before
+    )
+    assert not (
+        host_dependency_surface
+        / ".vite"
+    ).exists()
+
     # Product files stayed isolated: the disposable workspace materialized
     # exactly the Product Snapshot; dependencies came through a separate
-    # verified read-only binding.
+    # verified sandbox-local COW binding.
     assert document.workspace_file_count == (
         product_file_count
     )
@@ -449,6 +479,10 @@ def test_live_npm_test_executes_with_verified_binding(
     )
     assert document.dependency_policy == (
         "system_runtime_only"
+    )
+
+    assert document.filesystem_policy == (
+        "snapshot_workspace_chroot_ephemeral_dependencies_v2"
     )
 
     # TEST 14: environment identity is part of EXEC provenance.

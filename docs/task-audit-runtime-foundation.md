@@ -2367,13 +2367,39 @@ It does not create Evidence.
 
 It does not persist an executed Check Result.
 
-The current runtime environment is also intentionally minimal.
+The controlled runtime remains deliberately explicit about dependency
+surfaces.
 
-Snapshot-excluded dependency environments such as project `.venv` or
-`node_modules` are not automatically exposed.
+Python interpreter and `.venv` dependency trees remain read-only bindings.
 
-A command requiring such dependencies may therefore require later explicit
-execution-environment provisioning.
+Verified `node_modules` dependency surfaces may be exposed through an
+ephemeral writable dependency layer when runtime tooling requires transient
+writes such as Vite cache creation. The authoritative host dependency tree
+remains immutable.
+
+The preferred implementation is a sandbox-local overlay with the verified
+host dependency tree as the immutable lower layer. If overlay construction is
+unavailable, the worker may fall back to a disposable sandbox-local copy.
+Both mechanisms have the same security contract:
+
+- writes are confined to the sandbox lifetime;
+- the authoritative host dependency surface is never mounted writable;
+- dependency identity and digest remain Controller-verified;
+- Product Snapshot contents remain separate from dependency state.
+
+Execution provenance records this contract as
+`snapshot_workspace_chroot_ephemeral_dependencies_v2`.
+
+If neither the overlay nor disposable-copy environment can be constructed,
+the worker emits the dedicated
+`SANDBOX_ENVIRONMENT_UNAVAILABLE` condition. The launcher converts only that
+condition into `ControlledExecutionSandboxUnavailable`, allowing the
+Controller to route the Required verification attempt to
+`verification_environment_unavailable`.
+
+Ordinary sandbox construction failures continue to use
+`SANDBOX_SETUP_ERROR` and remain factual `setup_error` execution results;
+they are not reclassified as missing verification capability.
 
 ### Phase 3D-1c-3c-1 — Controller mechanical command policy
 
@@ -2406,18 +2432,25 @@ The policy does not infer command safety from Requirement semantics.
 It also deliberately does not expose workspace-local executables directly in
 v1.
 
-Snapshot-excluded dependency environments remain unavailable:
+Snapshot-excluded dependency environments are never taken directly from
+Product State or implicitly trusted.
 
-    .venv
-    node_modules
-    ignored build/dependency caches
-
-The explicit v1 dependency policy is therefore:
+The Controller supports two explicit dependency-policy outcomes:
 
     system_runtime_only
+    verified_dependency_binding_v1
 
-This is a fail-closed limitation rather than permission to mount or execute
-against the authoritative repository.
+`system_runtime_only` exposes no project dependency environment.
+
+`verified_dependency_binding_v1` may expose Controller-verified dependency
+surfaces whose identity and digest are mechanically established before
+execution. Python interpreter and `.venv` surfaces remain read-only.
+Verified `node_modules` surfaces use the sandbox-local ephemeral writable
+dependency contract described above when transient runtime writes are
+required.
+
+Neither policy permits the authoritative product repository or authoritative
+host dependency source to become writable.
 
 The approved command records both:
 
@@ -5629,6 +5662,11 @@ an explicit seam:
     HUMAN_REQUIRED
     human_required_reason = verification_environment_unavailable
 
-This phase provides the policy/state seam and the explicit call surface only.
-A later execution-environment phase supplies the real capability signals; no
-heuristic auto-detection is fabricated here.
+Controlled execution now supplies a concrete capability signal for this seam.
+In particular, failure to construct a required ephemeral writable dependency
+environment is reported as `ControlledExecutionSandboxUnavailable` and is
+routed through the existing structured environment-unavailable path.
+
+This signal is intentionally narrow. Generic sandbox setup failures remain
+`setup_error`; they do not become `verification_environment_unavailable`
+merely because controlled execution failed.

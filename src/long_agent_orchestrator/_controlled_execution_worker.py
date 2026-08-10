@@ -18,6 +18,10 @@ import sys
 from pathlib import Path
 
 
+class _SandboxEnvironmentUnavailable(RuntimeError):
+    """Required writable verification environment cannot be constructed."""
+
+
 def _mount(
     *arguments: str,
 ) -> None:
@@ -205,6 +209,106 @@ def _parse_bind_ro(
     )
 
 
+def _mount_copy_on_write_bindings(
+    root: Path,
+    bindings: list[
+        tuple[
+            str,
+            str,
+        ]
+    ],
+) -> None:
+    """Expose immutable host dependencies through sandbox-local writable COW."""
+
+    reserved_targets = {
+        "/",
+        "/tmp",
+        "/proc",
+        "/dev",
+        "/etc",
+        "/usr",
+        "/workspace",
+    }
+
+    cow_root = root / ".cow"
+    cow_root.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    for index, (source, target) in enumerate(
+        bindings
+    ):
+        if target in reserved_targets:
+            raise RuntimeError(
+                f"copy-on-write bind target is reserved: {target}"
+            )
+
+        if not Path(source).is_dir():
+            raise RuntimeError(
+                "copy-on-write bind source is not a directory: "
+                f"{source}"
+            )
+
+        mountpoint = root / Path(
+            target
+        ).relative_to("/")
+
+        mountpoint.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        binding_root = (
+            cow_root
+            / f"binding-{index:04d}"
+        )
+        upper = binding_root / "upper"
+        work = binding_root / "work"
+
+        upper.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+        work.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        try:
+            _mount(
+                "-t",
+                "overlay",
+                "-o",
+                (
+                    f"lowerdir={source},"
+                    f"upperdir={upper},"
+                    f"workdir={work},"
+                    "nosuid,nodev"
+                ),
+                "overlay",
+                str(mountpoint),
+            )
+            continue
+
+        except RuntimeError as overlay_error:
+            try:
+                shutil.copytree(
+                    source,
+                    mountpoint,
+                    symlinks=True,
+                    dirs_exist_ok=True,
+                )
+
+            except OSError as copy_error:
+                raise _SandboxEnvironmentUnavailable(
+                    "writable dependency preparation failed "
+                    f"for {target}: "
+                    f"overlay={overlay_error}; "
+                    f"copy={copy_error}"
+                ) from copy_error
+
+
 def _mount_read_only_bindings(
     root: Path,
     bindings: list[
@@ -269,6 +373,12 @@ def _construct_filesystem(
     root: Path,
     workspace: Path,
     read_only_bindings: list[
+        tuple[
+            str,
+            str,
+        ]
+    ],
+    copy_on_write_bindings: list[
         tuple[
             str,
             str,
@@ -340,8 +450,13 @@ def _construct_filesystem(
         str(root / "proc"),
     )
 
-    # Bindings mount last so later filesystem construction (tmpfs, proc)
+    # Environment bindings mount last so later filesystem construction
     # can never mask a verified environment mountpoint.
+    _mount_copy_on_write_bindings(
+        root,
+        copy_on_write_bindings,
+    )
+
     _mount_read_only_bindings(
         root,
         read_only_bindings,
@@ -513,6 +628,13 @@ def _parse_arguments() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--bind-cow",
+        action="append",
+        default=[],
+        dest="copy_on_write_bindings",
+    )
+
+    parser.add_argument(
         "argv",
         nargs=argparse.REMAINDER,
     )
@@ -551,11 +673,19 @@ def main() -> int:
             for raw in arguments.read_only_bindings
         ]
 
+        copy_on_write_bindings = [
+            _parse_bind_ro(raw)
+            for raw in arguments.copy_on_write_bindings
+        ]
+
         _construct_filesystem(
             root=root,
             workspace=workspace,
             read_only_bindings=(
                 read_only_bindings
+            ),
+            copy_on_write_bindings=(
+                copy_on_write_bindings
             ),
         )
 
@@ -572,6 +702,14 @@ def main() -> int:
             argv,
             _sandbox_environment(),
         )
+
+    except _SandboxEnvironmentUnavailable as exc:
+        print(
+            f"SANDBOX_ENVIRONMENT_UNAVAILABLE: {exc}",
+            file=sys.stderr,
+        )
+
+        return 125
 
     except BaseException as exc:
         print(
