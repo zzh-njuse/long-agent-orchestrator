@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import pytest
+
 from long_agent_orchestrator.phase_b_audit_context import (
     PhaseBAuditContext,
 )
@@ -394,3 +396,48 @@ def test_prompt_does_not_render_full_snapshot_file_manifest(
         '"file_count": 1'
         in prompt
     )
+
+
+def test_prompt_renders_protocol_correction_feedback(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    feedback = (
+        "- type: premature_phase_complete; "
+        "check_id: CHK-000001"
+    )
+
+    prompt = build_phase_b_audit_prompt(
+        context=_context(),
+        product_view=repository,
+        protocol_correction_feedback=feedback,
+    )
+
+    assert (
+        "## Controller protocol correction"
+        in prompt
+    )
+    assert feedback in prompt
+    assert (
+        "rejected before Phase B persistence"
+        in prompt
+    )
+
+
+def test_prompt_rejects_blank_protocol_correction_feedback(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    with pytest.raises(
+        ValueError,
+        match="protocol_correction_feedback",
+    ):
+        build_phase_b_audit_prompt(
+            context=_context(),
+            product_view=repository,
+            protocol_correction_feedback="   ",
+        )

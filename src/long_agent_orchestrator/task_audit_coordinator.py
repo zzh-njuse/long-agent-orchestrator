@@ -56,6 +56,7 @@ from long_agent_orchestrator.audit_plan import (
 from long_agent_orchestrator.audit_protocol_budget import (
     DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS,
     DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS,
+    DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS,
     AuditProtocolBudgetExhaustedError,
     record_audit_result_protocol_correction,
     record_phase_a_protocol_correction,
@@ -309,6 +310,10 @@ class TaskAuditCoordinator:
         DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS
     )
 
+    max_phase_b_protocol_repairs: int = (
+        DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS
+    )
+
     max_audit_result_protocol_repairs: int = (
         DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS
     )
@@ -370,6 +375,22 @@ class TaskAuditCoordinator:
         ):
             raise ValueError(
                 "max_phase_a_protocol_repairs must "
+                "be a non-negative integer"
+            )
+
+        if (
+            isinstance(
+                self.max_phase_b_protocol_repairs,
+                bool,
+            )
+            or not isinstance(
+                self.max_phase_b_protocol_repairs,
+                int,
+            )
+            or self.max_phase_b_protocol_repairs < 0
+        ):
+            raise ValueError(
+                "max_phase_b_protocol_repairs must "
                 "be a non-negative integer"
             )
 
@@ -710,6 +731,9 @@ class TaskAuditCoordinator:
                     ),
                     max_interactions=(
                         phase_b_max_interactions
+                    ),
+                    max_protocol_repairs=(
+                        self.max_phase_b_protocol_repairs
                     ),
                 )
             )

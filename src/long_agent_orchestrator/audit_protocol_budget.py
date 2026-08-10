@@ -40,6 +40,7 @@ from long_agent_orchestrator.audit_runtime import (
 )
 
 DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS = 2
+DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS = 2
 DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS = 2
 
 _PROTOCOL_CORRECTIONS_FILENAME = (
@@ -101,6 +102,11 @@ class AuditProtocolCorrectionRecord(
     audit_cycle: int = Field(ge=1)
 
     phase_a_protocol_corrections: int = Field(
+        default=0,
+        ge=0,
+    )
+
+    phase_b_protocol_corrections: int = Field(
         default=0,
         ge=0,
     )
@@ -281,6 +287,22 @@ def record_phase_a_protocol_correction(
     )
 
 
+def record_phase_b_protocol_correction(
+    task_directory: Path,
+    *,
+    audit_cycle: int,
+    expected_task_id: str,
+) -> AuditProtocolCorrectionRecord:
+    """Durably consume one Phase B protocol correction attempt."""
+
+    return _record_correction(
+        task_directory,
+        audit_cycle=audit_cycle,
+        expected_task_id=expected_task_id,
+        field="phase_b_protocol_corrections",
+    )
+
+
 def record_audit_result_protocol_correction(
     task_directory: Path,
     *,
@@ -302,6 +324,7 @@ def record_audit_result_protocol_correction(
 __all__ = [
     "DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS",
     "DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS",
+    "DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS",
     "AuditProtocolBudgetError",
     "AuditProtocolBudgetExhaustedError",
     "AuditProtocolCorrectionRecord",
@@ -309,4 +332,5 @@ __all__ = [
     "protocol_correction_record_path",
     "record_audit_result_protocol_correction",
     "record_phase_a_protocol_correction",
+    "record_phase_b_protocol_correction",
 ]

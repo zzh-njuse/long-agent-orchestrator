@@ -5580,9 +5580,21 @@ from Development repair rounds, Development retry, API retry, and execution
 recovery.
 
     DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS = 2
+    DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS = 2
     DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS = 2
 
-(initial candidate plus at most 2 corrections per surface per Audit Cycle).
+(initial candidate plus at most 2 corrections per protocol surface per Audit Cycle).
+
+Phase B uses the same durable correction-budget family. A model-produced
+candidate that fails structured-output parsing, or that reaches Controller
+preflight but fails `PhaseBPreflightValidationError`, consumes one Phase B
+protocol correction. Other Controller/preflight integrity failures are not
+reclassified as model protocol corrections.
+
+A rejected Phase B candidate creates no PBTXN, Check, EXEC, Evidence, or Check
+Result. Correction feedback is supplied to a fresh Phase B Auditor invocation.
+Each correction invocation still consumes one Phase B interaction, so protocol
+correction cannot bypass the independent Phase B interaction limit.
 
 Accounting is durable in:
 

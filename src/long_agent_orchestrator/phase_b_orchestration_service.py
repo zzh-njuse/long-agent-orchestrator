@@ -39,10 +39,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from long_agent_orchestrator.audit_protocol_budget import (
+    DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS,
+    AuditProtocolBudgetExhaustedError,
+    record_phase_b_protocol_correction,
+)
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
 from long_agent_orchestrator.phase_b_auditor_turn_service import (
+    PhaseBAuditorTurnProtocolError,
     PhaseBAuditorTurnService,
 )
 from long_agent_orchestrator.phase_b_ingestion import (
@@ -69,6 +75,71 @@ class PhaseBInteractionLimitError(
     PhaseBOrchestrationError
 ):
     """Phase B did not reach a terminal interaction within its hard limit."""
+
+
+def _protocol_correction_feedback(
+    exc: BaseException,
+) -> str:
+    """Render one structured Phase B protocol rejection."""
+
+    candidates = (
+        exc,
+        exc.__cause__,
+    )
+
+    for candidate in candidates:
+        if candidate is None:
+            continue
+
+        issues = getattr(
+            candidate,
+            "issues",
+            None,
+        )
+
+        if not issues:
+            continue
+
+        lines: list[str] = []
+
+        for issue in issues:
+            line = (
+                "- type: "
+                + str(
+                    getattr(
+                        issue,
+                        "type",
+                        "unknown",
+                    )
+                )
+            )
+
+            for attribute in (
+                "action_kind",
+                "action_index",
+                "check_id",
+                "requirement_id",
+                "detail",
+            ):
+                value = getattr(
+                    issue,
+                    attribute,
+                    None,
+                )
+
+                if value is not None:
+                    line += (
+                        f"; {attribute}: {value}"
+                    )
+
+            lines.append(line)
+
+        return "\n".join(lines)
+
+    if exc.__cause__ is not None:
+        return str(exc.__cause__)
+
+    return str(exc)
 
 
 @dataclass(
@@ -208,6 +279,9 @@ class PhaseBOrchestrationService:
         audit_cycle: int,
         model_max_turns: int,
         max_interactions: int,
+        max_protocol_repairs: int = (
+            DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS
+        ),
     ) -> PhaseBOrchestrationRunResult:
         """Run a bounded Phase B interaction loop.
 
@@ -250,6 +324,22 @@ class PhaseBOrchestrationService:
             raise ValueError(
                 "max_interactions must be "
                 "a positive integer"
+            )
+
+        if (
+            isinstance(
+                max_protocol_repairs,
+                bool,
+            )
+            or not isinstance(
+                max_protocol_repairs,
+                int,
+            )
+            or max_protocol_repairs < 0
+        ):
+            raise ValueError(
+                "max_protocol_repairs must be "
+                "a non-negative integer"
             )
 
         runtime = (
@@ -311,53 +401,103 @@ class PhaseBOrchestrationService:
             str
         ] = []
 
-        final_turn: (
-            CandidatePhaseBTurn | None
-        ) = None
+        protocol_correction_feedback: str | None = None
 
         for interaction_number in range(
             1,
             max_interactions + 1,
         ):
-            turn_result = (
-                self.auditor_turn_service
-                .run(
-                    state=current_state,
-                    audit_cycle=(
-                        audit_cycle
-                    ),
-                    max_turns=(
-                        model_max_turns
-                    ),
+            try:
+                turn_result = (
+                    self.auditor_turn_service
+                    .run(
+                        state=current_state,
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                        max_turns=(
+                            model_max_turns
+                        ),
+                        protocol_correction_feedback=(
+                            protocol_correction_feedback
+                        ),
+                    )
                 )
-            )
 
-            current_state = (
-                turn_result.state
-            )
-
-            turn = (
-                turn_result
-                .candidate_turn
-            )
-
-            preflight = (
-                preflight_phase_b_turn(
-                    repository_path=(
-                        repository_path
-                    ),
-                    task_directory=(
-                        task_directory
-                    ),
-                    audit_cycle=(
-                        audit_cycle
-                    ),
-                    expected_task_id=(
-                        expected_task_id
-                    ),
-                    turn=turn,
+                current_state = (
+                    turn_result.state
                 )
-            )
+
+                turn = (
+                    turn_result
+                    .candidate_turn
+                )
+
+                preflight = (
+                    preflight_phase_b_turn(
+                        repository_path=(
+                            repository_path
+                        ),
+                        task_directory=(
+                            task_directory
+                        ),
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                        expected_task_id=(
+                            expected_task_id
+                        ),
+                        turn=turn,
+                    )
+                )
+
+            except (
+                PhaseBAuditorTurnProtocolError,
+                PhaseBPreflightValidationError,
+            ) as exc:
+                record = (
+                    record_phase_b_protocol_correction(
+                        task_directory,
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                        expected_task_id=(
+                            expected_task_id
+                        ),
+                    )
+                )
+
+                if (
+                    record
+                    .phase_b_protocol_corrections
+                    > max_protocol_repairs
+                ):
+                    raise (
+                        AuditProtocolBudgetExhaustedError(
+                            phase="phase_b",
+                            corrections_used=(
+                                record
+                                .phase_b_protocol_corrections
+                                - 1
+                            ),
+                            max_corrections=(
+                                max_protocol_repairs
+                            ),
+                            last_error=(
+                                str(exc)
+                            ),
+                        )
+                    ) from exc
+
+                protocol_correction_feedback = (
+                    _protocol_correction_feedback(
+                        exc
+                    )
+                )
+
+                continue
+
+            protocol_correction_feedback = None
 
             intent = (
                 create_phase_b_transaction_intent(
@@ -417,8 +557,6 @@ class PhaseBOrchestrationService:
                 intent.transaction_id
             )
 
-            final_turn = turn
-
             if turn.phase_complete:
                 return (
                     PhaseBOrchestrationRunResult(
@@ -440,12 +578,6 @@ class PhaseBOrchestrationService:
                         final_turn=turn,
                     )
                 )
-
-        if final_turn is None:
-            raise PhaseBOrchestrationError(
-                "Phase B orchestration reached "
-                "an impossible empty loop state"
-            )
 
         raise PhaseBInteractionLimitError(
             "Phase B exceeded its interaction "

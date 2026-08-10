@@ -744,6 +744,9 @@ class _SequencedFinalVerdict:
 
 
 class _FakePhaseB:
+    def __init__(self) -> None:
+        self.protocol_budgets: list[int] = []
+
     def run(
         self,
         *,
@@ -751,7 +754,12 @@ class _FakePhaseB:
         audit_cycle: int,
         model_max_turns: int,
         max_interactions: int,
+        max_protocol_repairs: int,
     ) -> object:
+        self.protocol_budgets.append(
+            max_protocol_repairs
+        )
+
         return SimpleNamespace(
             state=state,
             phase_complete_requested=True,
@@ -769,6 +777,7 @@ def _make_coordinator(
     final_verdict: object,
     phase_b: object | None = None,
     max_phase_a: int = 2,
+    max_phase_b: int = 2,
     max_result: int = 2,
 ) -> TaskAuditCoordinator:
     return TaskAuditCoordinator(
@@ -783,6 +792,7 @@ def _make_coordinator(
             final_verdict,
         ),
         max_phase_a_protocol_repairs=max_phase_a,
+        max_phase_b_protocol_repairs=max_phase_b,
         max_audit_result_protocol_repairs=max_result,
     )
 
@@ -1471,3 +1481,33 @@ def test_old_state_files_load_with_default_budget(
     )
     assert loaded.human_required_reason is None
     assert loaded.human_required_detail is None
+
+
+def test_coordinator_passes_phase_b_protocol_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _patch_coordinator_environment(
+        monkeypatch,
+        tmp_path,
+    )
+
+    phase_a = _SequencedPhaseA(["ok"])
+    final_verdict = _SequencedFinalVerdict(["ok"])
+    phase_b = _FakePhaseB()
+
+    coordinator = _make_coordinator(
+        tmp_path,
+        phase_a=phase_a,
+        phase_b=phase_b,
+        final_verdict=final_verdict,
+        max_phase_b=7,
+    )
+
+    coordinator.run(
+        state=_state(tmp_path),
+        model_max_turns=5,
+        phase_b_max_interactions=3,
+    )
+
+    assert phase_b.protocol_budgets == [7]

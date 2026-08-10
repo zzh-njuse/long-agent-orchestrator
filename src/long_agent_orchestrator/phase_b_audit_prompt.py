@@ -228,8 +228,17 @@ def build_phase_b_audit_prompt(
     *,
     context: PhaseBAuditContext,
     product_view: Path,
+    protocol_correction_feedback: str | None = None,
 ) -> str:
     """Render one authoritative independent Phase B Auditor prompt."""
+
+    if (
+        protocol_correction_feedback is not None
+        and not protocol_correction_feedback.strip()
+    ):
+        raise ValueError(
+            "protocol_correction_feedback must not be blank"
+        )
     view = (
         product_view.resolve(
             strict=True
@@ -302,6 +311,21 @@ def build_phase_b_audit_prompt(
             context.check_results
         )
     ]
+
+    correction_section = ""
+
+    if protocol_correction_feedback is not None:
+        correction_section = (
+            "## Controller protocol correction\n"
+            "\n"
+            "The previous Phase B candidate turn was rejected before "
+            "Phase B persistence. Correct the following protocol "
+            "violations in this fresh turn. Do not repeat the rejected "
+            "shape and do not invent Controller-owned identities.\n"
+            "\n"
+            + protocol_correction_feedback.strip()
+            + "\n\n"
+        )
 
     return (
         "You are the independent Task Auditor performing Phase B "
@@ -428,7 +452,8 @@ def build_phase_b_audit_prompt(
         "Requirement satisfaction, Verified Gate approval, PLAN completion, "
         "or TASK_COMPLETE.\n"
         "\n"
-        "## Current audit identity\n"
+        + correction_section
+        + "## Current audit identity\n"
         "\n"
         + _json_block(
             identity

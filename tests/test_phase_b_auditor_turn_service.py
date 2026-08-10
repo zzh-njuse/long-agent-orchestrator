@@ -260,6 +260,11 @@ def _install_boundary(
             == product_view.path
         )
 
+        assert (
+            "protocol_correction_feedback"
+            in kwargs
+        )
+
         return (
             "PHASE_B_AUTHORITATIVE_PROMPT"
         )

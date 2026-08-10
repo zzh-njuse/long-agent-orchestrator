@@ -9,6 +9,10 @@ from typing import cast
 import pytest
 
 import long_agent_orchestrator.phase_b_orchestration_service as orchestration
+from long_agent_orchestrator.audit_protocol_budget import (
+    AuditProtocolBudgetExhaustedError,
+    load_protocol_correction_record,
+)
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
@@ -16,6 +20,7 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
 from long_agent_orchestrator.phase_b_auditor_turn_service import (
+    PhaseBAuditorTurnProtocolError,
     PhaseBAuditorTurnService,
 )
 from long_agent_orchestrator.phase_b_orchestration_service import (
@@ -25,6 +30,9 @@ from long_agent_orchestrator.phase_b_orchestration_service import (
 from long_agent_orchestrator.phase_b_protocol import (
     CandidatePhaseBTurn,
     parse_candidate_phase_b_turn,
+)
+from long_agent_orchestrator.repair_budget import (
+    current_repair_round,
 )
 
 
@@ -90,7 +98,7 @@ class _FakeAuditorTurnService:
         repository: Path,
         task_directory: Path,
         turns: list[
-            CandidatePhaseBTurn
+            CandidatePhaseBTurn | BaseException
         ],
         events: list[str],
     ) -> None:
@@ -98,6 +106,7 @@ class _FakeAuditorTurnService:
             turns
         )
         self.events = events
+        self.feedback: list[str | None] = []
         self.calls: list[
             tuple[
                 int,
@@ -129,9 +138,13 @@ class _FakeAuditorTurnService:
         state: AutonomousState,
         audit_cycle: int,
         max_turns: int,
+        protocol_correction_feedback: str | None = None,
     ) -> object:
         self.events.append(
             "auditor"
+        )
+        self.feedback.append(
+            protocol_correction_feedback
         )
 
         self.calls.append(
@@ -146,11 +159,17 @@ class _FakeAuditorTurnService:
                 "unexpected extra Auditor turn"
             )
 
+        item = self.turns.pop(0)
+
+        if isinstance(
+            item,
+            BaseException,
+        ):
+            raise item
+
         return SimpleNamespace(
             state=state,
-            candidate_turn=(
-                self.turns.pop(0)
-            ),
+            candidate_turn=item,
         )
 
 
@@ -159,7 +178,7 @@ def _service(
     repository: Path,
     task_directory: Path,
     turns: list[
-        CandidatePhaseBTurn
+        CandidatePhaseBTurn | BaseException
     ],
     events: list[str],
 ) -> tuple[
@@ -796,3 +815,339 @@ def test_incomplete_terminal_transaction_rejects_invalid_legacy_checkpoint(
     assert events == [
         "preflight:reject",
     ]
+
+
+def test_schema_invalid_turn_uses_durable_protocol_correction(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    task = tmp_path / "task"
+    (task / "audit" / "cycle-001").mkdir(
+        parents=True
+    )
+
+    events: list[str] = []
+
+    _install_controller_pipeline(
+        monkeypatch=monkeypatch,
+        events=events,
+    )
+
+    service, fake = _service(
+        repository=repository,
+        task_directory=task,
+        turns=[
+            PhaseBAuditorTurnProtocolError(
+                "invalid candidate turn schema"
+            ),
+            _terminal_turn(),
+        ],
+        events=events,
+    )
+
+    result = service.run(
+        state=_state(repository),
+        audit_cycle=1,
+        model_max_turns=4,
+        max_interactions=2,
+        max_protocol_repairs=2,
+    )
+
+    assert result.phase_complete_requested
+
+    assert fake.feedback == [
+        None,
+        "invalid candidate turn schema",
+    ]
+
+    assert events == [
+        "auditor",
+        "auditor",
+        "preflight",
+        "intent",
+        "reconcile:PBTXN-000001",
+    ]
+
+    record = load_protocol_correction_record(
+        task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+    )
+
+    assert record is not None
+    assert record.phase_b_protocol_corrections == 1
+    assert result.committed_transaction_ids == (
+        "PBTXN-000001",
+    )
+
+    assert current_repair_round(
+        task_directory=task,
+        expected_task_id="task-1",
+    ) == 0
+
+
+def test_preflight_invalid_turn_uses_structured_protocol_correction(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from long_agent_orchestrator.phase_b_ingestion import (
+        PhaseBPreflightIssue,
+        PhaseBPreflightValidationError,
+    )
+
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    task = tmp_path / "task"
+    (task / "audit" / "cycle-001").mkdir(
+        parents=True
+    )
+
+    events: list[str] = []
+
+    _install_controller_pipeline(
+        monkeypatch=monkeypatch,
+        events=events,
+    )
+
+    preflight_calls = 0
+
+    def reject_once(
+        **kwargs: object,
+    ) -> object:
+        nonlocal preflight_calls
+        preflight_calls += 1
+
+        if preflight_calls == 1:
+            events.append(
+                "preflight:reject"
+            )
+            raise PhaseBPreflightValidationError(
+                (
+                    PhaseBPreflightIssue(
+                        action_kind="phase_complete",
+                        action_index=1,
+                        type="premature_phase_complete",
+                        check_id="CHK-000001",
+                        requirement_id="REQ-001",
+                        detail=(
+                            "outstanding Check remains"
+                        ),
+                    ),
+                )
+            )
+
+        events.append(
+            "preflight"
+        )
+
+        return SimpleNamespace(
+            project_snapshot_id="SNAP-000001",
+            phase_complete_requested=True,
+        )
+
+    monkeypatch.setattr(
+        orchestration,
+        "preflight_phase_b_turn",
+        reject_once,
+    )
+
+    service, fake = _service(
+        repository=repository,
+        task_directory=task,
+        turns=[
+            _terminal_turn(),
+            _terminal_turn(),
+        ],
+        events=events,
+    )
+
+    result = service.run(
+        state=_state(repository),
+        audit_cycle=1,
+        model_max_turns=4,
+        max_interactions=2,
+        max_protocol_repairs=2,
+    )
+
+    assert result.phase_complete_requested
+
+    assert fake.feedback[0] is None
+    assert fake.feedback[1] is not None
+    assert (
+        "premature_phase_complete"
+        in fake.feedback[1]
+    )
+    assert "CHK-000001" in fake.feedback[1]
+
+    assert events == [
+        "auditor",
+        "preflight:reject",
+        "auditor",
+        "preflight",
+        "intent",
+        "reconcile:PBTXN-000001",
+    ]
+
+    record = load_protocol_correction_record(
+        task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+    )
+
+    assert record is not None
+    assert record.phase_b_protocol_corrections == 1
+
+    # Rejected turn created no transaction.
+    assert result.committed_transaction_ids == (
+        "PBTXN-000001",
+    )
+
+
+def test_phase_b_protocol_budget_exhaustion_is_structured(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    task = tmp_path / "task"
+    (task / "audit" / "cycle-001").mkdir(
+        parents=True
+    )
+
+    events: list[str] = []
+
+    _install_controller_pipeline(
+        monkeypatch=monkeypatch,
+        events=events,
+    )
+
+    service, fake = _service(
+        repository=repository,
+        task_directory=task,
+        turns=[
+            PhaseBAuditorTurnProtocolError(
+                "invalid candidate 1"
+            ),
+            PhaseBAuditorTurnProtocolError(
+                "invalid candidate 2"
+            ),
+            PhaseBAuditorTurnProtocolError(
+                "invalid candidate 3"
+            ),
+        ],
+        events=events,
+    )
+
+    with pytest.raises(
+        AuditProtocolBudgetExhaustedError
+    ) as excinfo:
+        service.run(
+            state=_state(repository),
+            audit_cycle=1,
+            model_max_turns=4,
+            max_interactions=3,
+            max_protocol_repairs=2,
+        )
+
+    error = excinfo.value
+
+    assert error.phase == "phase_b"
+    assert error.corrections_used == 2
+    assert error.max_corrections == 2
+
+    assert fake.feedback == [
+        None,
+        "invalid candidate 1",
+        "invalid candidate 2",
+    ]
+
+    # No candidate reached preflight or transaction persistence.
+    assert events == [
+        "auditor",
+        "auditor",
+        "auditor",
+    ]
+
+    record = load_protocol_correction_record(
+        task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+    )
+
+    assert record is not None
+    assert record.phase_b_protocol_corrections == 3
+
+
+def test_protocol_corrections_still_consume_interaction_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    task = tmp_path / "task"
+    (task / "audit" / "cycle-001").mkdir(
+        parents=True
+    )
+
+    events: list[str] = []
+
+    _install_controller_pipeline(
+        monkeypatch=monkeypatch,
+        events=events,
+    )
+
+    service, fake = _service(
+        repository=repository,
+        task_directory=task,
+        turns=[
+            PhaseBAuditorTurnProtocolError(
+                "invalid candidate 1"
+            ),
+            PhaseBAuditorTurnProtocolError(
+                "invalid candidate 2"
+            ),
+        ],
+        events=events,
+    )
+
+    with pytest.raises(
+        PhaseBInteractionLimitError,
+        match="interaction",
+    ):
+        service.run(
+            state=_state(repository),
+            audit_cycle=1,
+            model_max_turns=4,
+            max_interactions=2,
+            max_protocol_repairs=5,
+        )
+
+    assert fake.feedback == [
+        None,
+        "invalid candidate 1",
+    ]
+
+    # Both allowed interactions were consumed by rejected
+    # Auditor turns; neither reached Controller persistence.
+    assert events == [
+        "auditor",
+        "auditor",
+    ]
+
+    record = load_protocol_correction_record(
+        task,
+        audit_cycle=1,
+        expected_task_id="task-1",
+    )
+
+    assert record is not None
+    assert (
+        record.phase_b_protocol_corrections
+        == 2
+    )

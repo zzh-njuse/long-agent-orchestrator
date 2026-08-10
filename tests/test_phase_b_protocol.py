@@ -885,3 +885,178 @@ def test_phase_b_observation_schema_rejects_human_observation() -> None:
                 "summary": "not valid Phase B Auditor evidence",
             }
         )
+
+
+def test_provider_schema_exposes_local_structural_constraints(
+) -> None:
+    from long_agent_orchestrator.phase_b_protocol import (
+        candidate_phase_b_turn_json_schema,
+    )
+
+    schema = (
+        candidate_phase_b_turn_json_schema()
+    )
+    definitions = schema["$defs"]
+
+    assert isinstance(
+        definitions,
+        dict,
+    )
+
+    def field(
+        model: str,
+        name: str,
+    ) -> dict[str, object]:
+        definition = definitions[model]
+        assert isinstance(
+            definition,
+            dict,
+        )
+
+        properties = definition[
+            "properties"
+        ]
+        assert isinstance(
+            properties,
+            dict,
+        )
+
+        value = properties[name]
+        assert isinstance(
+            value,
+            dict,
+        )
+
+        return value
+
+    def string_branch(
+        value: dict[str, object],
+    ) -> dict[str, object]:
+        if value.get("type") == "string":
+            return value
+
+        branches = value.get(
+            "anyOf",
+            value.get("oneOf"),
+        )
+        assert isinstance(
+            branches,
+            list,
+        )
+
+        for branch in branches:
+            if (
+                isinstance(branch, dict)
+                and branch.get("type")
+                == "string"
+            ):
+                return branch
+
+        raise AssertionError(
+            "string branch not found"
+        )
+
+    root_properties = schema[
+        "properties"
+    ]
+    assert isinstance(
+        root_properties,
+        dict,
+    )
+
+    version = root_properties[
+        "schema_version"
+    ]
+    assert isinstance(
+        version,
+        dict,
+    )
+    assert version["const"] == 1
+
+    assert (
+        string_branch(
+            field(
+                "CandidateTaskAuditorObservation",
+                "check_id",
+            )
+        )["pattern"]
+        == r"^CHK-[0-9]{6}$"
+    )
+
+    assert (
+        string_branch(
+            field(
+                "CandidateTaskAuditorObservation",
+                "source_execution_id",
+            )
+        )["pattern"]
+        == r"^EXEC-[0-9]{6}$"
+    )
+
+    assert (
+        string_branch(
+            field(
+                "CandidateCheckResultProposal",
+                "execution_id",
+            )
+        )["pattern"]
+        == r"^EXEC-[0-9]{6}$"
+    )
+
+    related = field(
+        "CandidateCheckResultProposal",
+        "related_check_ids",
+    )
+    evidence = field(
+        "CandidateCheckResultProposal",
+        "evidence_ids",
+    )
+    artifacts = field(
+        "CandidateTaskAuditorObservation",
+        "artifacts",
+    )
+
+    assert related["uniqueItems"] is True
+    assert evidence["uniqueItems"] is True
+    assert artifacts["uniqueItems"] is True
+
+    for name in (
+        "covers",
+        "applies_preconditions",
+        "verification_constraints",
+    ):
+        assert (
+            field(
+                "CandidateCheckSpec",
+                name,
+            )["uniqueItems"]
+            is True
+        )
+
+    for model, name in (
+        (
+            "CandidateTaskAuditorObservation",
+            "summary",
+        ),
+        (
+            "CandidateControlledExecutionRequest",
+            "request",
+        ),
+        (
+            "CandidateCheckResultProposal",
+            "disposition_reason",
+        ),
+        (
+            "CandidateCheckSpec",
+            "intent",
+        ),
+    ):
+        assert (
+            string_branch(
+                field(
+                    model,
+                    name,
+                )
+            ).get("pattern")
+            == r"\S"
+        )

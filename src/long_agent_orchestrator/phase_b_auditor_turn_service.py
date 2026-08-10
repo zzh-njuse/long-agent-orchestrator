@@ -115,6 +115,7 @@ class PhaseBAuditorTurnService:
         state: AutonomousState,
         audit_cycle: int,
         max_turns: int,
+        protocol_correction_feedback: str | None = None,
     ) -> PhaseBAuditorTurnRunResult:
         """Return one non-authoritative candidate Phase B turn.
 
@@ -182,6 +183,9 @@ class PhaseBAuditorTurnService:
                         profile
                         .product_view
                         .path
+                    ),
+                    protocol_correction_feedback=(
+                        protocol_correction_feedback
                     ),
                 )
             )
