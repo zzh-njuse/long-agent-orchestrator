@@ -330,6 +330,19 @@ def test_prompt_preserves_semantic_separation(
         "does not automatically prove"
         in prompt
     )
+    assert (
+        "do not combine Evidence from different EXEC identities"
+        in prompt
+    )
+    assert (
+        "propose separate Phase B-added Checks"
+        in prompt
+    )
+    assert (
+        "superseded or redundant"
+        in prompt
+    )
+
 
     assert (
         "phase_complete=true"

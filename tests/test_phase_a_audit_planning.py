@@ -397,6 +397,19 @@ def test_phase_a_prompt_is_requirement_first(
         in prompt
     )
     assert (
+        "one independently executable verification action"
+        in prompt
+    )
+    assert (
+        "Do not bundle multiple independent commands"
+        in prompt
+    )
+    assert (
+        "emit multiple Checks"
+        in prompt
+    )
+
+    assert (
         "must include at least one check with role=challenge"
         in prompt
     )

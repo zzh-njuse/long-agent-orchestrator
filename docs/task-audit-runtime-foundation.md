@@ -2994,6 +2994,10 @@ Requirement Revision, Project Snapshot, Requirement, and Check identities.
 Every Evidence record referenced by that executed Result must also carry the
 same `source_execution_id`.
 
+Controlled-execution Check granularity follows the same provenance boundary. A Check intended for `test_execution`, `runtime_interaction`, or `measurement` should represent one independently executable verification action. Independent test suites, type checks, builds, browser scenarios, or measurement runs should be separate Checks rather than one Check Result spanning several EXEC identities.
+
+If implementation inspection reveals that an immutable Phase A Check is too coarse to satisfy that rule, Phase B must not weaken execution provenance. It may instead register finer Phase B-added Checks, execute and finalize them independently, then disposition the coarse planned Check as `superseded` or `redundant` with `related_check_ids` preserving traceability.
+
 During transaction reconciliation, the Controller reloads immutable EXEC
 provenance and derives `CheckExecution` metadata from it:
 
