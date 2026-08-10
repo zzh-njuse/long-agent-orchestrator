@@ -10,6 +10,9 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from long_agent_orchestrator.audit_protocol_recovery import (
+    recover_audit_protocol_failure_to_fresh_cycle,
+)
 from long_agent_orchestrator.autonomous_completion_audit import (
     CompletionAuditService,
 )
@@ -3280,6 +3283,171 @@ def _run_autonomous_resume(
         release_autonomous_lock(lock_fd)
 
 
+def _run_autonomous_fresh_audit(
+    arguments: argparse.Namespace,
+) -> int:
+    """Explicitly recover audit_protocol_failed into a fresh Audit Cycle."""
+
+    task_id = str(
+        arguments.task_id
+    ).strip()
+
+    state_root = (
+        Path(
+            arguments.state_root
+        )
+        .expanduser()
+        .resolve()
+    )
+
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            "Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        existing = load_autonomous_state(
+            task_directory
+        )
+
+        if existing is None:
+            raise ValueError(
+                "Autonomous task does not exist: "
+                f"{task_id}"
+            )
+
+        if existing.status != "human_required":
+            raise ValueError(
+                "autonomous-fresh-audit requires "
+                "status='human_required'"
+            )
+
+        if (
+            existing.human_required_reason
+            != "audit_protocol_failed"
+        ):
+            raise ValueError(
+                "autonomous-fresh-audit only supports "
+                "HUMAN_REQUIRED(audit_protocol_failed)"
+            )
+
+        repository_path = (
+            Path(
+                existing.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        authority_failure = (
+            enforce_requirement_source_authority(
+                existing,
+                task_directory,
+                repository_path=(
+                    repository_path
+                ),
+            )
+        )
+
+        if authority_failure is not None:
+            _print_autonomous_outcome(
+                authority_failure,
+                json_output=(
+                    arguments.json_output
+                ),
+                task_directory=(
+                    task_directory
+                ),
+            )
+            return _autonomous_exit_code(
+                authority_failure
+            )
+
+        result = (
+            recover_audit_protocol_failure_to_fresh_cycle(
+                state=existing,
+                repository_path=(
+                    repository_path
+                ),
+                task_directory=(
+                    task_directory
+                ),
+            )
+        )
+
+        if arguments.json_output:
+            print(
+                json.dumps(
+                    {
+                        "recovery": (
+                            "fresh_audit_cycle"
+                        ),
+                        "source_audit_cycle": (
+                            result
+                            .source_audit_cycle
+                        ),
+                        "audit_cycle": (
+                            result.audit_cycle
+                        ),
+                        "requirement_revision_id": (
+                            result
+                            .requirement_revision_id
+                        ),
+                        "project_snapshot_id": (
+                            result
+                            .project_snapshot_id
+                        ),
+                        "resumed_recovery": (
+                            result
+                            .resumed_recovery
+                        ),
+                        "status": (
+                            result.state.status
+                        ),
+                        "last_stage_result": (
+                            result
+                            .state
+                            .last_stage_result
+                        ),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(
+                "Fresh Audit Cycle prepared: "
+                f"cycle-{result.audit_cycle:03d} "
+                f"{result.requirement_revision_id} "
+                f"{result.project_snapshot_id}"
+            )
+            print(
+                "Run autonomous-resume to start "
+                "the fresh audit."
+            )
+
+        return 0
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
+
 def _run_autonomous_revise_plan(
     arguments: argparse.Namespace,
 ) -> int:
@@ -4436,6 +4604,18 @@ def build_parser() -> argparse.ArgumentParser:
     _add_continuous_arguments(autonomous_start_parser)
     _add_context_guard_arguments(autonomous_start_parser, resume=False)
 
+    autonomous_fresh_audit_parser = commands.add_parser(
+        "autonomous-fresh-audit",
+        help=(
+            "Explicitly replace "
+            "HUMAN_REQUIRED(audit_protocol_failed) "
+            "with a fresh vNext Audit Cycle"
+        ),
+    )
+    _add_lookup_arguments(
+        autonomous_fresh_audit_parser
+    )
+
     autonomous_resume_parser = commands.add_parser(
         "autonomous-resume",
         help=("Resume a paused, blocked, or stale-running autonomous Claude task"),
@@ -4634,6 +4814,9 @@ def main(
 
         if arguments.command == "autonomous-start":
             return _run_autonomous_start(arguments)
+
+        if arguments.command == "autonomous-fresh-audit":
+            return _run_autonomous_fresh_audit(arguments)
 
         if arguments.command == "autonomous-resume":
             return _run_autonomous_resume(arguments)

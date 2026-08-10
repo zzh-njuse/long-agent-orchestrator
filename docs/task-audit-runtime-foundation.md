@@ -5674,3 +5674,12 @@ routed through the existing structured environment-unavailable path.
 This signal is intentionally narrow. Generic sandbox setup failures remain
 `setup_error`; they do not become `verification_environment_unavailable`
 merely because controlled execution failed.
+
+
+### Operator recovery from Auditor protocol HUMAN_REQUIRED
+
+Ordinary autonomous resume remains fail-closed for the HUMAN_REQUIRED macro state. In particular, audit_protocol_failed never silently resumes the failed Audit Cycle.
+
+An operator may explicitly request a fresh audit through autonomous-fresh-audit. The command is accepted only for HUMAN_REQUIRED(audit_protocol_failed), runs under the task-level Controller lock, revalidates Requirement source authority, invokes no model, preserves the failed Audit Cycle as history, captures a fresh Project Snapshot, allocates a fresh Audit Cycle and Requirement State, clears only that HUMAN_REQUIRED transition, and leaves the task paused at plan_exhausted. A subsequent ordinary autonomous-resume starts the fresh audit.
+
+The transition uses a Controller-owned recovery journal keyed by the original human_required_at identity. If interruption occurs after fresh-cycle bootstrap but before AutonomousState is cleared, repeating the explicit operator command reuses the already-created target Cycle rather than allocating another Cycle.
