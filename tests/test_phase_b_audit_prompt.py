@@ -122,9 +122,6 @@ def _context() -> PhaseBAuditContext:
             "evidence_id": (
                 "EVID-000001"
             ),
-            "check_id": (
-                "CHK-000001"
-            ),
             "audit_cycle": 1,
             "requirement_id": (
                 "REQ-001"
@@ -475,7 +472,6 @@ def test_prompt_excludes_verbose_finalized_history(
             {
                 "schema_version": 1,
                 "evidence_id": f"EVID-HIST-{index:06d}",
-                "check_id": f"CHK-HIST-{index:06d}",
                 "requirement_id": "REQ-001",
                 "requirement_revision_id": "REQREV-000001",
                 "project_snapshot_id": "SNAP-000001",
@@ -493,7 +489,6 @@ def test_prompt_excludes_verbose_finalized_history(
         _Dumpable(
             {
                 "schema_version": 1,
-                "check_id": f"CHK-HIST-{index:06d}",
                 "requirement_id": "REQ-001",
                 "disposition": "executed",
                 "outcome": "supports",

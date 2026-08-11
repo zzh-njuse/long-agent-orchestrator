@@ -315,12 +315,38 @@ def build_phase_b_audit_prompt(
         context.outstanding_check_ids
     )
 
+    outstanding_requirement_ids = {
+        str(check["requirement_id"])
+        for check in working_check_payload
+    }
+
+    outstanding_execution_ids = {
+        execution.execution_id
+        for execution in context.executions
+        if execution.check_id in outstanding
+    }
+
     evidence_payload = []
     for item in context.evidence:
         payload = item.model_dump(
             mode="json"
         )
-        if payload.get("check_id") in outstanding:
+        source_execution_id = payload.get(
+            "source_execution_id"
+        )
+
+        if source_execution_id is not None:
+            if (
+                source_execution_id
+                in outstanding_execution_ids
+            ):
+                evidence_payload.append(payload)
+            continue
+
+        if (
+            payload.get("requirement_id")
+            in outstanding_requirement_ids
+        ):
             evidence_payload.append(payload)
 
     result_payload = (
