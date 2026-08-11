@@ -141,11 +141,10 @@ def prepare_next_plan_stage(
             if all_plan_stages_completed(plan):
                 state.status = "paused"
                 state.handoff_ready = False
+                state.failure_kind = None
                 state.last_stage_result = "plan_exhausted"
-                state.last_plan_error = (
-                    "All PLAN.json stages are completed but the task was not "
-                    "closed with task_complete; a completion audit is required"
-                )
+                state.last_plan_error = None
+                state.last_error = None
             else:
                 state.status = "blocked"
                 state.handoff_ready = False
@@ -154,7 +153,7 @@ def prepare_next_plan_stage(
                 state.last_plan_error = (
                     "PLAN.json has no ready pending stage; check dependencies and blocked stages"
                 )
-            state.last_error = state.last_plan_error
+                state.last_error = state.last_plan_error
             save_autonomous_state(state, task_directory)
             return None
 
@@ -360,12 +359,10 @@ def apply_plan_progress(
         if stage_result.is_stage_complete and all_plan_stages_completed(plan):
             state.status = "paused"
             state.handoff_ready = False
+            state.failure_kind = None
             state.last_stage_result = "plan_exhausted"
-            state.last_plan_error = (
-                "All PLAN.json stages are complete, but Claude returned "
-                "stage_complete instead of task_complete"
-            )
-            state.last_error = state.last_plan_error
+            state.last_plan_error = None
+            state.last_error = None
 
         save_autonomous_state(state, task_directory)
         return stage_result
