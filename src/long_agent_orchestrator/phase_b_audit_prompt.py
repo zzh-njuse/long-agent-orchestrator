@@ -161,66 +161,75 @@ def _check_universe(
     return checks
 
 
+def _outstanding_check_universe(
+    context: PhaseBAuditContext,
+) -> list[dict[str, object]]:
+    """Project only Checks still requiring Phase B work."""
+    outstanding = set(
+        context.outstanding_check_ids
+    )
+    return [
+        check
+        for check in _check_universe(context)
+        if check["check_id"] in outstanding
+    ]
+
+
+def _compact_finalized_result_index(
+    context: PhaseBAuditContext,
+) -> list[dict[str, object]]:
+    """Render bounded finalized-result facts without full history."""
+    projected: list[dict[str, object]] = []
+
+    for result in context.check_results:
+        payload = result.model_dump(
+            mode="json"
+        )
+        compact: dict[str, object] = {}
+
+        for key in (
+            "check_id",
+            "requirement_id",
+            "disposition",
+            "outcome",
+            "related_check_ids",
+        ):
+            if key in payload:
+                compact[key] = payload[key]
+
+        projected.append(compact)
+
+    return projected
+
+
 def _execution_facts(
     context: PhaseBAuditContext,
-) -> list[
-    dict[
-        str,
-        object,
-    ]
-]:
-    """Render factual EXEC fields without semantic interpretation."""
+) -> list[dict[str, object]]:
+    """Render raw EXEC facts only for current outstanding Checks."""
+    outstanding = set(
+        context.outstanding_check_ids
+    )
+
     return [
         {
-            "execution_id": (
-                execution.execution_id
-            ),
-            "requirement_id": (
-                execution.requirement_id
-            ),
-            "check_id": (
-                execution.check_id
-            ),
-            "requested_method": (
-                execution.requested_method
-            ),
-            "candidate_request": (
-                execution.candidate_request
-            ),
-            "requested_argv": list(
-                execution.requested_argv
-            ),
-            "actual_argv": list(
-                execution.actual_argv
-            ),
-            "executable_path": (
-                execution.executable_path
-            ),
-            "status": (
-                execution.status
-            ),
-            "exit_code": (
-                execution.exit_code
-            ),
-            "stdout": (
-                execution.stdout
-            ),
-            "stderr": (
-                execution.stderr
-            ),
-            "started_at": (
-                execution.started_at
-            ),
-            "completed_at": (
-                execution.completed_at
-            ),
-            "duration_seconds": (
-                execution.duration_seconds
-            ),
+            "execution_id": execution.execution_id,
+            "requirement_id": execution.requirement_id,
+            "check_id": execution.check_id,
+            "requested_method": execution.requested_method,
+            "candidate_request": execution.candidate_request,
+            "requested_argv": list(execution.requested_argv),
+            "actual_argv": list(execution.actual_argv),
+            "executable_path": execution.executable_path,
+            "status": execution.status,
+            "exit_code": execution.exit_code,
+            "stdout": execution.stdout,
+            "stderr": execution.stderr,
+            "started_at": execution.started_at,
+            "completed_at": execution.completed_at,
+            "duration_seconds": execution.duration_seconds,
         }
-        for execution in (
-            context.executions
-        )
+        for execution in context.executions
+        if execution.check_id in outstanding
     ]
 
 
@@ -290,27 +299,35 @@ def build_phase_b_audit_prompt(
         ),
     }
 
-    audit_plan_payload = (
-        context.audit_plan.model_dump(
-            mode="json"
+    working_check_payload = (
+        _outstanding_check_universe(
+            context
         )
     )
 
-    evidence_payload = [
-        item.model_dump(
-            mode="json"
-        )
-        for item in context.evidence
+    audit_plan_payload = [
+        check
+        for check in working_check_payload
+        if check["origin"] == "phase_a"
     ]
 
-    result_payload = [
-        result.model_dump(
+    outstanding = set(
+        context.outstanding_check_ids
+    )
+
+    evidence_payload = []
+    for item in context.evidence:
+        payload = item.model_dump(
             mode="json"
         )
-        for result in (
-            context.check_results
+        if payload.get("check_id") in outstanding:
+            evidence_payload.append(payload)
+
+    result_payload = (
+        _compact_finalized_result_index(
+            context
         )
-    ]
+    )
 
     correction_section = ""
 
@@ -478,18 +495,16 @@ def build_phase_b_audit_prompt(
             context
         )
         + "\n\n"
-        "## Immutable Phase A audit plan\n"
+        "## Outstanding Phase A audit plan checks\n"
         "\n"
         + _json_block(
             audit_plan_payload
         )
         + "\n\n"
-        "## Complete current Check universe\n"
+        "## Current outstanding Check working set\n"
         "\n"
         + _json_block(
-            _check_universe(
-                context
-            )
+            working_check_payload
         )
         + "\n\n"
         "## Current Phase B Check state\n"
@@ -498,19 +513,19 @@ def build_phase_b_audit_prompt(
             phase_b_state
         )
         + "\n\n"
-        "## Existing authoritative Evidence\n"
+        "## Authoritative Evidence for current outstanding Checks\n"
         "\n"
         + _json_block(
             evidence_payload
         )
         + "\n\n"
-        "## Existing authoritative Check Results\n"
+        "## Finalized Check Result index (compact)\n"
         "\n"
         + _json_block(
             result_payload
         )
         + "\n\n"
-        "## Controlled execution raw facts\n"
+        "## Controlled execution raw facts for current outstanding Checks\n"
         "\n"
         + _json_block(
             _execution_facts(

@@ -122,6 +122,9 @@ def _context() -> PhaseBAuditContext:
             "evidence_id": (
                 "EVID-000001"
             ),
+            "check_id": (
+                "CHK-000001"
+            ),
             "audit_cycle": 1,
             "requirement_id": (
                 "REQ-001"
@@ -454,3 +457,114 @@ def test_prompt_rejects_blank_protocol_correction_feedback(
             product_view=repository,
             protocol_correction_feedback="   ",
         )
+
+
+def test_prompt_excludes_verbose_finalized_history(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    namespace = cast(
+        SimpleNamespace,
+        _context(),
+    )
+
+    historical_evidence = tuple(
+        _Dumpable(
+            {
+                "schema_version": 1,
+                "evidence_id": f"EVID-HIST-{index:06d}",
+                "check_id": f"CHK-HIST-{index:06d}",
+                "requirement_id": "REQ-001",
+                "requirement_revision_id": "REQREV-000001",
+                "project_snapshot_id": "SNAP-000001",
+                "source_execution_id": f"EXEC-HIST-{index:06d}",
+                "summary": (
+                    "HISTORICAL_EVIDENCE_SENTINEL_"
+                    + ("x" * 10000)
+                ),
+            }
+        )
+        for index in range(50)
+    )
+
+    historical_results = tuple(
+        _Dumpable(
+            {
+                "schema_version": 1,
+                "check_id": f"CHK-HIST-{index:06d}",
+                "requirement_id": "REQ-001",
+                "disposition": "executed",
+                "outcome": "supports",
+                "evidence_ids": (
+                    f"EVID-HIST-{index:06d}",
+                ),
+                "execution_id": (
+                    f"EXEC-HIST-{index:06d}"
+                ),
+                "disposition_reason": (
+                    "HISTORICAL_RESULT_SENTINEL_"
+                    + ("y" * 10000)
+                ),
+            }
+        )
+        for index in range(50)
+    )
+
+    historical_executions = tuple(
+        SimpleNamespace(
+            check_id=f"CHK-HIST-{index:06d}",
+            stdout=(
+                "HISTORICAL_EXEC_STDOUT_SENTINEL_"
+                + ("z" * 30000)
+            ),
+        )
+        for index in range(50)
+    )
+
+    namespace.evidence = (
+        tuple(namespace.evidence)
+        + historical_evidence
+    )
+    namespace.check_results = (
+        tuple(namespace.check_results)
+        + historical_results
+    )
+    namespace.executions = (
+        tuple(namespace.executions)
+        + historical_executions
+    )
+    namespace.finalized_check_ids = tuple(
+        f"CHK-HIST-{index:06d}"
+        for index in range(50)
+    )
+    namespace.outstanding_check_ids = (
+        "CHK-000001",
+    )
+
+    prompt = build_phase_b_audit_prompt(
+        context=cast(
+            PhaseBAuditContext,
+            namespace,
+        ),
+        product_view=repository,
+    )
+
+    assert "CHK-000001" in prompt
+    assert "RAW_EXEC_STDOUT_MARKER" in prompt
+
+    assert (
+        "HISTORICAL_EVIDENCE_SENTINEL_"
+        not in prompt
+    )
+    assert (
+        "HISTORICAL_RESULT_SENTINEL_"
+        not in prompt
+    )
+    assert (
+        "HISTORICAL_EXEC_STDOUT_SENTINEL_"
+        not in prompt
+    )
+
+    assert len(prompt) < 150_000
