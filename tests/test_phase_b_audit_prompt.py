@@ -563,3 +563,59 @@ def test_prompt_excludes_verbose_finalized_history(
     )
 
     assert len(prompt) < 150_000
+
+
+def test_prompt_exposes_evidence_execution_check_binding(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    prompt = build_phase_b_audit_prompt(
+        context=_context(),
+        product_view=repository,
+    )
+
+    assert (
+        "## Controller-derived Evidence binding index"
+        in prompt
+    )
+    assert '"evidence_id": "EVID-000001"' in prompt
+    assert (
+        '"source_execution_id": "EXEC-000001"'
+        in prompt
+    )
+    assert (
+        '"execution_check_id": "CHK-000001"'
+        in prompt
+    )
+    assert (
+        '"phase_complete": "must_be_false_this_turn"'
+        in prompt
+    )
+
+
+def test_prompt_allows_terminal_only_after_no_outstanding_checks(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    namespace = cast(
+        SimpleNamespace,
+        _context(),
+    )
+    namespace.outstanding_check_ids = ()
+
+    prompt = build_phase_b_audit_prompt(
+        context=cast(
+            PhaseBAuditContext,
+            namespace,
+        ),
+        product_view=repository,
+    )
+
+    assert (
+        '"phase_complete": "may_be_true_only_if_action_free"'
+        in prompt
+    )

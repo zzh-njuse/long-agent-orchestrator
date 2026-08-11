@@ -202,6 +202,62 @@ def _compact_finalized_result_index(
     return projected
 
 
+def _evidence_binding_index(
+    context: PhaseBAuditContext,
+    evidence_payload: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    """Project Controller-derived Evidence provenance bindings."""
+    outstanding = set(
+        context.outstanding_check_ids
+    )
+    execution_check_ids = {
+        execution.execution_id: execution.check_id
+        for execution in context.executions
+        if execution.check_id in outstanding
+    }
+
+    outstanding_checks = (
+        _outstanding_check_universe(context)
+    )
+
+    projected: list[dict[str, object]] = []
+
+    for evidence in evidence_payload:
+        requirement_id = evidence.get(
+            "requirement_id"
+        )
+        source_execution_id = evidence.get(
+            "source_execution_id"
+        )
+
+        binding: dict[str, object] = {
+            "evidence_id": evidence.get("evidence_id"),
+            "requirement_id": requirement_id,
+            "source_execution_id": source_execution_id,
+        }
+
+        if source_execution_id is not None:
+            binding[
+                "execution_check_id"
+            ] = execution_check_ids.get(
+                str(source_execution_id)
+            )
+        else:
+            binding[
+                "same_requirement_outstanding_check_ids"
+            ] = [
+                check["check_id"]
+                for check in outstanding_checks
+                if check[
+                    "requirement_id"
+                ] == requirement_id
+            ]
+
+        projected.append(binding)
+
+    return projected
+
+
 def _execution_facts(
     context: PhaseBAuditContext,
 ) -> list[dict[str, object]]:
@@ -349,11 +405,48 @@ def build_phase_b_audit_prompt(
         ):
             evidence_payload.append(payload)
 
+    evidence_binding_payload = (
+        _evidence_binding_index(
+            context,
+            evidence_payload,
+        )
+    )
+
     result_payload = (
         _compact_finalized_result_index(
             context
         )
     )
+
+    if outstanding:
+        current_turn_protocol = {
+            "phase_complete": (
+                "must_be_false_this_turn"
+            ),
+            "reason": (
+                "authoritative outstanding_check_ids "
+                "is non-empty"
+            ),
+            "result_commit_boundary": (
+                "Even if this turn proposes final Check "
+                "Results for every remaining Check, "
+                "phase_complete must remain false. Those "
+                "Results become authoritative only after "
+                "Controller commit; only a later fresh "
+                "turn with outstanding_check_ids=[] may "
+                "claim phase_complete=true."
+            ),
+        }
+    else:
+        current_turn_protocol = {
+            "phase_complete": (
+                "may_be_true_only_if_action_free"
+            ),
+            "reason": (
+                "authoritative outstanding_check_ids "
+                "is empty"
+            ),
+        }
 
     correction_section = ""
 
@@ -539,10 +632,28 @@ def build_phase_b_audit_prompt(
             phase_b_state
         )
         + "\n\n"
+        "## Controller-derived current-turn protocol state\n"
+        "\n"
+        + _json_block(
+            current_turn_protocol
+        )
+        + "\n\n"
         "## Authoritative Evidence for current outstanding Checks\n"
         "\n"
         + _json_block(
             evidence_payload
+        )
+        + "\n\n"
+        "## Controller-derived Evidence binding index\n"
+        "\n"
+        "For execution-backed Evidence, execution_check_id is the "
+        "authoritative Check bound to source_execution_id. A final "
+        "executed Check Result with execution_id X may reference only "
+        "execution-backed Evidence whose source_execution_id is X. "
+        "Do not combine Evidence from different EXEC identities.\n"
+        "\n"
+        + _json_block(
+            evidence_binding_payload
         )
         + "\n\n"
         "## Finalized Check Result index (compact)\n"
