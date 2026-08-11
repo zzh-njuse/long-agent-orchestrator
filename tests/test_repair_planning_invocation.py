@@ -26,7 +26,7 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
 from long_agent_orchestrator.repair_plan_proposal import (
-    RepairPlanProposal,
+    RepairPlanDeltaProposal,
 )
 from long_agent_orchestrator.repair_planning_invocation import (
     RepairPlanningContextError,
@@ -199,7 +199,7 @@ def _proposal_payload(
         "RRQ-000001"
     ),
 ) -> dict[str, object]:
-    proposal = RepairPlanProposal(
+    proposal = RepairPlanDeltaProposal(
         repair_request_id=(
             repair_request_id
         ),
@@ -207,52 +207,26 @@ def _proposal_payload(
         base_plan_revision=(
             current.revision
         ),
-        proposed_plan=(
-            AutonomousPlanDocument(
-                task_id="task-1",
+        appended_stages=(
+            AutonomousPlanStage(
+                stage_id="stage-002",
+                title="Repair requirement",
                 objective=(
-                    current.objective
+                    "Repair the blocking requirement."
                 ),
-                revision=(
-                    current.revision
-                    + 1
-                ),
-                stages=[
-                    *[
-                        stage.model_copy(
-                            deep=True
-                        )
-                        for stage in (
-                            current.stages
-                        )
-                    ],
-                    AutonomousPlanStage(
-                        stage_id=(
-                            "stage-002"
-                        ),
-                        title=(
-                            "Repair requirement"
-                        ),
-                        objective=(
-                            "Repair the blocking "
-                            "requirement."
-                        ),
-                        dependencies=[
-                            "stage-001",
-                        ],
-                        acceptance_criteria=[
-                            "The blocking behavior "
-                            "is repaired.",
-                        ],
-                        verification_commands=[
-                            "pytest -q",
-                        ],
-                        repair_for=[
-                            "REQ-001",
-                        ],
-                    ),
+                dependencies=[
+                    "stage-001",
                 ],
-            )
+                acceptance_criteria=[
+                    "The blocking behavior is repaired.",
+                ],
+                verification_commands=[
+                    "pytest -q",
+                ],
+                repair_for=[
+                    "REQ-001",
+                ],
+            ),
         ),
     )
 
@@ -260,13 +234,12 @@ def _proposal_payload(
         mode="json"
     )
 
-
 def _invalid_mechanical_payload(
     current: AutonomousPlanDocument,
 ) -> dict[str, object]:
-    """Schema-valid proposal with no appended repair stage."""
+    """Schema-valid delta with no appended repair stage."""
 
-    proposal = RepairPlanProposal(
+    proposal = RepairPlanDeltaProposal(
         repair_request_id=(
             "RRQ-000001"
         ),
@@ -274,23 +247,12 @@ def _invalid_mechanical_payload(
         base_plan_revision=(
             current.revision
         ),
-        proposed_plan=(
-            current.model_copy(
-                update={
-                    "revision": (
-                        current.revision
-                        + 1
-                    )
-                },
-                deep=True,
-            )
-        ),
+        appended_stages=(),
     )
 
     return proposal.model_dump(
         mode="json"
     )
-
 
 def _persist_repair_request(
     task_directory: Path,
@@ -556,7 +518,7 @@ def test_service_uses_fresh_read_only_structured_invocation_and_validates(
     assert call[
         "json_schema"
     ] == (
-        RepairPlanProposal
+        RepairPlanDeltaProposal
         .model_json_schema()
     )
 

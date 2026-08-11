@@ -123,6 +123,114 @@ class RepairPlanProposal(
         return self
 
 
+
+class RepairPlanDeltaProposal(
+    BaseModel
+):
+    """Development-authored append-only repair PLAN delta.
+
+    Historical PLAN stages, the authoritative PLAN objective, and the
+    resulting PLAN revision remain Controller-owned. Development returns
+    only newly proposed supplemental repair stages.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    schema_version: int = SCHEMA_VERSION
+
+    repair_request_id: str = Field(
+        pattern=r"^RRQ-[0-9]{6}$"
+    )
+
+    task_id: str = Field(
+        min_length=1
+    )
+
+    base_plan_revision: int = Field(
+        ge=1
+    )
+
+    appended_stages: tuple[
+        AutonomousPlanStage,
+        ...,
+    ]
+
+    @model_validator(
+        mode="after",
+    )
+    def _delta_identity(
+        self,
+    ) -> RepairPlanDeltaProposal:
+        if (
+            self.schema_version
+            != SCHEMA_VERSION
+        ):
+            raise ValueError(
+                "schema_version must be "
+                f"{SCHEMA_VERSION}"
+            )
+
+        return self
+
+
+def normalize_repair_plan_delta(
+    *,
+    delta: RepairPlanDeltaProposal,
+    current_plan: AutonomousPlanDocument,
+) -> RepairPlanProposal:
+    """Build the full candidate PLAN from Controller-owned history.
+
+    Development never reproduces historical stages. The Controller copies
+    the authoritative current PLAN verbatim and appends only the model-owned
+    supplemental stages before ordinary RepairPlanProposal validation.
+    """
+
+    plan_payload = current_plan.model_dump(
+        mode="python"
+    )
+
+    plan_payload["revision"] = (
+        current_plan.revision + 1
+    )
+
+    plan_payload["stages"] = [
+        *[
+            stage.model_dump(
+                mode="python"
+            )
+            for stage in current_plan.stages
+        ],
+        *[
+            stage.model_dump(
+                mode="python"
+            )
+            for stage in delta.appended_stages
+        ],
+    ]
+
+    proposed_plan = (
+        AutonomousPlanDocument
+        .model_validate(
+            plan_payload
+        )
+    )
+
+    return RepairPlanProposal(
+        repair_request_id=(
+            delta.repair_request_id
+        ),
+        task_id=delta.task_id,
+        base_plan_revision=(
+            delta.base_plan_revision
+        ),
+        proposed_plan=proposed_plan,
+    )
+
+
+
 @dataclass(
     frozen=True,
     slots=True,

@@ -25,9 +25,11 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
 from long_agent_orchestrator.repair_plan_proposal import (
+    RepairPlanDeltaProposal,
     RepairPlanProposal,
     RepairPlanProposalError,
     ValidatedRepairPlanProposal,
+    normalize_repair_plan_delta,
     validate_repair_plan_proposal_runtime,
 )
 from long_agent_orchestrator.repair_planning_prompt import (
@@ -196,7 +198,7 @@ class RepairPlanningService:
                 ),
                 resume_session_id=None,
                 json_schema=(
-                    RepairPlanProposal
+                    RepairPlanDeltaProposal
                     .model_json_schema()
                 ),
                 permission_mode="default",
@@ -268,8 +270,8 @@ class RepairPlanningService:
             )
 
         try:
-            proposal = (
-                RepairPlanProposal
+            delta = (
+                RepairPlanDeltaProposal
                 .model_validate(
                     structured_output
                 )
@@ -277,11 +279,11 @@ class RepairPlanningService:
         except ValidationError as exc:
             raise RepairPlanningProtocolError(
                 "Development returned an invalid "
-                "RepairPlanProposal schema"
+                "RepairPlanDeltaProposal schema"
             ) from exc
 
         if (
-            proposal.repair_request_id
+            delta.repair_request_id
             != repair_request
             .repair_request_id
         ):
@@ -291,6 +293,11 @@ class RepairPlanningService:
             )
 
         try:
+            proposal = normalize_repair_plan_delta(
+                delta=delta,
+                current_plan=current_plan,
+            )
+
             validated = (
                 validate_repair_plan_proposal_runtime(
                     repository_path=(
