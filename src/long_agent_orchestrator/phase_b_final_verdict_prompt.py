@@ -123,12 +123,45 @@ def build_phase_b_final_verdict_prompt(
         )
     ]
 
-    snapshot = (
+    snapshot_payload = (
         context.project_snapshot
         .model_dump(
             mode="json"
         )
     )
+
+    if not isinstance(snapshot_payload, dict):
+        raise TypeError(
+            "Project Snapshot payload must be an object"
+        )
+
+    snapshot_files = snapshot_payload.get(
+        "files",
+        [],
+    )
+
+    snapshot = {
+        "schema_version": snapshot_payload.get(
+            "schema_version"
+        ),
+        "project_snapshot_id": snapshot_payload.get(
+            "project_snapshot_id"
+        ),
+        "created_at": snapshot_payload.get(
+            "created_at"
+        ),
+        "head_commit": snapshot_payload.get(
+            "head_commit"
+        ),
+        "fingerprint": snapshot_payload.get(
+            "fingerprint"
+        ),
+        "file_count": (
+            len(snapshot_files)
+            if isinstance(snapshot_files, list)
+            else 0
+        ),
+    }
 
     audit_plan = (
         context.audit_plan
