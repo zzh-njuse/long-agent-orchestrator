@@ -534,6 +534,32 @@ def _allowed_clause_sets(
     )
 
 
+def allowed_check_clause_references(
+    requirement: ParsedRequirement,
+) -> dict[str, tuple[str, ...]]:
+    """Return authoritative clause refs allowed in one Check spec."""
+    (
+        _,
+        covers,
+        preconditions,
+        constraints,
+    ) = _allowed_clause_sets(requirement)
+
+    refs = requirement.clause_refs
+
+    return {
+        "covers": tuple(
+            ref for ref in refs if ref in covers
+        ),
+        "applies_preconditions": tuple(
+            ref for ref in refs if ref in preconditions
+        ),
+        "verification_constraints": tuple(
+            ref for ref in refs if ref in constraints
+        ),
+    }
+
+
 def _check_reference_field(
     *,
     requirement_id: str,

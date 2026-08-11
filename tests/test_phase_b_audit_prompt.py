@@ -193,6 +193,7 @@ def _context() -> PhaseBAuditContext:
         PhaseBAuditContext,
         SimpleNamespace(
             task_id="task-1",
+        parsed_requirements=(),
             audit_context=(
                 SimpleNamespace(
                     audit_cycle=1,
@@ -619,3 +620,105 @@ def test_prompt_allows_terminal_only_after_no_outstanding_checks(
         '"phase_complete": "may_be_true_only_if_action_free"'
         in prompt
     )
+
+
+def test_prompt_exposes_authoritative_added_check_clause_refs(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    requirement = SimpleNamespace(
+        requirement_id="REQ-001",
+        clause_refs=(
+            "REQ",
+            "ACC-1",
+            "FAIL-1",
+            "PRE-1",
+            "VC-1",
+        ),
+    )
+
+    namespace = cast(
+        SimpleNamespace,
+        _context(),
+    )
+    namespace.parsed_requirements = (
+        requirement,
+    )
+    context = cast(
+        PhaseBAuditContext,
+        namespace,
+    )
+
+    prompt = build_phase_b_audit_prompt(
+        context=cast(
+            PhaseBAuditContext,
+            context,
+        ),
+        product_view=repository,
+    )
+
+    assert (
+        "## Controller-derived Phase B added-Check clause contract"
+        in prompt
+    )
+    assert '"requirement_id": "REQ-001"' in prompt
+    assert '"REQ"' in prompt
+    assert '"ACC-1"' in prompt
+    assert '"FAIL-1"' in prompt
+    assert '"PRE-1"' in prompt
+    assert '"VC-1"' in prompt
+
+
+def test_compact_finalized_result_preserves_nonexecuted_semantics(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    result = _Dumpable(
+        {
+            "check_id": "CHK-000099",
+            "requirement_id": "REQ-UI-003",
+            "origin": "phase_a_planned",
+            "disposition": "not_applicable",
+            "outcome": None,
+            "related_check_ids": [],
+            "disposition_reason": (
+                "Browser verification unavailable because EAI_AGAIN; "
+                "not a product defect."
+            ),
+            "check_spec": {
+                "covers": ["REQ"],
+                "role": "challenge",
+                "preferred_method": "test_execution",
+                "intent": (
+                    "Verify the search magnifier behavior."
+                ),
+            },
+        }
+    )
+
+    namespace = cast(
+        SimpleNamespace,
+        _context(),
+    )
+    namespace.check_results = (result,)
+    namespace.finalized_check_ids = (
+        "CHK-000099",
+    )
+    context = cast(
+        PhaseBAuditContext,
+        namespace,
+    )
+
+    prompt = build_phase_b_audit_prompt(
+        context=context,
+        product_view=repository,
+    )
+
+    assert "EAI_AGAIN" in prompt
+    assert "not a product defect" in prompt
+    assert "Verify the search magnifier behavior." in prompt
+    assert '"preferred_method": "test_execution"' in prompt

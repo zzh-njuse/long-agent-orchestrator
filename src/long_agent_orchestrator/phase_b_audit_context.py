@@ -52,6 +52,9 @@ from long_agent_orchestrator.project_snapshot import (
     ProjectSnapshotManifest,
     load_project_snapshot,
 )
+from long_agent_orchestrator.requirement_contract_runtime import (
+    ParsedRequirement,
+)
 from long_agent_orchestrator.requirement_revision import (
     FrozenRequirementSource,
     load_frozen_requirement_sources,
@@ -111,6 +114,10 @@ class PhaseBAuditContext:
         VerificationEnvironmentSnapshot | None
     ) = None
 
+    parsed_requirements: tuple[
+        ParsedRequirement,
+        ...
+    ] = ()
     @property
     def finalized_check_ids(
         self,
@@ -504,6 +511,12 @@ def build_phase_b_audit_context(
         evidence=evidence,
         check_results=check_results,
         executions=executions,
+        parsed_requirements=tuple(
+            parsed_requirements[requirement_id]
+            for requirement_id in sorted(
+                parsed_requirements
+            )
+        ),
         verification_environment=(
             verification_environment
         ),

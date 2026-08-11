@@ -12,6 +12,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from long_agent_orchestrator.audit_plan import (
+    allowed_check_clause_references,
+)
 from long_agent_orchestrator.phase_b_audit_context import (
     PhaseBAuditContext,
 )
@@ -190,12 +193,35 @@ def _compact_finalized_result_index(
         for key in (
             "check_id",
             "requirement_id",
+            "origin",
             "disposition",
             "outcome",
             "related_check_ids",
         ):
             if key in payload:
                 compact[key] = payload[key]
+
+        check_spec = payload.get("check_spec")
+        if isinstance(check_spec, dict):
+            compact["check_spec"] = {
+                key: check_spec[key]
+                for key in (
+                    "covers",
+                    "role",
+                    "preferred_method",
+                    "intent",
+                )
+                if key in check_spec
+            }
+
+        if (
+            payload.get("disposition") != "executed"
+            and payload.get("disposition_reason")
+            is not None
+        ):
+            compact["disposition_reason"] = payload[
+                "disposition_reason"
+            ]
 
         projected.append(compact)
 
@@ -256,6 +282,23 @@ def _evidence_binding_index(
         projected.append(binding)
 
     return projected
+
+
+def _added_check_clause_contract(
+    context: PhaseBAuditContext,
+) -> list[dict[str, object]]:
+    """Expose Controller-authoritative Check clause references."""
+    return [
+        {
+            "requirement_id": requirement.requirement_id,
+            "allowed_check_clause_refs": (
+                allowed_check_clause_references(
+                    requirement
+                )
+            ),
+        }
+        for requirement in context.parsed_requirements
+    ]
 
 
 def _execution_facts(
@@ -409,6 +452,12 @@ def build_phase_b_audit_prompt(
         _evidence_binding_index(
             context,
             evidence_payload,
+        )
+    )
+
+    check_creation_contract_payload = (
+        _added_check_clause_contract(
+            context
         )
     )
 
@@ -636,6 +685,18 @@ def build_phase_b_audit_prompt(
         "\n"
         + _json_block(
             current_turn_protocol
+        )
+        + "\n\n"
+        "## Controller-derived Phase B added-Check clause contract\n"
+        "\n"
+        "When proposing add_check_proposals, use only clause references "
+        "listed below for that Requirement and field. Requirement IDs "
+        "are not clause references unless they literally appear in the "
+        "corresponding allowed list. Never invent numbered or derived "
+        "clause references.\n"
+        "\n"
+        + _json_block(
+            check_creation_contract_payload
         )
         + "\n\n"
         "## Authoritative Evidence for current outstanding Checks\n"
