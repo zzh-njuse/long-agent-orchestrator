@@ -32,6 +32,9 @@ from long_agent_orchestrator.controlled_execution_sandbox import (
     SandboxProviderName,
     probe_linux_namespace_sandbox,
 )
+from long_agent_orchestrator.timeouts import (
+    CONTROLLED_EXECUTION_TIMEOUT_SECONDS,
+)
 
 SandboxExecutionStatus = Literal[
     "passed",
@@ -40,7 +43,7 @@ SandboxExecutionStatus = Literal[
     "setup_error",
 ]
 
-_DEFAULT_TIMEOUT_SECONDS = 30.0
+_DEFAULT_TIMEOUT_SECONDS = CONTROLLED_EXECUTION_TIMEOUT_SECONDS
 _DEFAULT_MAX_OUTPUT_CHARACTERS = 30_000
 
 

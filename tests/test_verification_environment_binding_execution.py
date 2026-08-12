@@ -1159,3 +1159,162 @@ def test_live_missing_venv_is_environment_unavailable(
         "project_dependency_unavailable",
         "execution_policy_unavailable",
     }
+
+
+def test_playwright_browser_cache_is_projected_into_sandbox_default_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Host browser discovery must produce a realizable sandbox binding."""
+    import shutil
+
+    from long_agent_orchestrator.verification_environment_capabilities import (
+        classify_execution_environment,
+        discover_verification_environment,
+    )
+
+    if shutil.which("node") is None or shutil.which("npx") is None:
+        pytest.skip("Node/npx unavailable")
+
+    repository = tmp_path / "browser-repository"
+    task_directory = tmp_path / "task"
+    home = tmp_path / "home"
+
+    repository.mkdir()
+    task_directory.mkdir()
+
+    (
+        repository
+        / "node_modules"
+        / "playwright"
+    ).mkdir(
+        parents=True
+    )
+
+    browser = (
+        home
+        / ".cache"
+        / "ms-playwright"
+        / "chromium-1234"
+        / "chrome-linux64"
+        / "chrome"
+    )
+
+    browser.parent.mkdir(
+        parents=True
+    )
+
+    browser.write_text(
+        "#!/bin/sh\nexit 0\n",
+        encoding="utf-8",
+    )
+
+    browser.chmod(0o755)
+
+    monkeypatch.setenv(
+        "HOME",
+        str(home),
+    )
+    monkeypatch.delenv(
+        "PLAYWRIGHT_BROWSERS_PATH",
+        raising=False,
+    )
+
+    snapshot = discover_verification_environment(
+        repository,
+        task_directory=task_directory,
+    )
+
+    assert snapshot.available(
+        "browser_execution"
+    )
+
+    decision = classify_execution_environment(
+        argv=(
+            "npx",
+            "playwright",
+            "test",
+        ),
+        snapshot=snapshot,
+        repository_path=repository,
+    )
+
+    assert decision.available
+
+    browser_bindings = [
+        binding
+        for binding in decision.bindings
+        if binding.kind
+        == "playwright_browser_cache"
+    ]
+
+    assert len(browser_bindings) == 1
+
+    binding = browser_bindings[0]
+
+    assert binding.source_path == str(
+        (
+            home
+            / ".cache"
+            / "ms-playwright"
+        ).resolve()
+    )
+    assert binding.target_path == (
+        "/tmp/.cache/ms-playwright"
+    )
+    assert binding.structural_digest is not None
+    assert binding.structural_digest.startswith(
+        "sha256:"
+    )
+
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="linux namespace sandbox requires POSIX",
+)
+def test_live_playwright_browser_cache_read_only_binding_is_visible(
+    tmp_path: Path,
+) -> None:
+    """The browser-cache target must exist inside the real sandbox."""
+    from long_agent_orchestrator.controlled_execution_launcher import (
+        SandboxReadOnlyBindMount,
+        run_linux_namespace_command,
+    )
+
+    _require_live_provider()
+
+    workspace = tmp_path / "workspace"
+    cache = tmp_path / "ms-playwright"
+
+    workspace.mkdir()
+    cache.mkdir()
+
+    marker = cache / "browser-cache-marker"
+    marker.write_text(
+        "present\n",
+        encoding="utf-8",
+    )
+
+    result = run_linux_namespace_command(
+        workspace=workspace,
+        argv=(
+            "/usr/bin/test",
+            "-r",
+            (
+                "/tmp/.cache/ms-playwright/"
+                "browser-cache-marker"
+            ),
+        ),
+        timeout_seconds=5.0,
+        read_only_binds=(
+            SandboxReadOnlyBindMount(
+                source=cache,
+                target=(
+                    "/tmp/.cache/ms-playwright"
+                ),
+            ),
+        ),
+    )
+
+    assert result.status == "passed"
+    assert result.exit_code == 0

@@ -102,6 +102,7 @@ EnvironmentBindingKind = Literal[
     "node_dependency_surface",
     "python_project_environment",
     "python_interpreter_tree",
+    "playwright_browser_cache",
 ]
 
 _MAX_STRUCTUREURAL_DIGEST_ENTRIES = 100_000
@@ -1112,6 +1113,68 @@ def _node_modules_binding(
     )
 
 
+def _playwright_browser_cache_binding(
+    snapshot: VerificationEnvironmentSnapshot,
+) -> EnvironmentBinding | None:
+    """Project the verified Playwright browser cache into the sandbox.
+
+    Browser discovery runs on the Controller host, while the controlled
+    execution worker intentionally uses HOME=/tmp. A discovered browser is
+    therefore usable in the sandbox only when its verified Playwright cache is
+    explicitly exposed at Playwright's sandbox-default cache location.
+
+    The cache is verification-environment state and is mounted read-only.
+    """
+    entry = snapshot.capability(
+        "browser_execution"
+    )
+
+    if (
+        entry is None
+        or not entry.available
+        or entry.executable_path is None
+    ):
+        return None
+
+    try:
+        executable = Path(
+            entry.executable_path
+        ).resolve(strict=True)
+    except (FileNotFoundError, OSError):
+        return None
+
+    for candidate_root in browser_cache_directories():
+        try:
+            resolved_root = candidate_root.resolve(
+                strict=True
+            )
+        except (FileNotFoundError, OSError):
+            continue
+
+        if not resolved_root.is_dir():
+            continue
+
+        try:
+            executable.relative_to(
+                resolved_root
+            )
+        except ValueError:
+            continue
+
+        digest, _count = structural_directory_digest(
+            resolved_root
+        )
+
+        return EnvironmentBinding(
+            kind="playwright_browser_cache",
+            source_path=str(resolved_root),
+            target_path="/tmp/.cache/ms-playwright",
+            structural_digest=digest,
+        )
+
+    return None
+
+
 def _argv_references_playwright(
     argv: Sequence[str],
 ) -> bool:
@@ -1515,6 +1578,36 @@ def classify_execution_environment(
                 and browser_entry.reason is not None
                 else "browser capability is unavailable"
             ),
+        )
+
+    if needs_browser:
+        browser_binding = (
+            _playwright_browser_cache_binding(
+                snapshot
+            )
+        )
+
+        if browser_binding is None:
+            return ExecutionEnvironmentDecision(
+                available=False,
+                classification="browser_unavailable",
+                required_capability=(
+                    "sandbox-realizable browser execution"
+                ),
+                missing_capability=(
+                    "verified Playwright browser cache binding"
+                ),
+                reason=(
+                    "browser_execution was discovered on the "
+                    "Controller host, but the verified browser "
+                    "executable is not contained in a Playwright "
+                    "browser cache that can be projected into the "
+                    "controlled-execution sandbox"
+                ),
+            )
+
+        bindings.append(
+            browser_binding
         )
 
     return ExecutionEnvironmentDecision(

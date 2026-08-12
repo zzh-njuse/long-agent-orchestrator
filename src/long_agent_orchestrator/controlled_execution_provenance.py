@@ -148,6 +148,7 @@ ExecutionEnvironmentBindingKind = Literal[
     "node_dependency_surface",
     "python_project_environment",
     "python_interpreter_tree",
+    "playwright_browser_cache",
 ]
 
 

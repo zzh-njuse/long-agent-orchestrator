@@ -87,6 +87,9 @@ from long_agent_orchestrator.phase_b_protocol import (
 from long_agent_orchestrator.requirement_state import (
     load_requirement_state,
 )
+from long_agent_orchestrator.timeouts import (
+    CONTROLLED_EXECUTION_TIMEOUT_SECONDS,
+)
 from long_agent_orchestrator.verification_environment_capabilities import (
     EnvironmentBinding,
     VerificationEnvironmentUnavailableClassification,
@@ -102,7 +105,7 @@ ControlledExecutionOutcome = (
     | EnvironmentUnavailableExecutionDocument
 )
 
-_DEFAULT_TIMEOUT_SECONDS = 30.0
+_DEFAULT_TIMEOUT_SECONDS = CONTROLLED_EXECUTION_TIMEOUT_SECONDS
 _DEFAULT_MAX_OUTPUT_CHARACTERS = 30_000
 
 
