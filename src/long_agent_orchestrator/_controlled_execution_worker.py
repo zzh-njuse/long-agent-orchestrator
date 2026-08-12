@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import fcntl
 import os
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -88,6 +91,71 @@ def _copy_runtime_configuration(
         copy_function=(shutil.copyfile),
         dirs_exist_ok=True,
     )
+
+
+def _write_sandbox_name_service_configuration(
+    root: Path,
+) -> None:
+    """Write deterministic local-only localhost resolution for the chroot."""
+
+    etc = root / "etc"
+    etc.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    (etc / "hosts").write_text(
+        "127.0.0.1 localhost\n"
+        "::1 localhost ip6-localhost ip6-loopback\n",
+        encoding="utf-8",
+    )
+    (etc / "hosts").chmod(0o644)
+
+    (etc / "nsswitch.conf").write_text(
+        "hosts: files\n",
+        encoding="utf-8",
+    )
+    (etc / "nsswitch.conf").chmod(0o644)
+
+
+def _enable_loopback_interface() -> None:
+    """Bring up ``lo`` in the isolated network namespace or fail closed."""
+
+    siocgifflags = 0x8913
+    siocsifflags = 0x8914
+    iff_up = 0x1
+
+    with socket.socket(
+        socket.AF_INET,
+        socket.SOCK_DGRAM,
+    ) as control_socket:
+        request = struct.pack(
+            "16sH14x",
+            b"lo",
+            0,
+        )
+        response = fcntl.ioctl(
+            control_socket.fileno(),
+            siocgifflags,
+            request,
+        )
+        _, flags = struct.unpack(
+            "16sH14x",
+            response,
+        )
+
+        if flags & iff_up:
+            return
+
+        fcntl.ioctl(
+            control_socket.fileno(),
+            siocsifflags,
+            struct.pack(
+                "16sH14x",
+                b"lo",
+                flags | iff_up,
+            ),
+        )
 
 
 def _mount_runtime_tree(
@@ -416,6 +484,8 @@ def _construct_filesystem(
 
     _copy_runtime_configuration(root)
 
+    _write_sandbox_name_service_configuration(root)
+
     _mount_devices(root)
 
     sandbox_workspace = root / "workspace"
@@ -688,6 +758,8 @@ def main() -> int:
                 copy_on_write_bindings
             ),
         )
+
+        _enable_loopback_interface()
 
         os.chroot(root)
 

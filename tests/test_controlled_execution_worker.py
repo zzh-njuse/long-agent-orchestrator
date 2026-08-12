@@ -216,3 +216,21 @@ def test_generic_worker_setup_error_remains_setup_error(
 
     assert result.status == "setup_error"
     assert result.exit_code == 125
+
+
+def test_runtime_configuration_writes_localhost_only_name_service(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+
+    worker._copy_runtime_configuration(root)
+    worker._write_sandbox_name_service_configuration(root)
+
+    assert (root / "etc" / "hosts").read_text(encoding="utf-8") == (
+        "127.0.0.1 localhost\n"
+        "::1 localhost ip6-localhost ip6-loopback\n"
+    )
+    assert (root / "etc" / "nsswitch.conf").read_text(
+        encoding="utf-8"
+    ) == "hosts: files\n"
+    assert not (root / "etc" / "resolv.conf").exists()

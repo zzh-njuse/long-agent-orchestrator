@@ -830,6 +830,7 @@ def _permitted_command_runtime_capability() -> VerificationCapability:
             "policy=system_runtime_v1+"
             "environment_binding_v1;"
             "provider=linux_namespace_v1;"
+            "network=isolated_loopback_v1;"
             f"path={SANDBOX_EXECUTABLE_PATH}"
         ),
     )

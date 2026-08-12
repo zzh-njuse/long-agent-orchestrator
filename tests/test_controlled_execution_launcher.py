@@ -148,6 +148,60 @@ def _require_live_provider() -> None:
     os.name != "posix",
     reason=("linux namespace sandbox requires POSIX"),
 )
+def test_live_sandbox_supports_isolated_localhost_round_trip(
+    tmp_path: Path,
+) -> None:
+    _require_live_provider()
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    code = """
+import socket
+
+addresses = socket.getaddrinfo(
+    "localhost",
+    0,
+    family=socket.AF_INET,
+    type=socket.SOCK_STREAM,
+)
+assert any(address[4][0] == "127.0.0.1" for address in addresses)
+
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.bind(("127.0.0.1", 0))
+server.listen(1)
+port = server.getsockname()[1]
+
+client = socket.create_connection(("localhost", port), timeout=2)
+peer, _ = server.accept()
+client.sendall(b"request")
+assert peer.recv(7) == b"request"
+peer.sendall(b"response")
+assert client.recv(8) == b"response"
+peer.close()
+client.close()
+server.close()
+print("localhost_round_trip=True")
+"""
+
+    result = run_linux_namespace_command(
+        workspace=workspace,
+        argv=(
+            "/usr/bin/python3",
+            "-c",
+            code,
+        ),
+    )
+
+    assert result.status == "passed"
+    assert result.exit_code == 0
+    assert "localhost_round_trip=True" in result.stdout
+
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason=("linux namespace sandbox requires POSIX"),
+)
 def test_live_sandbox_has_expected_isolation(
     tmp_path: Path,
 ) -> None:
