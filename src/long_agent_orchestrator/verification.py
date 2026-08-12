@@ -11,7 +11,7 @@ from typing import Literal, cast
 
 from long_agent_orchestrator.task_state import PlanStep, TaskState
 
-_COMMAND_TIMEOUT_SECONDS = 300.0
+_COMMAND_TIMEOUT_SECONDS = 900.0
 _MAX_OUTPUT_CHARACTERS = 4000
 _VERIFICATION_RESULT_FILENAME = "verification-result.json"
 
