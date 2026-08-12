@@ -282,6 +282,8 @@ class _FakeInvocation:
             object | None
         ) = None,
         success: bool = True,
+        terminal_reason: str | None = None,
+        failure_kind: str | None = None,
     ) -> None:
         self.runtime = (
             SimpleNamespace(
@@ -301,7 +303,8 @@ class _FakeInvocation:
         )
 
         self.success = success
-
+        self.terminal_reason = terminal_reason
+        self.failure_kind = failure_kind
         self.calls: list[
             dict[str, object]
         ] = []
@@ -332,9 +335,12 @@ class _FakeInvocation:
                             terminal_reason=(
                                 None
                                 if self.success
-                                else "failed"
+                                else (
+                                    self.terminal_reason
+                                    or "failed"
+                                )
                             ),
-                            failure_kind=None,
+                            failure_kind=self.failure_kind,
                             structured_output=(
                                 self.structured_output
                             ),
@@ -804,6 +810,38 @@ def test_model_failure_cleans_without_validation_or_persistence(
     assert events == [
         "cleanup",
     ]
+
+
+def test_model_context_limit_failure_reports_failure_kind_first(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    fake = _FakeInvocation(
+        tmp_path=tmp_path,
+        structured_output=None,
+        success=False,
+        terminal_reason="api_error",
+        failure_kind="context_limit",
+    )
+    _install_success_dependencies(
+        monkeypatch,
+        tmp_path,
+    )
+    with pytest.raises(
+        PhaseBFinalVerdictInvocationError,
+        match=(
+            r"context_limit \(terminal_reason=api_error\)"
+        ),
+    ):
+        _service(
+            fake
+        ).run(
+            orchestration=(
+                _terminal_orchestration()
+            ),
+            audit_cycle=1,
+            max_turns=5,
+        )
 
 
 def test_missing_structured_output_cleans_without_application(

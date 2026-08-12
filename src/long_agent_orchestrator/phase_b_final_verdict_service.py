@@ -331,13 +331,24 @@ class PhaseBFinalVerdictService:
             )
 
             if not model_result.success:
-                reason = (
-                    model_result
-                    .terminal_reason
-                    or model_result
-                    .failure_kind
-                    or "unknown_failure"
-                )
+                failure_kind = model_result.failure_kind
+                terminal_reason = model_result.terminal_reason
+
+                if (
+                    failure_kind is not None
+                    and terminal_reason is not None
+                    and failure_kind != terminal_reason
+                ):
+                    reason = (
+                        f"{failure_kind} "
+                        f"(terminal_reason={terminal_reason})"
+                    )
+                else:
+                    reason = (
+                        failure_kind
+                        or terminal_reason
+                        or "unknown_failure"
+                    )
 
                 raise PhaseBFinalVerdictInvocationError(
                     "final Task Auditor invocation "

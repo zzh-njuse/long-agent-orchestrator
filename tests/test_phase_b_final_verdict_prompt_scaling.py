@@ -71,6 +71,11 @@ class _Snapshot:
 
 def _context(
     file_count: int,
+    *,
+    executions: tuple[
+        _Dumpable,
+        ...
+    ] = (),
 ) -> PhaseBAuditContext:
     return cast(
         PhaseBAuditContext,
@@ -93,7 +98,7 @@ def _context(
             added_checks=(),
             evidence=(),
             check_results=(),
-            executions=(),
+            executions=executions,
         ),
     )
 
@@ -116,3 +121,45 @@ def test_final_verdict_snapshot_projection_is_constant_size() -> None:
     assert '"files":' not in large
 
     assert len(large) - len(small) < 32
+
+
+def test_final_verdict_execution_projection_omits_raw_output() -> None:
+    execution_facts = {
+        "execution_id": "EXEC-000001",
+        "requirement_id": "REQ-001",
+        "check_id": "CHK-000001",
+        "requested_method": "command",
+        "candidate_request": "uv run pytest -q",
+        "actual_argv": ["uv", "run", "pytest", "-q"],
+        "status": "executed",
+        "exit_code": 0,
+        "duration_seconds": 1.25,
+    }
+    small = build_phase_b_final_verdict_prompt(
+        context=_context(
+            1,
+            executions=(_Dumpable(execution_facts),),
+        )
+    )
+    stdout_sentinel = "STDOUT-SENTINEL-" + ("x" * 500_000)
+    stderr_sentinel = "STDERR-SENTINEL-" + ("y" * 500_000)
+    large = build_phase_b_final_verdict_prompt(
+        context=_context(
+            1,
+            executions=(
+                _Dumpable(
+                    {
+                        **execution_facts,
+                        "stdout": stdout_sentinel,
+                        "stderr": stderr_sentinel,
+                    }
+                ),
+            ),
+        )
+    )
+    assert "STDOUT-SENTINEL-" not in large
+    assert "STDERR-SENTINEL-" not in large
+    assert '"execution_id": "EXEC-000001"' in large
+    assert '"check_id": "CHK-000001"' in large
+    assert '"exit_code": 0' in large
+    assert len(large) == len(small)

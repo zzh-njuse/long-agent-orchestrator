@@ -63,6 +63,62 @@ def _model_payloads(
     return payloads
 
 
+def _compact_execution_payloads(
+    values: tuple[
+        object,
+        ...
+    ],
+) -> list[
+    dict[
+        str,
+        object,
+    ]
+]:
+    """Project executions for the final prompt without raw command output.
+
+    Controlled execution provenance remains authoritative on disk. This is a
+    deliberately bounded prompt-only view: raw stdout and stderr are omitted
+    because repeated test output is not semantic audit evidence and can make
+    the final auditor invocation exceed its context limit.
+    """
+
+    required_fields = (
+        "execution_id",
+        "requirement_id",
+        "check_id",
+        "requested_method",
+        "candidate_request",
+        "actual_argv",
+        "status",
+        "exit_code",
+        "duration_seconds",
+    )
+
+    payloads = _model_payloads(
+        values
+    )
+    compact_payloads: list[
+        dict[
+            str,
+            object,
+        ]
+    ] = []
+
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            raise TypeError(
+                "Controlled execution payload must be an object"
+            )
+
+        compact_payloads.append(
+            {
+                field: payload[field]
+                for field in required_fields
+            }
+        )
+
+    return compact_payloads
+
 def build_phase_b_final_verdict_prompt(
     *,
     context: PhaseBAuditContext,
@@ -194,11 +250,9 @@ def build_phase_b_final_verdict_prompt(
         )
     )
 
-    executions = (
-        _model_payloads(
-            tuple(
-                context.executions
-            )
+    executions = _compact_execution_payloads(
+        tuple(
+            context.executions
         )
     )
 
@@ -243,7 +297,7 @@ def build_phase_b_final_verdict_prompt(
         "\n"
         "Existing Evidence and Check Results are authoritative audit artifacts "
         "for this exact Requirement Revision, Project Snapshot, and Audit "
-        "Cycle. Raw controlled-execution records are factual machine output "
+        "Cycle. Compact controlled-execution facts are factual machine output "
         "and must not be treated as semantic Requirement satisfaction by "
         "themselves.\n"
         "\n"
@@ -341,7 +395,7 @@ def build_phase_b_final_verdict_prompt(
             check_results
         )
         + "\n\n"
-        "## Controlled execution raw facts\n"
+        "## Controlled execution compact facts\n"
         "\n"
         + _json_block(
             executions
