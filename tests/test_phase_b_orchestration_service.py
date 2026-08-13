@@ -989,6 +989,22 @@ def test_preflight_invalid_turn_uses_structured_protocol_correction(
         in fake.feedback[1]
     )
     assert "CHK-000001" in fake.feedback[1]
+    assert (
+        "Rejected candidate turn "
+        "(non-authoritative)"
+        in fake.feedback[1]
+    )
+    assert '"phase_complete":true' in fake.feedback[1]
+    assert (
+        "Controller rejected the candidate "
+        "atomically"
+        in fake.feedback[1]
+    )
+    assert (
+        "Controller has chosen a semantic "
+        "repair for you"
+        in fake.feedback[1]
+    )
 
     assert events == [
         "auditor",

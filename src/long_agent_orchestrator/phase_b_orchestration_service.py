@@ -413,6 +413,10 @@ class PhaseBOrchestrationService:
                 >= max_interactions
             )
 
+            rejected_candidate_payload: (
+                str | None
+            ) = None
+
             try:
                 turn_result = (
                     self.auditor_turn_service
@@ -437,6 +441,12 @@ class PhaseBOrchestrationService:
                 turn = (
                     turn_result
                     .candidate_turn
+                )
+
+                rejected_candidate_payload = (
+                    turn.model_dump_json(
+                        exclude_none=True,
+                    )
                 )
 
                 preflight = (
@@ -515,6 +525,34 @@ class PhaseBOrchestrationService:
                         exc
                     )
                 )
+
+                if (
+                    rejected_candidate_payload
+                    is not None
+                ):
+                    protocol_correction_feedback += (
+                        "\n\n"
+                        "## Rejected candidate turn "
+                        "(non-authoritative)\n"
+                        + rejected_candidate_payload
+                        + "\n\n"
+                        "The Controller rejected the candidate "
+                        "atomically before Phase B persistence. "
+                        "None of its actions or candidate-only "
+                        "identities became authoritative. Use the "
+                        "rejected candidate only as repair context "
+                        "for the fresh turn. Re-evaluate the "
+                        "validator issues above and produce a new "
+                        "complete candidate that satisfies the "
+                        "current authoritative state and protocol. "
+                        "Actions not implicated by the reported "
+                        "issues may be reconstructed or re-submitted "
+                        "when they remain valid; actions implicated "
+                        "by an issue must be independently corrected "
+                        "or omitted by the Auditor. Do not assume "
+                        "that the Controller has chosen a semantic "
+                        "repair for you."
+                    )
 
                 continue
 
