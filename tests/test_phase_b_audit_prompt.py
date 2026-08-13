@@ -799,3 +799,49 @@ def test_phase_b_prompt_splits_incompatible_verification_provenance(
         "superseded or redundant"
         in prompt
     )
+
+
+def test_phase_b_prompt_requires_exact_execution_request_check_binding(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    prompt = build_phase_b_audit_prompt(
+        context=_context(),
+        product_view=repository,
+    )
+
+    assert (
+        "Every execution_request.check_id is a "
+        "permanent provenance binding"
+        in prompt
+    )
+    assert (
+        "request and argv must faithfully verify "
+        "that exact Check"
+        in prompt
+    )
+    assert (
+        "only for that same authoritative Check"
+        in prompt
+    )
+    assert (
+        "separate execution requests for the exact "
+        "Checks"
+        in prompt
+    )
+    assert (
+        "even when their argv are identical or "
+        "overlapping"
+        in prompt
+    )
+    assert (
+        "Never bind an execution to one Check"
+        in prompt
+    )
+    assert (
+        "reuse that EXEC for a sibling or otherwise "
+        "different Check"
+        in prompt
+    )
