@@ -64,6 +64,10 @@ from long_agent_orchestrator.phase_b_check_registry import (
     list_phase_b_added_checks,
 )
 from long_agent_orchestrator.phase_b_protocol import (
+    PHASE_B_MAX_ADD_CHECK_PROPOSALS,
+    PHASE_B_MAX_CHECK_RESULT_PROPOSALS,
+    PHASE_B_MAX_EXECUTION_REQUESTS,
+    PHASE_B_MAX_OBSERVATIONS,
     CandidateCheckResultProposal,
     CandidateControlledExecutionRequest,
     CandidatePhaseBAddedCheck,
@@ -118,6 +122,7 @@ PhaseBPreflightIssueType = Literal[
     "evidence_revision_mismatch",
     "evidence_snapshot_mismatch",
     "evidence_execution_mismatch",
+    "batch_limit_exceeded",
 ]
 
 
@@ -1046,6 +1051,53 @@ def preflight_phase_b_turn(
     issues: list[
         PhaseBPreflightIssue
     ] = []
+
+    def reject_oversized_batch(
+        *,
+        action_kind: PhaseBPreflightActionKind,
+        size: int,
+        limit: int,
+    ) -> None:
+        if size <= limit:
+            return
+
+        issues.append(
+            PhaseBPreflightIssue(
+                action_kind=action_kind,
+                action_index=limit + 1,
+                type="batch_limit_exceeded",
+                detail=(
+                    f"{action_kind} batch contains "
+                    f"{size} items; maximum is {limit}"
+                ),
+            )
+        )
+
+    reject_oversized_batch(
+        action_kind="add_check_proposal",
+        size=len(turn.add_check_proposals),
+        limit=PHASE_B_MAX_ADD_CHECK_PROPOSALS,
+    )
+    reject_oversized_batch(
+        action_kind="observation",
+        size=len(turn.observations),
+        limit=PHASE_B_MAX_OBSERVATIONS,
+    )
+    reject_oversized_batch(
+        action_kind="execution_request",
+        size=len(turn.execution_requests),
+        limit=PHASE_B_MAX_EXECUTION_REQUESTS,
+    )
+    reject_oversized_batch(
+        action_kind="check_result_proposal",
+        size=len(turn.check_result_proposals),
+        limit=PHASE_B_MAX_CHECK_RESULT_PROPOSALS,
+    )
+
+    if issues:
+        raise PhaseBPreflightValidationError(
+            tuple(issues)
+        )
 
     validated_added_checks: list[
         CandidatePhaseBAddedCheck

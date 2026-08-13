@@ -1087,3 +1087,28 @@ def test_provider_schema_bounds_phase_b_action_batches() -> None:
         properties["check_result_proposals"]["maxItems"]
         == 10
     )
+
+def test_local_candidate_parser_preserves_legacy_oversized_batch_compatibility(
+) -> None:
+    observation = {
+        "check_id": "CHK-000001",
+        "evidence_type": "static_inspection",
+        "result": "supports",
+        "summary": "Historical static inspection evidence.",
+        "artifacts": [
+            "src/example.py",
+        ],
+    }
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                observation
+                for _ in range(19)
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    assert len(turn.observations) == 19

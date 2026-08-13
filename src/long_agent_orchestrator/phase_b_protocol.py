@@ -576,34 +576,22 @@ class CandidatePhaseBTurn(
     add_check_proposals: tuple[
         CandidatePhaseBAddedCheck,
         ...
-    ] = Field(
-        default=(),
-        max_length=2,
-    )
+    ] = ()
 
     observations: tuple[
         CandidateTaskAuditorObservation,
         ...
-    ] = Field(
-        default=(),
-        max_length=8,
-    )
+    ] = ()
 
     execution_requests: tuple[
         CandidateControlledExecutionRequest,
         ...
-    ] = Field(
-        default=(),
-        max_length=4,
-    )
+    ] = ()
 
     check_result_proposals: tuple[
         CandidateCheckResultProposal,
         ...
-    ] = Field(
-        default=(),
-        max_length=10,
-    )
+    ] = ()
 
     phase_complete: bool = False
 
@@ -622,6 +610,12 @@ class CandidatePhaseBTurn(
 
         return value
 
+
+
+PHASE_B_MAX_ADD_CHECK_PROPOSALS = 2
+PHASE_B_MAX_OBSERVATIONS = 8
+PHASE_B_MAX_EXECUTION_REQUESTS = 4
+PHASE_B_MAX_CHECK_RESULT_PROPOSALS = 10
 
 
 _PROVIDER_NONBLANK_PATTERN = r"\S"
@@ -835,6 +829,39 @@ def candidate_phase_b_turn_json_schema(
         context="CandidatePhaseBTurn",
     )
     root_version["const"] = SCHEMA_VERSION
+
+    for field_name, max_items in (
+        (
+            "add_check_proposals",
+            PHASE_B_MAX_ADD_CHECK_PROPOSALS,
+        ),
+        (
+            "observations",
+            PHASE_B_MAX_OBSERVATIONS,
+        ),
+        (
+            "execution_requests",
+            PHASE_B_MAX_EXECUTION_REQUESTS,
+        ),
+        (
+            "check_result_proposals",
+            PHASE_B_MAX_CHECK_RESULT_PROPOSALS,
+        ),
+    ):
+        field_schema = _provider_property(
+            schema,
+            field_name,
+            context="CandidatePhaseBTurn",
+        )
+
+        if field_schema.get("type") != "array":
+            raise RuntimeError(
+                "unexpected Phase B provider "
+                "array schema at "
+                f"CandidatePhaseBTurn.{field_name}"
+            )
+
+        field_schema["maxItems"] = max_items
 
     for (
         model_name,

@@ -2062,3 +2062,55 @@ def test_candidate_cross_field_semantics_are_preflighted(
         issue.type
         for issue in exc_info.value.issues
     }
+
+def test_preflight_rejects_new_observation_batch_above_runtime_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task, _ = _install_runtime(
+        monkeypatch,
+        tmp_path,
+    )
+
+    observation = {
+        "check_id": "CHK-000001",
+        "evidence_type": "static_inspection",
+        "result": "supports",
+        "summary": "Current static inspection evidence.",
+        "artifacts": [
+            "src/example.py",
+        ],
+    }
+
+    turn = parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "observations": [
+                observation
+                for _ in range(9)
+            ],
+            "phase_complete": False,
+        }
+    )
+
+    with pytest.raises(
+        PhaseBPreflightValidationError,
+    ) as exc_info:
+        preflight_phase_b_turn(
+            repository_path=repository,
+            task_directory=task,
+            audit_cycle=1,
+            expected_task_id="task-1",
+            turn=turn,
+        )
+
+    assert len(exc_info.value.issues) == 1
+
+    issue = exc_info.value.issues[0]
+
+    assert issue.type == "batch_limit_exceeded"
+    assert issue.action_kind == "observation"
+    assert issue.action_index == 9
+    assert issue.detail is not None
+    assert "9 items" in issue.detail
+    assert "maximum is 8" in issue.detail
