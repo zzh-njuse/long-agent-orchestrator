@@ -630,6 +630,7 @@ def test_interaction_limit_fails_closed_after_committed_nonterminal_turns(
         turns=[
             _nonterminal_turn(),
             _nonterminal_turn(),
+            _nonterminal_turn(),
         ],
         events=events,
     )
@@ -656,6 +657,10 @@ def test_interaction_limit_fails_closed_after_committed_nonterminal_turns(
             1,
             11,
         ),
+        (
+            1,
+            11,
+        ),
     ]
 
     assert events == [
@@ -667,6 +672,8 @@ def test_interaction_limit_fails_closed_after_committed_nonterminal_turns(
         "preflight",
         "intent",
         "reconcile:PBTXN-000002",
+        "auditor",
+        "preflight",
     ]
 
 
@@ -1083,7 +1090,7 @@ def test_phase_b_protocol_budget_exhaustion_is_structured(
     assert record.phase_b_protocol_corrections == 3
 
 
-def test_protocol_corrections_still_consume_interaction_limit(
+def test_protocol_corrections_do_not_consume_committed_interaction_limit(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1112,6 +1119,9 @@ def test_protocol_corrections_still_consume_interaction_limit(
             PhaseBAuditorTurnProtocolError(
                 "invalid candidate 2"
             ),
+            _nonterminal_turn(),
+            _nonterminal_turn(),
+            _nonterminal_turn(),
         ],
         events=events,
     )
@@ -1131,13 +1141,24 @@ def test_protocol_corrections_still_consume_interaction_limit(
     assert fake.feedback == [
         None,
         "invalid candidate 1",
+        "invalid candidate 2",
+        None,
+        None,
     ]
 
-    # Both allowed interactions were consumed by rejected
-    # Auditor turns; neither reached Controller persistence.
     assert events == [
         "auditor",
         "auditor",
+        "auditor",
+        "preflight",
+        "intent",
+        "reconcile:PBTXN-000001",
+        "auditor",
+        "preflight",
+        "intent",
+        "reconcile:PBTXN-000002",
+        "auditor",
+        "preflight",
     ]
 
     record = load_protocol_correction_record(

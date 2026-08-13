@@ -576,22 +576,34 @@ class CandidatePhaseBTurn(
     add_check_proposals: tuple[
         CandidatePhaseBAddedCheck,
         ...
-    ] = ()
+    ] = Field(
+        default=(),
+        max_length=2,
+    )
 
     observations: tuple[
         CandidateTaskAuditorObservation,
         ...
-    ] = ()
+    ] = Field(
+        default=(),
+        max_length=8,
+    )
 
     execution_requests: tuple[
         CandidateControlledExecutionRequest,
         ...
-    ] = ()
+    ] = Field(
+        default=(),
+        max_length=4,
+    )
 
     check_result_proposals: tuple[
         CandidateCheckResultProposal,
         ...
-    ] = ()
+    ] = Field(
+        default=(),
+        max_length=10,
+    )
 
     phase_complete: bool = False
 

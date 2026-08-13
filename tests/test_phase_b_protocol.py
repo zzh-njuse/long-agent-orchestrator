@@ -1060,3 +1060,30 @@ def test_provider_schema_exposes_local_structural_constraints(
             ).get("pattern")
             == r"\S"
         )
+
+
+
+def test_provider_schema_bounds_phase_b_action_batches() -> None:
+    from long_agent_orchestrator.phase_b_protocol import (
+        candidate_phase_b_turn_json_schema,
+    )
+
+    schema = candidate_phase_b_turn_json_schema()
+    properties = schema["properties"]
+
+    assert (
+        properties["add_check_proposals"]["maxItems"]
+        == 2
+    )
+    assert (
+        properties["observations"]["maxItems"]
+        == 8
+    )
+    assert (
+        properties["execution_requests"]["maxItems"]
+        == 4
+    )
+    assert (
+        properties["check_result_proposals"]["maxItems"]
+        == 10
+    )

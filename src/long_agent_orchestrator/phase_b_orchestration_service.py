@@ -405,11 +405,14 @@ class PhaseBOrchestrationService:
         ] = []
 
         protocol_correction_feedback: str | None = None
+        committed_nonterminal_count = 0
 
-        for interaction_number in range(
-            1,
-            max_interactions + 1,
-        ):
+        while True:
+            terminal_grace = (
+                committed_nonterminal_count
+                >= max_interactions
+            )
+
             try:
                 turn_result = (
                     self.auditor_turn_service
@@ -517,6 +520,19 @@ class PhaseBOrchestrationService:
 
             protocol_correction_feedback = None
 
+            if (
+                terminal_grace
+                and not turn.phase_complete
+            ):
+                raise PhaseBInteractionLimitError(
+                    "Phase B exceeded its committed "
+                    "non-terminal interaction limit "
+                    "without an action-free "
+                    "phase_complete=true terminal "
+                    "grace turn: "
+                    f"{max_interactions}"
+                )
+
             intent = (
                 create_phase_b_transaction_intent(
                     repository_path=(
@@ -583,7 +599,8 @@ class PhaseBOrchestrationService:
                             True
                         ),
                         interaction_count=(
-                            interaction_number
+                            committed_nonterminal_count
+                            + 1
                         ),
                         recovered_transaction_ids=(
                             recovered_transaction_ids
@@ -597,9 +614,4 @@ class PhaseBOrchestrationService:
                     )
                 )
 
-        raise PhaseBInteractionLimitError(
-            "Phase B exceeded its interaction "
-            "limit without an action-free "
-            "phase_complete=true turn: "
-            f"{max_interactions}"
-        )
+            committed_nonterminal_count += 1
