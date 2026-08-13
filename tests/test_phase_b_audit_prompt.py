@@ -722,3 +722,37 @@ def test_compact_finalized_result_preserves_nonexecuted_semantics(
     assert "not a product defect" in prompt
     assert "Verify the search magnifier behavior." in prompt
     assert '"preferred_method": "test_execution"' in prompt
+
+
+def test_phase_b_prompt_requires_direct_structured_output_root(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    prompt = build_phase_b_audit_prompt(
+        context=_context(),
+        product_view=repository,
+    )
+
+    assert (
+        "pass the Phase B candidate object "
+        "directly as the tool-input root"
+        in prompt
+    )
+    assert (
+        "schema_version"
+        in prompt
+    )
+    assert (
+        "must be root-level fields"
+        in prompt
+    )
+    assert (
+        "Never wrap the candidate inside value"
+        in prompt
+    )
+    assert (
+        "input, output, result, data, payload"
+        in prompt
+    )
