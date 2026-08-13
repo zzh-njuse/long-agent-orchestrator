@@ -756,3 +756,46 @@ def test_phase_b_prompt_requires_direct_structured_output_root(
         "input, output, result, data, payload"
         in prompt
     )
+
+
+def test_phase_b_prompt_splits_incompatible_verification_provenance(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    prompt = build_phase_b_audit_prompt(
+        context=_context(),
+        product_view=repository,
+    )
+
+    assert (
+        "A frozen Phase A Check can be too coarse "
+        "for one legal Check Result."
+        in prompt
+    )
+    assert (
+        "a mixture of static-inspection and "
+        "controlled-execution Evidence"
+        in prompt
+    )
+    assert (
+        "separate Phase B-added Checks, one per "
+        "atomic verification action"
+        in prompt
+    )
+    assert (
+        "do not weaken, bypass, or work around "
+        "the Evidence binding contract"
+        in prompt
+    )
+    assert (
+        "do not mix static-inspection Evidence "
+        "into an execution-bound Result"
+        in prompt
+    )
+    assert (
+        "finalize the coarse original Check as "
+        "superseded or redundant"
+        in prompt
+    )
