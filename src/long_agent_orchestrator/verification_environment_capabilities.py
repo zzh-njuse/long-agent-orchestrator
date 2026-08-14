@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
@@ -1187,6 +1188,228 @@ def _argv_references_playwright(
     return False
 
 
+def _is_npm_executable(argument: str) -> bool:
+    """Return whether one argv token mechanically names npm."""
+    return Path(argument).name.lower() in {
+        "npm",
+        "npm.cmd",
+        "npm-cli.js",
+    }
+
+
+def _npm_script_name_from_argv(
+    argv: Sequence[str],
+) -> str | None:
+    """Return the npm script selected by argv, when mechanically knowable."""
+    npm_index: int | None = None
+
+    for index, argument in enumerate(argv):
+        if _is_npm_executable(argument):
+            npm_index = index
+            break
+
+    if npm_index is None:
+        return None
+
+    tail = argv[npm_index + 1 :]
+
+    subcommand_index: int | None = None
+    subcommand: str | None = None
+
+    for index, argument in enumerate(tail):
+        if argument.startswith("-"):
+            continue
+
+        subcommand_index = index
+        subcommand = argument
+        break
+
+    if (
+        subcommand is None
+        or subcommand_index is None
+    ):
+        return None
+
+    if subcommand in {"test", "tst"}:
+        return "test"
+
+    if subcommand == "start":
+        return "start"
+
+    if subcommand not in {
+        "run",
+        "run-script",
+    }:
+        return None
+
+    for argument in tail[
+        subcommand_index + 1 :
+    ]:
+        if argument.startswith("-"):
+            continue
+
+        return argument
+
+    return None
+
+
+def _split_declared_script_commands(
+    script: str,
+) -> tuple[tuple[str, ...], ...]:
+    """Tokenize simple declared npm-script command chains mechanically."""
+    commands: list[tuple[str, ...]] = []
+
+    for fragment in re.split(
+        r"&&|\|\||;|\n|\|",
+        script,
+    ):
+        fragment = fragment.strip()
+
+        if not fragment:
+            continue
+
+        try:
+            tokens = tuple(
+                shlex.split(fragment)
+            )
+        except ValueError:
+            continue
+
+        if tokens:
+            commands.append(tokens)
+
+    return tuple(commands)
+
+
+def _declared_script_references_playwright(
+    *,
+    script_name: str,
+    scripts: dict[str, str],
+    visited: set[str],
+) -> bool:
+    """Resolve one package.json script graph without executing it."""
+    if script_name in visited:
+        return False
+
+    visited.add(script_name)
+
+    script_names = (
+        f"pre{script_name}",
+        script_name,
+        f"post{script_name}",
+    )
+
+    for current_name in script_names:
+        script = scripts.get(current_name)
+
+        if script is None:
+            continue
+
+        for command_argv in (
+            _split_declared_script_commands(
+                script
+            )
+        ):
+            if _argv_references_playwright(
+                command_argv
+            ):
+                return True
+
+            nested_script = (
+                _npm_script_name_from_argv(
+                    command_argv
+                )
+            )
+
+            if (
+                nested_script is not None
+                and (
+                    _declared_script_references_playwright(
+                        script_name=(
+                            nested_script
+                        ),
+                        scripts=scripts,
+                        visited=visited,
+                    )
+                )
+            ):
+                return True
+
+    return False
+
+
+def _npm_script_references_playwright(
+    argv: Sequence[str],
+    *,
+    repository_path: Path,
+) -> bool:
+    """Return whether declared npm-script expansion reaches Playwright."""
+    script_name = (
+        _npm_script_name_from_argv(argv)
+    )
+
+    if script_name is None:
+        return False
+
+    package_json = (
+        repository_path / "package.json"
+    )
+
+    if not package_json.is_file():
+        return False
+
+    try:
+        payload = json.loads(
+            package_json.read_text(
+                encoding="utf-8"
+            )
+        )
+    except (
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ):
+        return False
+
+    raw_scripts = payload.get("scripts")
+
+    if not isinstance(raw_scripts, dict):
+        return False
+
+    scripts = {
+        key: value
+        for key, value
+        in raw_scripts.items()
+        if isinstance(key, str)
+        and isinstance(value, str)
+    }
+
+    return (
+        _declared_script_references_playwright(
+            script_name=script_name,
+            scripts=scripts,
+            visited=set(),
+        )
+    )
+
+
+def _argv_requires_playwright(
+    argv: Sequence[str],
+    *,
+    repository_path: Path,
+) -> bool:
+    """Resolve direct or declared npm-script Playwright dependency."""
+    return (
+        _argv_references_playwright(argv)
+        or _npm_script_references_playwright(
+            argv,
+            repository_path=(
+                repository_path
+            ),
+        )
+    )
+
+
 def _npm_requires_dependency_surface(
     argv: Sequence[str],
 ) -> bool:
@@ -1503,7 +1726,10 @@ def classify_execution_environment(
                     ),
                 )
 
-    if _argv_references_playwright(argv):
+    if _argv_requires_playwright(
+        argv,
+        repository_path=resolved_repository,
+    ):
         needs_browser = True
 
     if needs_node_surface:
