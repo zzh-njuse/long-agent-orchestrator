@@ -2099,6 +2099,25 @@ def _run_recovery_once(
         return state, "continue"
 
     if not state.handoff_ready:
+        # A rejected structured-finalizer result — including a finalizer
+        # call whose bounded inner StructuredOutput retries exhausted —
+        # is a recoverable finalizer-protocol failure. While the bounded
+        # recovery budget remains, the SAME invocation continues into
+        # the next recovery attempt instead of returning to the
+        # operator; the existing eligibility policy alone decides when
+        # that budget is exhausted.
+        if (
+            state.last_stage_result
+            == "structured_finalizer_invalid"
+            and _can_attempt_recovery(
+                state=state,
+                stage_result=NO_MARKER_RESULT,
+                allow_incomplete_result=True,
+                task_directory=task_directory,
+            )
+        ):
+            return state, "continue"
+
         state.status = "paused"
         save_autonomous_state(
             state,

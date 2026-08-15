@@ -66,6 +66,15 @@ INVALID_FINALIZER_OUTPUT_PREFIX = (
     "invalid structured finalizer output: "
 )
 
+# Terminal reason the Claude CLI reports when its bounded inner
+# StructuredOutput validation retry loop is exhausted. The finalizer
+# call never produced a usable structured result, which is the same
+# finalizer-protocol failure family as an orchestrator-side rejection
+# of an invalid structured finalizer output.
+STRUCTURED_OUTPUT_RETRY_EXHAUSTED_TERMINAL_REASON = (
+    "structured_output_retry_exhausted"
+)
+
 
 def protocol_correction_error(
     last_error: str | None,
@@ -465,6 +474,36 @@ class StructuredFinalizerService:
             nonlocal finalizer_document
 
             if not outcome.success:
+                if (
+                    outcome.result.terminal_reason
+                    == STRUCTURED_OUTPUT_RETRY_EXHAUSTED_TERMINAL_REASON
+                ):
+                    # Bounded inner StructuredOutput retries exhausted:
+                    # a finalizer-protocol failure, not a task failure.
+                    # Classify it into the existing recoverable
+                    # invalid-structured-finalizer family so the bounded
+                    # outer recovery policy — not the generic blocked
+                    # macro-state — governs continuation. Propagating
+                    # failure_kind here would map "unknown" to blocked.
+                    detail = (
+                        outcome.result.error_text
+                        or "no additional error text"
+                    )
+
+                    return (
+                        STAGE_RESULT_INVALID,
+                        None,
+                        (
+                            INVALID_FINALIZER_OUTPUT_PREFIX
+                            + "structured output retries "
+                            "exhausted (terminal_reason="
+                            + STRUCTURED_OUTPUT_RETRY_EXHAUSTED_TERMINAL_REASON
+                            + "): "
+                            + detail
+                        )[:500],
+                        None,
+                    )
+
                 error = (
                     outcome.result.error_text
                     or outcome.result.terminal_reason
