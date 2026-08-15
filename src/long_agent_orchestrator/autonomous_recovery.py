@@ -590,15 +590,27 @@ class RecoveryService:
         )
 
         stage_key = str(state.stage_count)
+
+        # Pre-mutation per-stage usage. recovery_cumulative_total
+        # counts the legacy local chain only while it still belongs to
+        # the CURRENT logical stage (recovery_attempted_stage ==
+        # stage_count); otherwise it reads the durable per-stage total
+        # alone. A stale recovery_attempt_count from an already
+        # completed stage therefore cannot leak into this stage's
+        # budget, while a live same-stage chain (including one whose
+        # marker development restarted) keeps its accumulated usage.
         cumulative_before = recovery_cumulative_total(
             state=state,
         )
+
         state.recovery_attempt_totals_by_stage[
             stage_key
         ] = cumulative_before + 1
 
         state.recovery_attempted_stage = state.stage_count
-        state.recovery_attempt_count += 1
+        state.recovery_attempt_count = (
+            cumulative_before + 1
+        )
         state.recovery_required = True
 
         save_autonomous_state(
