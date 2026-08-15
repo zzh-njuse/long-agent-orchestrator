@@ -218,17 +218,28 @@ def _protocol_correction_feedback(
 
     Validation errors carry structured issues; the feedback renders them
     mechanically so a correction attempt addresses exactly the rejection.
+    Canonicalizer and validator rejections reach this coordinator directly,
+    so the exception itself is inspected before any chained cause.
     """
 
-    cause = exc.__cause__
-
-    issues = (
-        getattr(cause, "issues", None)
-        if cause is not None
-        else None
+    candidates = (
+        exc,
+        exc.__cause__,
     )
 
-    if issues:
+    for candidate in candidates:
+        if candidate is None:
+            continue
+
+        issues = getattr(
+            candidate,
+            "issues",
+            None,
+        )
+
+        if not issues:
+            continue
+
         lines: list[str] = []
 
         for issue in issues:
@@ -278,8 +289,8 @@ def _protocol_correction_feedback(
 
         return "\n".join(lines)
 
-    if cause is not None:
-        return str(cause)
+    if exc.__cause__ is not None:
+        return str(exc.__cause__)
 
     return str(exc)
 

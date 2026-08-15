@@ -9,7 +9,10 @@ Covers the real failure classes observed before cycle-009 completed:
 - deterministic ordering;
 - derived Check/challenge/precondition identity;
 - multi-clause Requirements;
-- the REQ-QUALITY-003 shape.
+- the REQ-QUALITY-003 shape;
+- Round 1 follow-ups: Check derivation from selected Evidence,
+  challenge-derived precondition traces, per-Requirement Evidence
+  revalidation.
 """
 
 from __future__ import annotations
@@ -2816,3 +2819,350 @@ def test_quality_003_without_exclusion_blocked_by_validator(
                 candidate
             ),
         )
+
+
+# ---------------------------------------------------------------
+# 22-25. Round 1 follow-up regressions
+# ---------------------------------------------------------------
+
+
+def test_unselected_check_evidence_derives_no_check(
+) -> None:
+    """A normal executed Check is derived only through declared Evidence.
+
+    CHK-000002 executed and carries Evidence, but the proposal selects
+    that Evidence nowhere, so the Check is not mechanically derivable.
+    """
+
+    context = _context(
+        evidence=(
+            _evidence(
+                "EVID-000001"
+            ),
+            _evidence(
+                "EVID-000002"
+            ),
+        ),
+        checks=(
+            _check(
+                "CHK-000001",
+                evidence_ids=(
+                    "EVID-000001",
+                ),
+            ),
+            _check(
+                "CHK-000002",
+                evidence_ids=(
+                    "EVID-000002",
+                ),
+            ),
+        ),
+    )
+
+    candidate = _canonicalize(
+        _proposal(
+            clause_support=(
+                _support(
+                    "REQ",
+                    (
+                        "EVID-000001",
+                    ),
+                ),
+            ),
+        ),
+        context=(
+            context
+        ),
+    )
+
+    compiled = (
+        candidate
+        .requirements[
+            "REQ-001"
+        ]
+    )
+
+    assert (
+        compiled
+        .check_ids
+        == (
+            "CHK-000001",
+        )
+    )
+
+
+def test_verdict_evidence_derives_bound_check(
+) -> None:
+    """verdict_evidence_ids selection derives the Checks bound to it."""
+
+    context = _context(
+        evidence=(
+            _evidence(
+                "EVID-000001"
+            ),
+            _evidence(
+                "EVID-000002"
+            ),
+        ),
+        checks=(
+            _check(
+                "CHK-000001",
+                evidence_ids=(
+                    "EVID-000001",
+                ),
+            ),
+            _check(
+                "CHK-000002",
+                evidence_ids=(
+                    "EVID-000002",
+                ),
+            ),
+        ),
+    )
+
+    candidate = _canonicalize(
+        _proposal(
+            clause_support=(
+                _support(
+                    "REQ",
+                    (
+                        "EVID-000001",
+                    ),
+                ),
+            ),
+            verdict_evidence_ids=(
+                "EVID-000002",
+            ),
+        ),
+        context=(
+            context
+        ),
+    )
+
+    compiled = (
+        candidate
+        .requirements[
+            "REQ-001"
+        ]
+    )
+
+    assert (
+        compiled
+        .check_ids
+        == (
+            "CHK-000001",
+            "CHK-000002",
+        )
+    )
+
+    assert (
+        compiled
+        .evidence_ids
+        == (
+            "EVID-000001",
+            "EVID-000002",
+        )
+    )
+
+
+def test_challenge_inclusion_derives_precondition_trace(
+) -> None:
+    """The executed challenge obligation derives the Check and PRE trace.
+
+    The challenge Check's own Evidence is not selected anywhere, yet the
+    executed challenge obligation still derives it, and the canonical
+    precondition_usage carries the required inverse trace.
+    """
+
+    context = _context(
+        evidence=(
+            _evidence(
+                "EVID-000001"
+            ),
+            _evidence(
+                "EVID-000002"
+            ),
+        ),
+        checks=(
+            _check(
+                "CHK-000001",
+                role="challenge",
+                evidence_ids=(
+                    "EVID-000002",
+                ),
+                applies_preconditions=(
+                    "PRE-1",
+                    "PRE-2",
+                ),
+            ),
+            _check(
+                "CHK-000002",
+                evidence_ids=(
+                    "EVID-000001",
+                ),
+                applies_preconditions=(
+                    "PRE-1",
+                ),
+            ),
+        ),
+    )
+
+    candidate = _canonicalize(
+        _proposal(
+            clause_support=(
+                _support(
+                    "REQ",
+                    (
+                        "EVID-000001",
+                    ),
+                ),
+            ),
+        ),
+        context=(
+            context
+        ),
+    )
+
+    compiled = (
+        candidate
+        .requirements[
+            "REQ-001"
+        ]
+    )
+
+    assert (
+        compiled
+        .challenge_check_ids
+        == (
+            "CHK-000001",
+        )
+    )
+
+    assert (
+        compiled
+        .check_ids
+        == (
+            "CHK-000001",
+            "CHK-000002",
+        )
+    )
+
+    assert (
+        compiled
+        .precondition_usage
+        == {
+            "PRE-1": (
+                "CHK-000001",
+                "CHK-000002",
+            ),
+            "PRE-2": (
+                "CHK-000001",
+            ),
+        }
+    )
+
+
+def test_cross_requirement_reference_revalidates_and_fails_closed(
+) -> None:
+    """Evidence validated under its owner is revalidated per Requirement.
+
+    EVID-000001 belongs to REQ-001 and is first validated under REQ-001.
+    REQ-002 then references the same Evidence; the Canonicalizer itself
+    must reject that second reference without relying on the strict final
+    validator backstop.
+    """
+
+    context = _context(
+        evidence=(
+            _evidence(
+                "EVID-000001"
+            ),
+        ),
+        checks=(
+            _check(
+                "CHK-000001",
+                evidence_ids=(
+                    "EVID-000001",
+                ),
+            ),
+        ),
+    )
+
+    def _referencing(
+        requirement_id: str,
+    ) -> dict[
+        str,
+        object,
+    ]:
+        inner = _proposal(
+            requirement_id=(
+                requirement_id
+            ),
+            clause_support=(
+                _support(
+                    "REQ",
+                    (
+                        "EVID-000001",
+                    ),
+                ),
+            ),
+        )
+
+        return (
+            inner
+            ["requirements"][
+                requirement_id
+            ]
+        )
+
+    with pytest.raises(
+        AuditResultCanonicalizationError,
+    ) as exc_info:
+        _canonicalize(
+            {
+                "schema_version": 1,
+                "requirements": {
+                    "REQ-001": (
+                        _referencing(
+                            "REQ-001"
+                        )
+                    ),
+                    "REQ-002": (
+                        _referencing(
+                            "REQ-002"
+                        )
+                    ),
+                },
+            },
+            context=(
+                context
+            ),
+            requirements={
+                "REQ-001": (
+                    _requirement(
+                        "REQ-001"
+                    )
+                ),
+                "REQ-002": (
+                    _requirement(
+                        "REQ-002"
+                    )
+                ),
+            },
+        )
+
+    assert any(
+        issue.type
+        == (
+            "evidence_requirement_mismatch"
+        )
+        and issue.requirement_id
+        == "REQ-002"
+        and issue.artifact_id
+        == "EVID-000001"
+        for issue in (
+            exc_info
+            .value
+            .issues
+        )
+    )

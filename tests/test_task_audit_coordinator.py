@@ -12,6 +12,13 @@ import long_agent_orchestrator.task_audit_coordinator as coordinator
 from long_agent_orchestrator.audit_cycle_resolution import (
     AuditCycleResolution,
 )
+from long_agent_orchestrator.audit_result import (
+    AuditResultValidationError,
+    AuditResultValidationIssue,
+)
+from long_agent_orchestrator.audit_result_canonicalization import (
+    AuditResultCanonicalizationError,
+)
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
@@ -22,6 +29,7 @@ from long_agent_orchestrator.phase_a_planning_service import (
     PhaseAPlanningService,
 )
 from long_agent_orchestrator.phase_b_final_verdict_service import (
+    PhaseBFinalVerdictProtocolError,
     PhaseBFinalVerdictService,
 )
 from long_agent_orchestrator.phase_b_orchestration_service import (
@@ -1136,3 +1144,267 @@ def test_committed_terminal_checkpoint_with_outstanding_checks_is_rejected(
             model_max_turns=4,
             phase_b_max_interactions=6,
         )
+
+
+# ---------------------------------------------------------------
+# Protocol correction feedback rendering
+# ---------------------------------------------------------------
+
+
+def test_direct_canonicalization_error_feedback_keeps_issue_detail(
+) -> None:
+    """Directly raised Canonicalizer rejections render structured issues.
+
+    Canonicalizer errors reach the coordinator directly (no wrapper, no
+    chained cause), so the exception itself must be inspected for issues.
+    """
+
+    error = (
+        AuditResultCanonicalizationError(
+            (
+                AuditResultValidationIssue(
+                    type=(
+                        "unknown_clause_support"
+                    ),
+                    requirement_id=(
+                        "REQ-FLOW-001"
+                    ),
+                    artifact_id=(
+                        "first_person_3d_scene_entry"
+                    ),
+                    detail=(
+                        "authoritative cover clauses "
+                        "are REQ, ACC-1, FAIL-1"
+                    ),
+                ),
+            )
+        )
+    )
+
+    feedback = (
+        coordinator
+        ._protocol_correction_feedback(
+            error
+        )
+    )
+
+    assert (
+        "- type: unknown_clause_support"
+        in feedback
+    )
+    assert (
+        "; requirement: REQ-FLOW-001"
+        in feedback
+    )
+    assert (
+        "; artifact_id: "
+        "first_person_3d_scene_entry"
+        in feedback
+    )
+    assert (
+        "; detail: authoritative cover "
+        "clauses are REQ, ACC-1, FAIL-1"
+        in feedback
+    )
+
+
+def test_missing_requirements_feedback_lists_requirement_ids(
+) -> None:
+    """missing_requirements IDs live only in issue detail.
+
+    Both the fallback summary and the structured rendering must surface
+    them, or a correction attempt cannot know which Requirements to add.
+    """
+
+    error = (
+        AuditResultCanonicalizationError(
+            (
+                AuditResultValidationIssue(
+                    type=(
+                        "missing_requirements"
+                    ),
+                    detail=(
+                        "REQ-AMMO-003,"
+                        "REQ-QUALITY-003"
+                    ),
+                ),
+            )
+        )
+    )
+
+    feedback = (
+        coordinator
+        ._protocol_correction_feedback(
+            error
+        )
+    )
+
+    assert (
+        "- type: missing_requirements"
+        in feedback
+    )
+    assert (
+        "; detail: REQ-AMMO-003,"
+        "REQ-QUALITY-003"
+        in feedback
+    )
+
+    # The bounded str() fallback keeps the IDs too.
+    assert (
+        "missing_requirements"
+        "{REQ-AMMO-003,REQ-QUALITY-003}"
+        in str(
+            error
+        )
+    )
+
+
+def test_validator_error_feedback_direct_and_via_cause(
+) -> None:
+    """Existing validator rejections keep rendering structured issues.
+
+    The validator error may reach the coordinator directly or chained as
+    the cause of a protocol error; both paths must stay actionable.
+    """
+
+    validator_error = (
+        AuditResultValidationError(
+            (
+                AuditResultValidationIssue(
+                    type=(
+                        "coverage_evidence_not_declared"
+                    ),
+                    requirement_id=(
+                        "REQ-AMMO-003"
+                    ),
+                    artifact_id=(
+                        "EVID-000702"
+                    ),
+                ),
+            )
+        )
+    )
+
+    direct = (
+        coordinator
+        ._protocol_correction_feedback(
+            validator_error
+        )
+    )
+
+    assert (
+        "- type: "
+        "coverage_evidence_not_declared"
+        in direct
+    )
+    assert (
+        "; requirement: REQ-AMMO-003"
+        in direct
+    )
+    assert (
+        "; artifact_id: EVID-000702"
+        in direct
+    )
+
+    try:
+        raise (
+            PhaseBFinalVerdictProtocolError(
+                "final verdict rejected"
+            )
+        ) from validator_error
+    except (
+        PhaseBFinalVerdictProtocolError
+    ) as exc:
+        chained = (
+            coordinator
+            ._protocol_correction_feedback(
+                exc
+            )
+        )
+
+    assert (
+        "- type: "
+        "coverage_evidence_not_declared"
+        in chained
+    )
+    assert (
+        "; requirement: REQ-AMMO-003"
+        in chained
+    )
+    assert (
+        "; artifact_id: EVID-000702"
+        in chained
+    )
+
+
+def test_validation_error_summary_renders_detail_bounded(
+) -> None:
+    """The model-facing summary preserves detail deterministically."""
+
+    error = (
+        AuditResultValidationError(
+            (
+                AuditResultValidationIssue(
+                    type=(
+                        "missing_requirements"
+                    ),
+                    detail=(
+                        "REQ-001,REQ-002"
+                    ),
+                ),
+                AuditResultValidationIssue(
+                    type=(
+                        "unknown_evidence_reference"
+                    ),
+                    requirement_id=(
+                        "REQ-001"
+                    ),
+                    artifact_id=(
+                        "EVID-999999"
+                    ),
+                ),
+            )
+        )
+    )
+
+    rendered = (
+        str(
+            error
+        )
+    )
+
+    assert (
+        "missing_requirements"
+        "{REQ-001,REQ-002}"
+        in rendered
+    )
+    assert (
+        "unknown_evidence_reference"
+        "[REQ-001][EVID-999999]"
+        in rendered
+    )
+
+    huge = (
+        AuditResultValidationError(
+            (
+                AuditResultValidationIssue(
+                    type=(
+                        "missing_requirements"
+                    ),
+                    detail=(
+                        "x" * 500
+                    ),
+                ),
+            )
+        )
+    )
+
+    assert (
+        str(
+            huge
+        )
+        .endswith(
+            "x" * 160
+            + "...}"
+        )
+    )

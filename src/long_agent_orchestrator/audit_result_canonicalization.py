@@ -511,11 +511,17 @@ class _CanonicalizationState:
             AuditResultValidationIssue
         ] = []
 
-        # Evidence identities already mechanically validated while compiling
-        # this proposal, so one invalid identity referenced from several
-        # semantic roles reports exactly once.
+        # (Requirement, Evidence) selections already mechanically validated
+        # while compiling this proposal, so one invalid selection referenced
+        # from several semantic roles reports exactly once. Validation is
+        # scoped per Requirement: the same Evidence validated under its
+        # owning Requirement must still fail closed when a different
+        # Requirement references it.
         self._validated: set[
-            str
+            tuple[
+                str,
+                str,
+            ]
         ] = set()
 
     def issue(
@@ -557,8 +563,13 @@ class _CanonicalizationState:
         Requirement. Never repairs or substitutes an invalid selection.
         """
 
+        selection = (
+            requirement_id,
+            evidence_id,
+        )
+
         if (
-            evidence_id
+            selection
             in self._validated
         ):
             return True
@@ -627,7 +638,7 @@ class _CanonicalizationState:
             return False
 
         self._validated.add(
-            evidence_id
+            selection
         )
 
         return True

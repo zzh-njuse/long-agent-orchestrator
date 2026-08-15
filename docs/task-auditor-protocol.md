@@ -1072,10 +1072,18 @@ requirements.
 
 ## 40. check_ids
 
-`check_ids` lists Checks materially considered in the final Requirement verdict.
+`check_ids` is Controller-derived. The Canonicalizer compiles it as the
+Requirement's Checks bound to declared canonical Evidence, plus the executed
+challenge obligation (Part VI, §65).
 
-The Controller verifies that they belong to the same Requirement and current
-Audit Cycle.
+The Auditor never authors this list. If a Check's Evidence materially
+influenced the verdict, the Auditor represents that through the semantic
+proposal — including `verdict_evidence_ids` where the Evidence is not
+otherwise structurally referenced — and the Check becomes mechanically
+derivable.
+
+The strict final validator still verifies that referenced Checks belong to
+the same Requirement and current Audit Cycle.
 
 ---
 
@@ -1123,8 +1131,11 @@ The final result must identify actual Evidence.
 
 ## 43. precondition_usage
 
-`precondition_usage` records which Checks exercised or depended on authoritative
-Preconditions.
+`precondition_usage` is Controller-derived. It is the deterministic inverse
+trace over the canonical `check_ids`: for every included Check, each
+authoritative Preconditions reference in that Check's declared spec
+(`applies_preconditions`) maps the Preconditions ID to the sorted Check IDs
+that executed under it (Part VI, §65).
 
 Example:
 
@@ -1133,7 +1144,9 @@ Example:
       "CHK-000002"
     ]
 
-This provides traceability.
+This provides mechanical traceability. The Auditor never authors this map;
+Precondition interpretation reaches the verdict only through the Auditor's
+Evidence selection, which determines the derived Check set.
 
 The final semantic judgment that the actual scenario correctly satisfied the
 Precondition remains part of Auditor responsibility.
@@ -1161,15 +1174,18 @@ For a `verified` verdict, every authoritative VC clause must be satisfied.
 
 ## 45. challenge_check_ids
 
-`challenge_check_ids` identifies the executed challenge path used to satisfy the
-Verified Gate.
-
-The Controller verifies that at least one referenced Check has:
+`challenge_check_ids` is Controller-derived. The Canonicalizer compiles it as
+the Requirement's Checks with:
 
     role = challenge
     disposition = executed
 
-for each auto/hybrid Requirement proposed as verified.
+in the authoritative Check Results (Part VI, §65). The Auditor never selects
+which challenge Checks are listed.
+
+The strict final validator independently re-verifies executed-challenge
+presence for each auto/hybrid Requirement proposed as verified, so a
+Canonicalizer defect cannot bypass the challenge obligation.
 
 A merely planned challenge is insufficient.
 

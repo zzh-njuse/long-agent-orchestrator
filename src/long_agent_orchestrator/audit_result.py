@@ -115,6 +115,41 @@ class AuditResultValidationIssue:
     detail: str | None = None
 
 
+# Upper bound for one issue detail inside an error summary. Summaries feed
+# prompts and logs, so a pathological detail must never become an
+# unbounded dump; truncation is deterministic.
+_ISSUE_DETAIL_SUMMARY_LIMIT = (
+    160
+)
+
+
+def _issue_detail_summary(
+    detail: str,
+) -> str:
+    """Render one issue detail compactly and deterministically."""
+
+    normalized = (
+        " ".join(
+            detail.split()
+        )
+    )
+
+    if (
+        len(
+            normalized
+        )
+        > _ISSUE_DETAIL_SUMMARY_LIMIT
+    ):
+        return (
+            normalized[
+                :_ISSUE_DETAIL_SUMMARY_LIMIT
+            ]
+            + "..."
+        )
+
+    return normalized
+
+
 class AuditResultValidationError(
     AuditResultError
 ):
@@ -146,6 +181,15 @@ class AuditResultValidationError(
                 + (
                     f"[{issue.artifact_id}]"
                     if issue.artifact_id
+                    else ""
+                )
+                + (
+                    "{"
+                    + _issue_detail_summary(
+                        issue.detail,
+                    )
+                    + "}"
+                    if issue.detail
                     else ""
                 )
             )
