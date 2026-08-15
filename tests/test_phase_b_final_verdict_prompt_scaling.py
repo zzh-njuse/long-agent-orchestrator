@@ -105,11 +105,13 @@ def _context(
 
 def test_final_verdict_snapshot_projection_is_constant_size() -> None:
     small = build_phase_b_final_verdict_prompt(
-        context=_context(1)
+        context=_context(1),
+        requirements={},
     )
 
     large = build_phase_b_final_verdict_prompt(
-        context=_context(5000)
+        context=_context(5000),
+        requirements={},
     )
 
     assert (
@@ -139,7 +141,8 @@ def test_final_verdict_execution_projection_omits_raw_output() -> None:
         context=_context(
             1,
             executions=(_Dumpable(execution_facts),),
-        )
+        ),
+        requirements={},
     )
     stdout_sentinel = "STDOUT-SENTINEL-" + ("x" * 500_000)
     stderr_sentinel = "STDERR-SENTINEL-" + ("y" * 500_000)
@@ -155,7 +158,8 @@ def test_final_verdict_execution_projection_omits_raw_output() -> None:
                     }
                 ),
             ),
-        )
+        ),
+        requirements={},
     )
     assert "STDOUT-SENTINEL-" not in large
     assert "STDERR-SENTINEL-" not in large

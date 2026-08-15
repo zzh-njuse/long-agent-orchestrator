@@ -8,7 +8,11 @@ This service connects:
         ->
     fresh independent final-verdict invocation
         ->
-    CandidateAuditResult
+    SemanticVerdictProposal (Auditor-owned judgment)
+        ->
+    Controller canonicalization
+        ->
+    canonical CandidateAuditResult
         ->
     Controller mechanical validation
         ->
@@ -28,9 +32,13 @@ from dataclasses import dataclass
 from long_agent_orchestrator.audit_result import (
     AuditResultDocument,
     CandidateAuditResult,
-    candidate_audit_result_json_schema,
-    parse_candidate_audit_result,
     validate_candidate_audit_result,
+)
+from long_agent_orchestrator.audit_result_canonicalization import (
+    SemanticVerdictProposal,
+    canonicalize_final_verdict,
+    parse_semantic_verdict_proposal,
+    semantic_verdict_proposal_json_schema,
 )
 from long_agent_orchestrator.audit_result_persistence import (
     AuditResultApplyResult,
@@ -101,6 +109,10 @@ class PhaseBFinalVerdictRunResult:
     """Result of one validated and durably applied final verdict."""
 
     state: AutonomousState
+
+    semantic_proposal: (
+        SemanticVerdictProposal
+    )
 
     candidate_result: CandidateAuditResult
 
@@ -250,6 +262,9 @@ class PhaseBFinalVerdictService:
             prompt = (
                 build_phase_b_final_verdict_prompt(
                     context=context,
+                    requirements=(
+                        requirements
+                    ),
                     protocol_correction_feedback=(
                         protocol_correction_feedback
                     ),
@@ -266,7 +281,7 @@ class PhaseBFinalVerdictService:
                     ),
                     resume_session_id=None,
                     json_schema=(
-                        candidate_audit_result_json_schema()
+                        semantic_verdict_proposal_json_schema()
                     ),
                     permission_mode=(
                         profile.permission_mode
@@ -367,9 +382,21 @@ class PhaseBFinalVerdictService:
                     "without structured_output"
                 )
 
-            candidate = (
-                parse_candidate_audit_result(
+            proposal = (
+                parse_semantic_verdict_proposal(
                     structured_output
+                )
+            )
+
+            candidate = (
+                canonicalize_final_verdict(
+                    context=context,
+                    requirements=(
+                        requirements
+                    ),
+                    proposal=(
+                        proposal
+                    ),
                 )
             )
 
@@ -405,6 +432,9 @@ class PhaseBFinalVerdictService:
             return PhaseBFinalVerdictRunResult(
                 state=(
                     invocation_result.state
+                ),
+                semantic_proposal=(
+                    proposal
                 ),
                 candidate_result=(
                     candidate

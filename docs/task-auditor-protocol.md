@@ -927,9 +927,10 @@ specific Checks and Evidence supporting that verdict.
 
 It is produced only after Phase B and optional Phase C are complete.
 
-The Auditor proposes the result.
+The Auditor proposes the semantics; the Controller compiles and validates the
+protocol result (see Part VI for the two-representation ruling).
 
-The Controller validates it against:
+The Controller validates the compiled result against:
 
 - JSON schema;
 - Requirement revision;
@@ -945,6 +946,10 @@ requirement-state.json.
 ---
 
 ## 37. audit-result.json baseline schema
+
+The persisted schema below is unchanged. What changed is authorship: the
+Auditor emits a smaller semantic verdict proposal and the Controller
+deterministically compiles this canonical shape from it (Part VI).
 
 Conceptual example:
 
@@ -1601,3 +1606,182 @@ This protocol does not yet finalize:
 9. mutable external-reference freezing policy.
 
 These topics are handled in later implementation-design stages.
+
+---
+
+# Part VI — Semantic proposal and canonicalization (implementation ruling)
+
+## 64. Why audit-result.json has two representations
+
+Before this ruling the Auditor was asked to emit the complete final mechanical
+Audit Result. Real Audit Cycles showed the semantic audit succeeding and then
+repeatedly failing strict protocol validation for reasons that are purely
+Controller-owned knowledge, for example:
+
+    unknown_clause_coverage[REQ-FLOW-001][first_person_3d_scene_entry]
+    missing_clause_coverage[REQ-FLOW-001][REQ]
+    coverage_evidence_not_declared[REQ-AMMO-003][EVID-000702]
+    excluded_evidence_not_declared[REQ-QUALITY-003][EVID-000724]
+
+Descriptive clause names were semantically reasonable but invalid identifiers;
+declaration supersets were retyped from memory and drifted from the references
+the model had already made. The responsibility boundary was wrong.
+
+The Final Audit Result therefore now has two representations:
+
+    semantic verdict proposal
+        Auditor-owned judgment. A small structured source language
+        (SemanticVerdictProposal) returned as StructuredOutput.
+
+    canonical CandidateAuditResult / audit-result.json
+        Controller-compiled strict protocol. The persisted shape is
+        unchanged (schema_version 1).
+
+The pipeline is:
+
+    authoritative audit context (Requirements, Evidence, Check Results)
+        ->
+    Auditor LLM  (semantic verdict proposal)
+        ->
+    Controller Canonicalizer  (deterministic compiler)
+        ->
+    canonical CandidateAuditResult
+        ->
+    existing strict final validator (validate_candidate_audit_result)
+        ->
+    Persistence (audit-result.json, requirement-state.json)
+
+Principle:
+
+    MODEL JUDGES.
+    CONTROLLER ACCOUNTS.
+    VALIDATOR CHECKS.
+
+## 65. Field ownership
+
+Auditor-owned (judgment, in the semantic proposal):
+
+    automated_verdict
+        verified / confirmed_gap / insufficient_evidence / not_required.
+
+    rationale
+        natural-language verdict explanation.
+
+    material_uncertainties
+        conditions that could change satisfaction.
+
+    clause_support
+        which Evidence positively covers which authoritative clause
+        (clause IDs are SELECTED from Controller-provided sets).
+
+    verification_constraints
+        per authoritative VC clause: satisfied + supporting Evidence.
+
+    evidence_exclusions
+        whether a contradiction is excluded, reason_code, reason, and
+        justifying Evidence.
+
+    verdict_evidence_ids
+        Evidence materially considered but not referenced above (for
+        example the contradiction carrying a confirmed_gap).
+
+Controller-owned (mechanical, derived by the Canonicalizer):
+
+    task_id, audit_cycle, requirement_revision_id, project_snapshot_id,
+    audit_input_fingerprint, audit_plan_fingerprint, schema_version
+        pure audit identity;
+
+    requirements map keys
+        authoritative Requirement universe;
+
+    evidence_ids
+        deterministic de-duplicated union of every referenced Evidence
+        (clause support, Verification Constraint support, exclusion
+        targets, exclusion support, verdict evidence);
+
+    check_ids
+        the Requirement's Checks bound to declared Evidence, plus the
+        executed challenge obligation;
+
+    challenge_check_ids
+        the Requirement's executed challenge Checks;
+
+    precondition_usage
+        the exact inverse Check trace over declared Check specs;
+
+    clause_coverage keys
+        authoritative cover clause IDs (REQ / ACC-* / FAIL-*);
+
+    ordering and de-duplication.
+
+Precondition interpretation stays model-influenced only through Check
+selection; the PRE -> Checks map is fully mechanical. Verification
+Constraint *satisfaction* stays model-owned because whether Evidence
+actually satisfies a constraint is a judgment; only its keys, Evidence
+validity, and declaration are mechanical.
+
+## 66. Deterministic canonicalization
+
+The Canonicalizer (audit_result_canonicalization.py) is a compiler, not a
+repairer:
+
+- authoritative clause universe comes from the same helper the validator
+  uses (`_authoritative_clause_sets`, backed by the Phase A clause parser),
+  so the two layers can never drift;
+- every semantic selection is checked against the closed identity sets:
+  Requirement IDs, cover clause IDs, VC clause IDs, Evidence IDs;
+- Evidence selections must exist, belong to the Requirement, and match the
+  current Requirement Revision, Project Snapshot, and Audit Cycle;
+- positive support (clause support; satisfied Verification Constraint
+  support) must use `result=supports` Evidence only;
+- exclusion targets must be current contradictory Evidence of the same
+  Requirement, with valid current support Evidence;
+- for `verified`, every authoritative cover clause must be supported and
+  every authoritative VC clause represented as satisfied;
+- mechanical fields are then derived deterministically with stable sorted
+  ordering.
+
+Multi-clause Requirements (REQ + ACC-1 + ACC-2 + FAIL-1) are supported
+naturally: the Controller provides the clause identities, the model selects
+the Evidence-to-clause mapping, and unknown or missing clauses fail closed.
+
+## 67. Fail-closed behavior
+
+The Canonicalizer never guesses. It does not:
+
+- infer an intended ID from a typo;
+- select the nearest identifier;
+- silently drop an invalid model choice;
+- change the verdict (for example verified -> insufficient_evidence).
+
+Every inconsistency raises `AuditResultCanonicalizationError` carrying typed
+actionable issues (same issue type vocabulary as the final validator, plus
+canonicalization-specific types such as `unknown_clause_support`). The
+existing bounded protocol-correction mechanism in the Task Audit coordinator
+consumes these rejections exactly as it consumed validator rejections:
+a correction attempt re-invokes the Auditor with the structured errors, and
+the durable per-cycle audit-result protocol correction budget still applies.
+
+## 68. The strict final validator remains mandatory
+
+The Canonicalizer does not replace `validate_candidate_audit_result`. The
+compiled candidate always passes through the unchanged strict validator
+before persistence. The validator independently re-derives every invariant
+from authoritative state, so a Canonicalizer defect (for example a bad
+derivation of challenge identity or a dropped exclusion declaration) still
+fails before anything is persisted. Rules that remain validator-exclusive
+include the executed-challenge presence, Task Auditor Evidence presence,
+the unresolved-contradiction scan, confirmed_gap contradiction
+requirements, and the material-uncertainty block on `verified`.
+
+## 69. Persistence and version compatibility
+
+- The persisted audit-result.json format is unchanged (schema_version 1).
+- Existing completed Audit Results, including cycle-009 of the R2 benchmark
+  task, remain fully readable; no retroactive migration is required or
+  performed.
+- Only the internal model-facing contract changed: the final Auditor
+  invocation now returns `SemanticVerdictProposal` (its own
+  schema_version 1) instead of the full mechanical candidate.
+- All future completion audits use the semantic -> canonicalization path
+  automatically through the final-verdict service.

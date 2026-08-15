@@ -1076,6 +1076,13 @@ def test_phase_b_prompts_distinguish_contract_and_reference(
 
     verdict_prompt = build_phase_b_final_verdict_prompt(
         context=context,
+        requirements={
+            parsed.requirement_id: parsed
+            for parsed in (
+                context
+                .parsed_requirements
+            )
+        },
     )
 
     assert (

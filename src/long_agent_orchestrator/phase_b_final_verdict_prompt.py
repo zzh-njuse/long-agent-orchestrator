@@ -4,7 +4,11 @@ This prompt is used only after Phase B interaction has terminated and every
 current Check has an authoritative final disposition.
 
 It asks a fresh independent Task Auditor invocation to produce only the
-non-authoritative CandidateAuditResult required by the strict JSON schema.
+bounded semantic verdict proposal required by the strict JSON schema. The
+Controller separately owns every mechanical field of the final Audit
+Result: canonical Evidence declarations, Check identity, challenge Check
+identity, precondition traces, clause protocol keys, ordering, and audit
+identity.
 
 No further audit action is available in this phase.
 """
@@ -12,9 +16,16 @@ No further audit action is available in this phase.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 
+from long_agent_orchestrator.audit_result import (
+    _authoritative_clause_sets,
+)
 from long_agent_orchestrator.phase_b_audit_context import (
     PhaseBAuditContext,
+)
+from long_agent_orchestrator.requirement_contract_runtime import (
+    ParsedRequirement,
 )
 
 
@@ -119,9 +130,165 @@ def _compact_execution_payloads(
 
     return compact_payloads
 
+def _requirement_digest(
+    *,
+    context: PhaseBAuditContext,
+    requirements: Mapping[
+        str,
+        ParsedRequirement,
+    ],
+) -> list[
+    dict[
+        str,
+        object,
+    ]
+]:
+    """Render the closed authoritative identity sets per Requirement.
+
+    Every identifier the Auditor may select is listed here exactly once.
+    Evidence result and Check role/disposition are included because they
+    are semantic judgment inputs; full Evidence payloads remain in the
+    authoritative Evidence section below.
+    """
+
+    evidence_by_requirement: dict[
+        str,
+        dict[
+            str,
+            list[
+                str,
+            ],
+        ],
+    ] = {}
+
+    for item in (
+        context.evidence
+    ):
+        grouped = (
+            evidence_by_requirement
+            .setdefault(
+                item.requirement_id,
+                {},
+            )
+        )
+
+        grouped.setdefault(
+            item.result,
+            [],
+        ).append(
+            item.evidence_id
+        )
+
+    checks_by_requirement: dict[
+        str,
+        list[
+            dict[
+                str,
+                object,
+            ],
+        ],
+    ] = {}
+
+    for result in (
+        context
+        .check_results
+    ):
+        checks_by_requirement.setdefault(
+            result.requirement_id,
+            [],
+        ).append(
+            {
+                "check_id": (
+                    result
+                    .check_id
+                ),
+                "role": (
+                    result
+                    .check_spec
+                    .role
+                ),
+                "disposition": (
+                    result
+                    .disposition
+                ),
+            }
+        )
+
+    digest: list[
+        dict[
+            str,
+            object,
+        ]
+    ] = []
+
+    for requirement_id in sorted(
+        requirements
+    ):
+        requirement = (
+            requirements[
+                requirement_id
+            ]
+        )
+
+        (
+            cover_refs,
+            precondition_refs,
+            constraint_refs,
+        ) = _authoritative_clause_sets(
+            requirement
+        )
+
+        digest.append(
+            {
+                "requirement_id": (
+                    requirement_id
+                ),
+                "verification": (
+                    requirement
+                    .verification
+                ),
+                "allowed_clause_ids": (
+                    sorted(
+                        cover_refs
+                    )
+                ),
+                "allowed_precondition_ids": (
+                    sorted(
+                        precondition_refs
+                    )
+                ),
+                "allowed_verification_constraint_ids": (
+                    sorted(
+                        constraint_refs
+                    )
+                ),
+                "available_evidence_ids_by_result": (
+                    evidence_by_requirement
+                    .get(
+                        requirement_id,
+                        {},
+                    )
+                ),
+                "checks": (
+                    checks_by_requirement
+                    .get(
+                        requirement_id,
+                        [],
+                    )
+                ),
+            }
+        )
+
+    return digest
+
+
 def build_phase_b_final_verdict_prompt(
     *,
     context: PhaseBAuditContext,
+    requirements: Mapping[
+        str,
+        ParsedRequirement,
+    ],
     protocol_correction_feedback: (
         str
         | None
@@ -131,7 +298,7 @@ def build_phase_b_final_verdict_prompt(
 
     ``protocol_correction_feedback`` is Controller-owned structured
     protocol-error feedback supplied only on a bounded correction attempt
-    after a previous candidate Audit Result was rejected.
+    after a previous semantic verdict proposal was rejected.
     """
 
     if (
@@ -256,19 +423,28 @@ def build_phase_b_final_verdict_prompt(
         )
     )
 
+    requirement_digest = (
+        _requirement_digest(
+            context=context,
+            requirements=(
+                requirements
+            ),
+        )
+    )
+
     correction_section = ""
 
     if protocol_correction_feedback is not None:
         correction_section = (
             "\n\n## Protocol correction\n"
             "\n"
-            "Your previous candidate Audit Result was rejected by the "
+            "Your previous semantic verdict proposal was rejected by the "
             "Controller as protocol-invalid. The structured protocol "
             "errors are supplied below. Correct exactly these protocol "
-            "issues and resubmit a complete candidate Audit Result. Do "
+            "issues and resubmit a complete semantic verdict proposal. Do "
             "not change verdict semantics beyond what the authoritative "
-            "Evidence supports, and do not omit Requirements, Checks, or "
-            "contradictory Evidence.\n"
+            "Evidence supports, and do not omit Requirements or select "
+            "identifiers outside the authoritative sets.\n"
             "\n"
             "----- BEGIN CONTROLLER PROTOCOL ERRORS -----\n"
             + protocol_correction_feedback.strip()
@@ -317,41 +493,144 @@ def build_phase_b_final_verdict_prompt(
         "Controller-provided read-only inspection tools. You must not modify "
         "the product.\n"
         "\n"
+        "## Final-verdict responsibility split\n"
+        "\n"
+        "This invocation returns ONLY a semantic verdict proposal. You judge; "
+        "the Controller accounts.\n"
+        "\n"
+        "You own and must provide:\n"
+        "\n"
+        "- automated_verdict for every tracked Requirement;\n"
+        "- rationale and material_uncertainties;\n"
+        "- clause_support: which authoritative clause each supporting "
+        "Evidence item positively covers;\n"
+        "- verification_constraints: whether each authoritative Verification "
+        "Constraint is satisfied and by which Evidence;\n"
+        "- evidence_exclusions: whether contradictory Evidence should be "
+        "formally excluded, with reason_code, reason, and supporting "
+        "Evidence;\n"
+        "- verdict_evidence_ids: Evidence materially considered for the "
+        "verdict that is not already referenced above (for example the "
+        "contradiction carrying a confirmed_gap, or inconclusive context "
+        "driving insufficient_evidence).\n"
+        "\n"
+        "The Controller derives mechanically. Never retype these:\n"
+        "\n"
+        "- final evidence_ids declarations;\n"
+        "- check_ids and challenge_check_ids;\n"
+        "- precondition_usage;\n"
+        "- clause protocol keys and their spelling;\n"
+        "- ordering, de-duplication, and audit identity.\n"
+        "\n"
+        "## Closed identifier rules\n"
+        "\n"
+        "- All identifiers are closed authoritative values provided by the "
+        "Controller in the per-Requirement digest below.\n"
+        "- Never invent an identifier. Never paraphrase, abbreviate, or "
+        "substitute a descriptive name for a clause ID.\n"
+        "- Descriptive wording belongs ONLY in rationale, reason, and "
+        "material_uncertainties.\n"
+        "- clause_support.clause_id must be selected from "
+        "allowed_clause_ids; verification_constraints keys from "
+        "allowed_verification_constraint_ids; every Evidence ID from the "
+        "Requirement's available Evidence.\n"
+        "- Selecting an unknown, cross-Requirement, or stale identifier is "
+        "rejected fail-closed by the Controller; it is never auto-corrected.\n"
+        "\n"
         "## Final-verdict rules\n"
         "\n"
         "- Return only the structure required by the supplied JSON Schema.\n"
         "- Include every tracked Requirement exactly once.\n"
-        "- Pure manual Requirements use automated_verdict=not_required.\n"
+        "- Pure manual Requirements use automated_verdict=not_required with "
+        "no other artifacts.\n"
         "- Auto and hybrid Requirements require a real automated verdict: "
         "verified, confirmed_gap, or insufficient_evidence.\n"
-        "- Do not propose new Checks, Evidence, executions, repairs, or other "
-        "audit actions in this phase.\n"
-        "- check_ids must identify Checks materially considered in the final "
-        "Requirement verdict.\n"
-        "- evidence_ids must identify Evidence materially considered in the "
-        "final Requirement verdict.\n"
-        "- clause_coverage must map authoritative REQ / ACC / FAIL clauses to "
-        "actual Evidence IDs when automated verification is claimed.\n"
-        "- precondition_usage must record materially relevant authoritative "
-        "PRE clauses and the Checks that exercised or depended on them.\n"
-        "- every authoritative Verification Constraint must be represented "
-        "when proposing verified.\n"
-        "- challenge_check_ids must identify actually executed challenge "
-        "Checks used by the verdict.\n"
-        "- Current contradictory Evidence cannot be silently omitted.\n"
-        "- Evidence exclusion is exceptional and must use the explicit "
-        "exclusion structure with supporting Evidence.\n"
-        "- Any material uncertainty that could change Requirement satisfaction "
-        "must be reported.\n"
-        "- If material uncertainty remains, use insufficient_evidence rather "
-        "than verified.\n"
+        "- For verified, clause_support must positively cover every "
+        "allowed_clause_id, and every allowed Verification Constraint must "
+        "be represented as satisfied with supporting Evidence.\n"
+        "- Only Evidence with result=supports may appear in clause_support "
+        "or as satisfied Verification Constraint support.\n"
+        "- Do not propose new Checks, Evidence, executions, repairs, or "
+        "other audit actions in this phase.\n"
+        "- Current contradictory Evidence blocks verified unless it is "
+        "explicitly excluded with supporting Evidence; exclusion is "
+        "exceptional and must use the exclusion structure.\n"
+        "- Any material uncertainty that could change Requirement "
+        "satisfaction must be reported; if material uncertainty remains, "
+        "use insufficient_evidence rather than verified.\n"
         "- confirmed_gap requires current valid Evidence directly "
         "demonstrating a Requirement violation.\n"
         "- A passing command, zero exit code, successful test suite, or "
         "supporting Evidence item does not independently make a Requirement "
         "verified.\n"
-        "- Do not claim TASK_COMPLETE. This output is only a candidate Audit "
-        "Result for Controller validation.\n"
+        "- Do not claim TASK_COMPLETE. This output is only a semantic "
+        "proposal for Controller canonicalization and validation.\n"
+        "\n"
+        "## Worked semantic-proposal example\n"
+        "\n"
+        "Requirement REQ-EXAMPLE-1 (verification=auto) has authoritative "
+        "clauses [\"REQ\"], allowed Verification Constraints [], and "
+        "available Evidence:\n"
+        "\n"
+        "- EVID-000101 (supports), EVID-000102 (contradicts), "
+        "EVID-000103 (supports).\n"
+        "\n"
+        "Judgment: the Requirement is verified on EVID-000101 and "
+        "EVID-000103; the EVID-000102 contradiction is a verification error "
+        "superseded by EVID-000103. The semantic proposal is exactly:\n"
+        "\n"
+        + _json_block(
+            {
+                "schema_version": 1,
+                "requirements": {
+                    "REQ-EXAMPLE-1": {
+                        "automated_verdict": (
+                            "verified"
+                        ),
+                        "verdict_evidence_ids": [],
+                        "clause_support": [
+                            {
+                                "clause_id": "REQ",
+                                "evidence_ids": [
+                                    "EVID-000101",
+                                    "EVID-000103",
+                                ],
+                            }
+                        ],
+                        "verification_constraints": {},
+                        "evidence_exclusions": [
+                            {
+                                "evidence_id": (
+                                    "EVID-000102"
+                                ),
+                                "reason_code": (
+                                    "verification_error"
+                                ),
+                                "reason": (
+                                    "The failed verification run used "
+                                    "a broken harness; EVID-000103 is "
+                                    "a later complete passing run."
+                                ),
+                                "supporting_evidence_ids": [
+                                    "EVID-000103",
+                                ],
+                            }
+                        ],
+                        "material_uncertainties": [],
+                        "rationale": (
+                            "Current complete verification covers the "
+                            "Required behavior; the earlier failure is "
+                            "attributable to the harness, not the product."
+                        ),
+                    }
+                },
+            }
+        )
+        + "\n"
+        "Note that EVID-000102 is referenced only by the exclusion: the "
+        "Controller declares it, binds Checks, and compiles every "
+        "mechanical field. Never write clause keys, Check IDs, or "
+        "declarations yourself.\n"
         "\n"
         "## Current audit identity\n"
         "\n"
@@ -363,6 +642,19 @@ def build_phase_b_final_verdict_prompt(
         "\n"
         + _json_block(
             frozen_sources
+        )
+        + "\n\n"
+        "## Per-Requirement authoritative digest (closed identity sets)\n"
+        "\n"
+        "Each entry lists every identifier you may select for that "
+        "Requirement: allowed clause IDs, allowed precondition IDs, allowed "
+        "Verification Constraint IDs, the available Evidence IDs grouped by "
+        "result, and the current Checks with role and disposition. Full "
+        "Evidence summaries are in the Authoritative Evidence section "
+        "below.\n"
+        "\n"
+        + _json_block(
+            requirement_digest
         )
         + "\n\n"
         "## Current Project Snapshot\n"

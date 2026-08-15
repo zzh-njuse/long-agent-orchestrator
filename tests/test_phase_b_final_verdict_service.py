@@ -17,6 +17,10 @@ from long_agent_orchestrator.audit_result import (
     CandidateAuditResult,
     CandidateRequirementAuditResult,
 )
+from long_agent_orchestrator.audit_result_canonicalization import (
+    AuditResultCanonicalizationError,
+    parse_semantic_verdict_proposal,
+)
 from long_agent_orchestrator.audit_result_persistence import (
     AuditResultApplyResult,
 )
@@ -177,6 +181,8 @@ def _profile(
 
 def _candidate_payload(
 ) -> dict[str, object]:
+    """Auditor semantic verdict proposal consumed by the new pipeline."""
+
     return {
         "schema_version": 1,
         "requirements": {
@@ -184,13 +190,10 @@ def _candidate_payload(
                 "automated_verdict": (
                     "insufficient_evidence"
                 ),
-                "check_ids": [],
-                "evidence_ids": [],
-                "clause_coverage": {},
-                "precondition_usage": {},
+                "verdict_evidence_ids": [],
+                "clause_support": [],
                 "verification_constraints": {},
-                "challenge_check_ids": [],
-                "excluded_evidence": [],
+                "evidence_exclusions": [],
                 "material_uncertainties": [
                     "Verification is incomplete."
                 ],
@@ -205,11 +208,25 @@ def _candidate_payload(
 
 def _candidate(
 ) -> CandidateAuditResult:
-    return (
-        CandidateAuditResult
-        .model_validate(
-            _candidate_payload()
-        )
+    """Expected Controller-compiled canonical candidate."""
+
+    return CandidateAuditResult(
+        requirements={
+            "REQ-001": (
+                CandidateRequirementAuditResult(
+                    automated_verdict=(
+                        "insufficient_evidence"
+                    ),
+                    material_uncertainties=(
+                        "Verification is incomplete.",
+                    ),
+                    rationale=(
+                        "Current Evidence cannot "
+                        "satisfy the Verified Gate."
+                    ),
+                )
+            ),
+        },
     )
 
 
@@ -399,7 +416,12 @@ def _install_success_dependencies(
                 SimpleNamespace(
                     requirement_id=(
                         "REQ-001"
-                    )
+                    ),
+                    required=True,
+                    verification=(
+                        "auto"
+                    ),
+                    clause_refs=(),
                 )
             )
         },
@@ -532,6 +554,13 @@ def test_final_verdict_uses_fresh_snapshot_only_invocation_and_applies_result(
         == _candidate()
     )
 
+    assert (
+        result.semantic_proposal
+        == parse_semantic_verdict_proposal(
+            _candidate_payload()
+        )
+    )
+
     assert events == [
         "validate",
         "persist",
@@ -620,7 +649,7 @@ def test_final_verdict_uses_fresh_snapshot_only_invocation_and_applies_result(
         schema[
             "title"
         ]
-        == "CandidateAuditResult"
+        == "SemanticVerdictProposal"
     )
 
 
@@ -946,7 +975,16 @@ def test_controller_validation_failure_cleans_and_does_not_persist(
         "parse_frozen_requirement_revision",
         lambda **_: {
             "REQ-001": (
-                SimpleNamespace()
+                SimpleNamespace(
+                    requirement_id=(
+                        "REQ-001"
+                    ),
+                    required=True,
+                    verification=(
+                        "auto"
+                    ),
+                    clause_refs=(),
+                )
             )
         },
     )
@@ -1068,3 +1106,62 @@ def test_max_turns_must_be_positive_integer(
                 value,
             ),
         )
+
+
+def test_invalid_semantic_selection_cleans_without_validation_or_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A fail-closed canonicalization rejection never reaches persistence."""
+
+    fake = _FakeInvocation(
+        tmp_path=tmp_path,
+        structured_output={
+            "schema_version": 1,
+            "requirements": {
+                "REQ-001": {
+                    "automated_verdict": (
+                        "verified"
+                    ),
+                    "verdict_evidence_ids": [
+                        "EVID-999999",
+                    ],
+                    "clause_support": [],
+                    "verification_constraints": {},
+                    "evidence_exclusions": [],
+                    "material_uncertainties": [],
+                    "rationale": (
+                        "Unknown Evidence selection."
+                    ),
+                }
+            },
+        },
+    )
+
+    (
+        events,
+        _,
+    ) = _install_success_dependencies(
+        monkeypatch,
+        tmp_path,
+    )
+
+    with pytest.raises(
+        AuditResultCanonicalizationError,
+        match=(
+            "unknown_evidence_reference"
+        ),
+    ):
+        _service(
+            fake
+        ).run(
+            orchestration=(
+                _terminal_orchestration()
+            ),
+            audit_cycle=1,
+            max_turns=5,
+        )
+
+    assert events == [
+        "cleanup",
+    ]
