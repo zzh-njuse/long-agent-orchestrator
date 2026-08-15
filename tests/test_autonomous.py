@@ -253,7 +253,9 @@ def test_autonomous_start_saves_session_and_budget(
         ]
     )
 
-    # 任务完成但无标记 → paused → exit 1
+    # 任务完成但无标记：Round 2 起，无结构化结果的正常结束在同一 invocation
+    # 内消耗一次有界 finalizer recovery（no_marker 可恢复分类），recovery
+    # 失败后 paused → exit 1。
     assert exit_code == 1
 
     # 读取保存的状态
@@ -264,13 +266,17 @@ def test_autonomous_start_saves_session_and_budget(
 
     assert saved is not None
     assert saved.task_id == "auto-1"
-    assert saved.claude_session_id == "start-session-123"
-    assert saved.budget_usage.calls == 1
-    assert saved.budget_usage.input_tokens == 600
-    assert saved.budget_usage.output_tokens == 120
-    assert saved.budget_usage.cost_usd == 0.15
+    # Development session 已持久化（last_development_session_id）；
+    # 失败的 fresh-session finalizer 清空可复用的 claude_session_id。
+    assert saved.last_development_session_id == "start-session-123"
+    assert saved.claude_session_id is None
+    assert saved.budget_usage.calls == 2
+    assert saved.budget_usage.input_tokens == 1200
+    assert saved.budget_usage.output_tokens == 240
+    assert saved.budget_usage.cost_usd == 0.30
     assert saved.max_turns == 30
-    assert saved.segment_count == 1
+    assert saved.segment_count == 2
+    assert saved.recovery_attempted_stage is not None
 
 
 # ── 测试 2: max_turns 被记录为 paused ──
@@ -405,10 +411,10 @@ def test_autonomous_resume_after_failed_finalizer_starts_fresh_session(
     # 验证状态更新
     saved = load_autonomous_state(task_dir)
     assert saved is not None
-    # resume 增加 segment_count → 3
-    assert saved.segment_count == 3
-    # 不会再次自动 recovery（recovery_attempted_stage 已设置，
-    # 且 resume 的 fake 返回 completed 无标记，不满足 recovery 条件）
+    # Round 2 起，resume 的 no_marker 开发调用在同一 invocation 内继续
+    # 消耗一次有界 fresh-session finalizer recovery：
+    # start(dev+recovery=2) + resume(dev+recovery=2) → segment_count = 4。
+    assert saved.segment_count == 4
     assert saved.recovery_attempted_stage is not None
 
 
@@ -608,7 +614,9 @@ def test_autonomous_marker_only_without_json_is_stage_result_invalid(
         ]
     )
 
-    # stage_result_invalid → paused → exit 1
+    # stage_result_invalid → 同一 invocation 内触发一次有界 finalizer
+    # recovery（fake 依旧不写 STAGE_RESULT.json → recovery 失败）→
+    # paused → exit 1。标记本身永远不足以完成任务。
     assert exit_code == 1
 
     from long_agent_orchestrator.cli import _task_directory
@@ -618,7 +626,11 @@ def test_autonomous_marker_only_without_json_is_stage_result_invalid(
 
     assert saved is not None
     assert saved.status == "paused"
-    assert saved.last_stage_result == "stage_result_invalid"
+    assert saved.status != "completed"
+    # stage_result_invalid 已被路由进有界 recovery；recovery 未产出
+    # 结构化结果，最终记录为 recovery_incomplete。
+    assert saved.last_stage_result == "recovery_incomplete"
+    assert saved.recovery_attempted_stage is not None
 
 
 # ── 测试 5b: 无标记但有效 task_complete JSON → completed ──
@@ -1387,14 +1399,17 @@ def test_stale_running_status_can_resume(
         ]
     )
 
-    # 完成但无标记 → paused → exit 1
+    # 完成但无标记：no_marker 触发一次有界 finalizer recovery → paused
+    # → exit 1（Round 2：recovery 不再要求 operator 再 resume 一次）。
     assert exit_code == 1
 
     saved = load_autonomous_state(task_dir)
     assert saved is not None
-    assert saved.segment_count == 1
-    # session_generation 应增加（新 session id 不同）
-    assert saved.session_generation == 1
+    # resume 的开发调用 + 有界 finalizer recovery 各一次。
+    assert saved.segment_count == 2
+    # session_generation 应增加（开发 session id 不同 + finalizer
+    # fresh session）。
+    assert saved.session_generation == 2
 
 
 def test_running_status_with_lock_held_rejected(
@@ -1506,10 +1521,14 @@ def test_blocked_status_can_resume(
             str(state_root),
             "--claude-executable",
             str(fake_claude),
+            # 本测试关注 blocked→resume 的单阶段语义；Round 2 起 resume
+            # 默认继续多阶段，这里显式限制阶段预算以保持测试焦点。
+            "--max-stages",
+            "1",
         ]
     )
 
-    # stage_complete → paused → exit 1
+    # stage_complete → paused（阶段预算边界）→ exit 1
     assert exit_code == 1
 
     saved = load_autonomous_state(task_dir)
@@ -1578,8 +1597,10 @@ def test_blocked_without_session_id_creates_new_session(
 
     saved = load_autonomous_state(task_dir)
     assert saved is not None
-    # session_generation 应增加
-    assert saved.session_generation == 1
+    # session_generation 应增加：开发新 session + no_marker 触发的
+    # 有界 fresh-session finalizer recovery（Round 2 续跑语义）。
+    assert saved.session_generation == 2
+    assert saved.segment_count == 2
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -1767,12 +1788,15 @@ def test_resume_saves_running_before_claude_call(
     )
     save_autonomous_state(state, task_dir)
 
-    # 使用一个在执行前检查状态文件的 fake Claude
+    # 使用一个在执行前检查状态文件的 fake Claude（仅首次调用时捕获，
+    # Round 2 起 no_marker 会在同一 invocation 内追加 finalizer 调用）
     state_capture = tmp_path / "state_before_claude.json"
     fake_claude_script = tmp_path / "fake_claude_check.sh"
     fake_claude_script.write_text(
         f"""#!/usr/bin/env bash
-cp "{task_dir}/autonomous-state.json" "{state_capture}"
+if [ ! -f "{state_capture}" ]; then
+  cp "{task_dir}/autonomous-state.json" "{state_capture}"
+fi
 cat <<'JSON'
 {{
   "is_error": false,

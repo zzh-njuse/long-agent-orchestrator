@@ -157,6 +157,10 @@ def _start_arguments(
         str(state_root),
         "--claude-executable",
         str(fake_claude),
+        # 本文件聚焦“单次调用的能力探测/注入”契约；Round 2 起 start
+        # 默认跨阶段续跑，这里限制阶段预算保持单阶段观察窗口。
+        "--max-stages",
+        "1",
     ]
 
 

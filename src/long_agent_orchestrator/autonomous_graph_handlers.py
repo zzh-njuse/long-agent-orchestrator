@@ -31,6 +31,7 @@ from long_agent_orchestrator.requirement_source_authority import (
     enforce_requirement_source_authority,
 )
 from long_agent_orchestrator.vnext_control_flow import (
+    completion_audit_permits_continuation,
     persist_authoritative_completion_state,
     resolve_requirement_verification_waiting,
 )
@@ -88,6 +89,13 @@ def create_autonomous_runtime_action_handlers(
     claude_executable: str | None = None,
     max_turns: int | None = None,
     human_wait_minutes: int = 15,
+    # Round 2 lifecycle contract: an unresolved human input is a TRUE
+    # operator boundary for invocations that do not opt into inline
+    # deadline waiting. When False, an unresolved pending breaks the
+    # lifecycle loop (the operator answers, then resumes); when True the
+    # loop waits up to human_wait_minutes and applies the fallback
+    # decision, matching the historical --continuous behavior.
+    wait_for_human_input: bool = True,
     save_state_handler: SaveAutonomousStateHandler = (save_autonomous_state),
 ) -> AutonomousGraphActionHandlers:
     """Create handlers bound to one autonomous task runtime."""
@@ -163,7 +171,7 @@ def create_autonomous_runtime_action_handlers(
         result = waiting_input_handler(
             task_directory=task_directory,
             repository_path=repository_path,
-            continuous=True,
+            continuous=wait_for_human_input,
         )
 
         if result.is_corrupted:
@@ -315,17 +323,12 @@ def create_autonomous_runtime_action_handlers(
             # - install a repair PLAN and return the ordinary
             #   Development-ready handoff shape.
             #
-            # Do not continue merely because the state is paused:
-            # legacy/inconclusive completion audits intentionally return
-            # plan_exhausted and must stop this loop.
-            development_ready = (
-                updated_state.status
-                == "paused"
-                and updated_state.handoff_ready
-                and updated_state.last_stage_result
-                == "stage_complete"
-            )
-
+            # Whether such a result may continue the lifecycle loop is the
+            # SINGLE shared Controller predicate (Round 2): legacy /
+            # inconclusive completion audits intentionally return
+            # plan_exhausted without installing a next deterministic
+            # action and must stop this loop.
+            #
             # Authoritative completion-audit outcomes (complete /
             # Requirement Verification waiting / HUMAN_REQUIRED) are
             # persisted through the shared Controller transition so the
@@ -340,14 +343,13 @@ def create_autonomous_runtime_action_handlers(
                 save_state=save_state_handler,
             )
 
-            if (
-                updated_state.status
-                == "waiting_input"
-                or development_ready
-            ):
-                loop_directive = "continue"
-            else:
-                loop_directive = "break"
+            loop_directive = (
+                "continue"
+                if completion_audit_permits_continuation(
+                    updated_state
+                )
+                else "break"
+            )
 
             return {
                 "autonomous_state": updated_state,

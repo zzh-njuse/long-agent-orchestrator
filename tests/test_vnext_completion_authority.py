@@ -510,10 +510,15 @@ def test_vnext_development_task_complete_never_completes(
     assert state.plan_required is True
     # The Development task_complete claim must not grant TASK_COMPLETE.
     assert state.status != "completed"
-    assert state.status == "paused"
-    assert state.handoff_ready is False
-    assert state.last_stage_result == "plan_exhausted"
-    assert exit_code == 1
+
+    # Round 2 lifecycle contract: plan exhaustion now hands off to the
+    # Completion Audit in the SAME invocation. This fake cannot speak the
+    # Auditor protocol, so the audit fails closed exactly as the bounded
+    # audit-protocol policy prescribes: HUMAN_REQUIRED(audit_protocol_
+    # failed), exit 3 — still never TASK_COMPLETE from Development.
+    assert state.status == "human_required"
+    assert state.human_required_reason == "audit_protocol_failed"
+    assert exit_code == 3
 
     # PLAN is fully complete: this is PLAN_COMPLETE, not TASK_COMPLETE.
     plan = load_autonomous_plan(
@@ -522,9 +527,10 @@ def test_vnext_development_task_complete_never_completes(
     )
     assert [stage.status for stage in plan.stages] == ["completed"]
 
-    # Controller Completion Authority has not executed: no audit cycle
-    # artifacts exist yet.
-    assert not (task_directory / "audit").exists()
+    # Controller Completion Authority WAS entered automatically (the
+    # audit seam started without another operator resume); the audit
+    # cycle bootstrap ran before the protocol failure.
+    assert (task_directory / "audit").exists()
 
     # The structured result keeps the claim, but the state machine
     # downgraded its authority.
@@ -779,7 +785,11 @@ def test_vnext_bootstrap_creates_and_activates_before_development(
         )
     )
 
-    assert exit_code == 1
+    # Round 2: the single planned stage exhausts the plan and the same
+    # invocation enters the Completion Audit; the protocol-incapable fake
+    # fails the audit closed (HUMAN_REQUIRED, exit 3) — after the
+    # requirement bootstrap below has already been proven.
+    assert exit_code == 3
 
     # REQREV-000001 exists and active.json points exactly at it.
     revision_root = requirement_revision_path(

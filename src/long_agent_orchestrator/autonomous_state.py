@@ -198,6 +198,14 @@ class AutonomousState(BaseModel):
 
     recovery_last_failure: str | None = None
 
+    # ── Lifecycle no-progress guard（Round 2）──
+    # 连续 max_no_progress_steps 个控制步内 durable 语义状态完全没有变化时，
+    # 自治生命周期循环显式停止并记录原因。它是 runaway 保护的最后防线：
+    # 正常的每个控制步都会改变下列之一（stage/plan/recovery/audit 进度），
+    # 因此该字段为 None 表示从未触发。非 None 时由 operator 检查后处理。
+    lifecycle_no_progress_triggered_at: str | None = None
+    lifecycle_no_progress_detail: str | None = None
+
     # ── 外部上下文容量保护 ──
     # 这些字段只观察 shim 写出的请求尺寸，不修改 Claude Code 的系统
     # prompt、工具或内部上下文管理。达到 hard limit 时终止当前 CLI

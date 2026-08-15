@@ -99,6 +99,10 @@ fi
             "500",
             "--context-poll-seconds",
             "0.05",
+            # 本测试聚焦“context guard 触发 fresh finalizer”的单阶段契约；
+            # Round 2 起 start 默认续跑后续阶段，这里限制阶段预算。
+            "--max-stages",
+            "1",
         ]
     )
 

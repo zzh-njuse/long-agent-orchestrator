@@ -1044,6 +1044,21 @@ def test_legacy_stage_decision_resume_semantics_unchanged(
         forbidden_verification,
     )
 
+    lifecycle_calls: list[bool] = []
+
+    def fake_lifecycle(**kwargs: object) -> Any:
+        lifecycle_calls.append(True)
+        return cast(
+            AutonomousState,
+            kwargs["state"],
+        )
+
+    monkeypatch.setattr(
+        cli,
+        "_continuous_loop",
+        fake_lifecycle,
+    )
+
     exit_code = main(
         _resume_argv(state_root, task_id="legacy-1")
     )
@@ -1051,6 +1066,9 @@ def test_legacy_stage_decision_resume_semantics_unchanged(
     # Legacy resolution still routes through the generic handler and
     # prepares the next stage (paused + stage_complete handoff).
     assert generic_calls == [True]
+    # Round 2: the resolved decision continues into the deterministic
+    # lifecycle loop in the SAME invocation instead of returning.
+    assert lifecycle_calls == [True]
     assert exit_code == 1
 
     reloaded = load_autonomous_state(task_directory)

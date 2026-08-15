@@ -10,7 +10,10 @@ from pathlib import Path
 import pytest
 from fake_claude_helpers import stage_result_write_bash
 
-from long_agent_orchestrator.autonomous_plan import AutonomousPlanStage
+from long_agent_orchestrator.autonomous_plan import (
+    AutonomousPlanStage,
+    load_autonomous_plan,
+)
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
     TASK_COMPLETE_MARKER,
@@ -1115,10 +1118,15 @@ def test_B14_handoff_invalid_does_not_start_new_session(
     saved = load_autonomous_state(task_dir)
 
     assert saved is not None
-    # session_generation 应为 1（首阶段新 session），但不应有更多
-    assert saved.session_generation == 1
-    # 状态应为 paused，不是 completed
+    # Round 2 起，handoff_invalid 属于有界 finalizer recovery 的可恢复
+    # 分类：同一 invocation 内运行一次 fresh-session finalizer（新的
+    # finalizer session，不是新的 Development session）。finalizer 依旧
+    # 未更新 handoff → 任务保持 paused，绝不是 completed。
+    assert saved.session_generation == 2
+    assert saved.segment_count == 2
     assert saved.status == "paused"
+    assert saved.status != "completed"
+    assert saved.recovery_attempted_stage is not None
 
 
 def test_B15_task_complete_with_valid_handoff_is_completed(
@@ -1207,15 +1215,16 @@ def test_B16_task_complete_with_invalid_handoff_not_completed(
 # ══════════════════════════════════════════════════════════════════
 
 
-def test_C17_only_max_turns_auto_recovery(
+def test_C17_completed_without_marker_runs_bounded_recovery_once(
     tmp_path: Path,
 ) -> None:
-    """只有 max_turns 自动 recovery。"""
+    """正常完成但无结构化结果：Round 2 起同一 invocation 内有界 recovery 一次。"""
     repository_path = tmp_path / "repo"
     _initialize_repository(repository_path)
 
     state_root = tmp_path / "state"
-    # 正常完成但无标记 → 不触发 recovery
+    # 正常完成但无标记 → no_marker 属于可恢复分类，触发一次
+    # fresh-session finalizer recovery（recovery 预算 2/stage 之内）。
     fake_claude = _make_fake_claude(
         tmp_path,
         result_text="I made progress",
@@ -1241,14 +1250,17 @@ def test_C17_only_max_turns_auto_recovery(
     saved = load_autonomous_state(task_dir)
 
     assert saved is not None
-    assert saved.segment_count == 1  # 只有一次调用，没有 recovery
-    assert saved.recovery_attempted_stage is None
+    # 开发调用 + 一次有界 finalizer recovery；recovery 未产出结构化
+    # 结果 → paused（不是 completed，也不是 blocked）。
+    assert saved.segment_count == 2
+    assert saved.recovery_attempted_stage is not None
+    assert saved.status == "paused"
 
 
-def test_C18_no_marker_does_not_auto_recovery(
+def test_C18_no_marker_recovery_is_bounded(
     tmp_path: Path,
 ) -> None:
-    """no_marker 不自动 recovery。"""
+    """no_marker 的 recovery 有界：失败后停止，不无限重试。"""
     repository_path = tmp_path / "repo"
     _initialize_repository(repository_path)
 
@@ -1278,8 +1290,10 @@ def test_C18_no_marker_does_not_auto_recovery(
     saved = load_autonomous_state(task_dir)
 
     assert saved is not None
-    assert saved.segment_count == 1
-    assert saved.recovery_attempted_stage is None
+    # 同 C17：一次开发调用 + 一次有界 recovery，失败即停。
+    assert saved.segment_count == 2
+    assert saved.recovery_attempted_stage is not None
+    assert saved.status == "paused"
 
 
 def test_C19_api_error_without_turns_stays_blocked(
@@ -1595,6 +1609,10 @@ fi
             str(state_root),
             "--claude-executable",
             str(script),
+            # 本测试聚焦“被恢复阶段的计数只增加一次”；Round 2 起 start
+            # 默认续跑后续阶段，这里限制阶段预算保持单阶段窗口。
+            "--max-stages",
+            "1",
         ]
     )
 
@@ -1648,10 +1666,15 @@ def test_C24_recovery_max_turns_no_further_recovery(
     assert saved.recovery_attempted_stage is not None
 
 
-def test_C25_resume_no_auto_recovery_for_same_stage(
+def test_C25_resume_recovery_for_same_stage_is_budget_bounded(
     tmp_path: Path,
 ) -> None:
-    """后续 autonomous-resume 也不会对同一阶段再次自动 recovery。"""
+    """后续 autonomous-resume 对同一阶段的 recovery 受 2 次预算约束。
+
+    Round 2 契约：no_marker/max_turns 类可恢复失败在有预算剩余时由
+    同一 invocation 继续消耗预算恢复，不再要求 operator 逐次 resume；
+    预算耗尽后停止并交还 operator。
+    """
     repository_path = tmp_path / "repo"
     _initialize_repository(repository_path)
 
@@ -1706,10 +1729,13 @@ def test_C25_resume_no_auto_recovery_for_same_stage(
 
     saved = load_autonomous_state(task_dir)
     assert saved is not None
-    # resume 增加 segment_count，但不触发 recovery
-    assert saved.segment_count == 3
-    # recovery_attempted_stage 仍为之前设置的值
+    # resume 的开发调用（无结构化结果 → no_marker）在同一 invocation 内
+    # 继续消耗该阶段剩余的 recovery 预算（2 次中的第 2 次）：
+    # start(2) + resume(dev+recovery=2) → segment_count = 4。
+    assert saved.segment_count == 4
     assert saved.recovery_attempted_stage is not None
+    # 预算耗尽后停止，交还 operator（paused，不是无限循环）。
+    assert saved.status == "paused"
 
 
 def test_C26_recovery_error_is_blocked(
@@ -3240,6 +3266,10 @@ JSON
             str(state_root),
             "--claude-executable",
             str(script),
+            # 本测试聚焦“API 重试耗尽后的 fresh finalizer 收尾”单阶段
+            # 契约；Round 2 起 start 默认续跑后续阶段，这里限制阶段预算。
+            "--max-stages",
+            "1",
         ]
     )
 
@@ -3503,10 +3533,25 @@ JSON
     verification = load_verification_result(task_directory)
 
     assert saved is not None
+    # 外部验证报告是权威事实来源：完成声明被拒绝。
     assert verification.status == "failed"
     assert saved.stage_count == 0
     assert saved.handoff_ready is False
-    assert saved.last_stage_result == "verification_failed"
+    assert saved.last_stage_result != "stage_complete"
+    # Round 2 起，verification_failed 是既有路由策略中的 same-stage
+    # 自动重试分类：同一 invocation 内有界重试（stage-local attempt
+    # 预算）后停止。本 fake 的 HANDOFF 时间戳固定，重试轮次经
+    # handoff 校验/finalizer 协议路径收敛，最终记录为二者之一。
+    assert saved.last_stage_result in {
+        "verification_failed",
+        "structured_finalizer_invalid",
+    }
+
+    retried_plan = load_autonomous_plan(
+        repository_path,
+        expected_task_id="external-verification-failure",
+    )
+    assert retried_plan.stages[0].status != "completed"
 
 
 def test_recovery_prompt_reads_report_without_running_commands(

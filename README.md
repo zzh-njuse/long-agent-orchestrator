@@ -62,9 +62,17 @@ Resume a paused or waiting task:
 
 ```bash
 uv run long-agent autonomous-resume \
-  --task-id example-task \
-  --continuous
+  --task-id example-task
 ```
+
+One `autonomous-resume` continues across every mechanically-known phase
+boundary — Stage → Stage, plan exhaustion → Completion Audit, Audit →
+committed repair stages, Repair → re-Audit, bounded recovery — until a
+true operator boundary (human decision, hard budget, nonrecoverable
+state, or completion). Passing `--continuous` additionally makes the
+invocation wait inline (up to `--human-wait-minutes`) for an unresolved
+human decision instead of returning to the operator immediately. See
+`docs/autonomous-lifecycle.md` for the full contract.
 
 Answer a pending human decision:
 

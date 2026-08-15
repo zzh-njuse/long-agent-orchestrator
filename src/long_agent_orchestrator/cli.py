@@ -23,11 +23,11 @@ from long_agent_orchestrator.autonomous_graph import AutonomousLoopDirective
 from long_agent_orchestrator.autonomous_graph_handlers import (
     create_autonomous_runtime_action_handlers,
 )
-from long_agent_orchestrator.autonomous_graph_store import (
-    run_autonomous_graph_control_step,
-)
 from long_agent_orchestrator.autonomous_invocation import (
     AutonomousInvocationService,
+)
+from long_agent_orchestrator.autonomous_lifecycle import (
+    run_autonomous_lifecycle,
 )
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
@@ -211,6 +211,7 @@ from long_agent_orchestrator.verification import (
     save_verification_result,
 )
 from long_agent_orchestrator.vnext_control_flow import (
+    completion_audit_permits_continuation,
     persist_authoritative_completion_state,
     resolve_requirement_verification_waiting,
 )
@@ -2119,18 +2120,27 @@ def _continuous_loop(
     lock_fd: int,
     stages_started: int,
     human_wait_minutes: int = 15,
+    wait_for_human_input: bool = True,
 ) -> AutonomousState:
-    """连续运行循环：STAGE_COMPLETE 后自动启动新 session。
+    """自治生命周期循环（Round 2 起，也是默认 resume/start 的续跑循环）。
 
     调用方已持有 lock_fd。整个循环期间持续持有锁。
     每个阶段结束后立即保存状态。
-    completed 或 blocked 时立即停止。
-    达到 max_stages 时保持 paused。
+
+    循环由 deterministic 路由策略驱动（见 autonomous_lifecycle 与
+    autonomous_routing）：只要下一个安全动作已被 Controller 机械可知
+    （下一阶段 / Completion Audit / Repair 阶段 / 有预算的 recovery），
+    就在同一 invocation 内继续；只有真正的 operator boundary 才停止
+    （human input、硬预算、blocked、completed、no-progress guard）。
 
     Args:
         stages_started: 调用方已启动的正常开发阶段数（含首个阶段）。
                         循环在此基础上继续计数。
         human_wait_minutes: 等待人工决策的超时分钟数。
+        wait_for_human_input: True 时未决人工输入按历史 --continuous
+                        语义内联等待到 deadline 并采用 fallback；
+                        False 时未决人工输入是 TRUE operator boundary，
+                        立即停止并返回 operator。
     """
     action_handlers = create_autonomous_runtime_action_handlers(
         task_directory=task_directory,
@@ -2142,38 +2152,70 @@ def _continuous_loop(
         claude_executable=claude_executable,
         max_turns=max_turns,
         human_wait_minutes=human_wait_minutes,
+        wait_for_human_input=(wait_for_human_input),
     )
 
-    while True:
-        graph_step = run_autonomous_graph_control_step(
-            autonomous_state=state,
-            stages_started=stages_started,
-            max_stages=max_stages,
-            task_directory=task_directory,
-            action_handlers=action_handlers,
-        )
-        state = graph_step.autonomous_state
-        stages_started = graph_step.stages_started
+    lifecycle_result = run_autonomous_lifecycle(
+        state=state,
+        task_directory=task_directory,
+        stages_started=stages_started,
+        max_stages=max_stages,
+        action_handlers=action_handlers,
+    )
 
-        if graph_step.loop_directive == "continue":
-            continue
-
-        if graph_step.loop_directive == "break":
-            break
-
-        raise RuntimeError(
-            "Autonomous Graph returned unsupported "
-            "loop directive "
-            f"{graph_step.loop_directive!r} "
-            f"for action {graph_step.next_action!r}"
-        )
-
-    return state
+    return lifecycle_result.state
 
 
 # ══════════════════════════════════════════════════════════════════
 # 命令实现
 # ══════════════════════════════════════════════════════════════════
+
+
+def _continue_autonomous_lifecycle(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+    max_turns: int,
+    max_stages: int,
+    lock_fd: int,
+    stages_started: int,
+    human_wait_minutes: int,
+    wait_for_human_input: bool,
+) -> AutonomousState:
+    """Round 2 lifecycle tail shared by autonomous-start / autonomous-resume.
+
+    After the invocation's first durable action, deterministic continuation
+    is no longer optional: as long as the Controller mechanically knows the
+    next safe action (next stage, Completion Audit after plan exhaustion,
+    committed repair stages, budgeted recovery), the same invocation keeps
+    executing it. Only a TRUE operator boundary ends the process —
+    terminal macro states return unchanged; everything else is drained by
+    the routing-driven lifecycle loop (which itself stops on human input
+    per ``wait_for_human_input``, hard budgets, blocked states, or the
+    no-progress guard).
+
+    A successful internal transition (``stage_complete``,
+    ``plan_exhausted``) therefore never ends the top-level process by
+    itself.
+    """
+
+    if state.status in ("completed", "blocked", "human_required"):
+        return state
+
+    return _continuous_loop(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+        max_turns=max_turns,
+        max_stages=max_stages,
+        lock_fd=lock_fd,
+        stages_started=stages_started,
+        human_wait_minutes=human_wait_minutes,
+        wait_for_human_input=(wait_for_human_input),
+    )
 
 
 def _run_autonomous_start(
@@ -2410,7 +2452,10 @@ def _run_autonomous_start(
             stage_document=stage_document,
             max_turns=max_turns,
             human_wait_minutes=human_wait_minutes,
-            allow_incomplete_result=continuous,
+            # Round 2: bounded finalizer recovery of incomplete results is
+            # deterministic continuation policy, not a --continuous
+            # extra. The stage-local recovery budget still bounds it.
+            allow_incomplete_result=True,
         )
         state = processed.state
 
@@ -2432,47 +2477,23 @@ def _run_autonomous_start(
             )
             return _autonomous_exit_code(state)
 
-        if processed.action == "waiting_input":
-            if continuous:
-                state = _continuous_loop(
-                    state=state,
-                    task_directory=task_directory,
-                    repository_path=repository_path,
-                    claude_executable=claude_executable,
-                    max_turns=max_turns,
-                    max_stages=max_stages,
-                    lock_fd=lock_fd,
-                    stages_started=1,
-                    human_wait_minutes=human_wait_minutes,
-                )
-
-                _print_autonomous_outcome(
-                    state,
-                    json_output=arguments.json_output,
-                    task_directory=task_directory,
-                )
-                return _autonomous_exit_code(state)
-
-            _print_autonomous_outcome(
-                state,
-                json_output=arguments.json_output,
-                task_directory=task_directory,
-            )
-            return _autonomous_exit_code(state)
-
-        if continuous and state.status not in ("completed", "blocked"):
-            human_wait_minutes = getattr(arguments, "human_wait_minutes", 15)
-            state = _continuous_loop(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                claude_executable=claude_executable,
-                max_turns=max_turns,
-                max_stages=max_stages,
-                lock_fd=lock_fd,
-                stages_started=1,
-                human_wait_minutes=human_wait_minutes,
-            )
+        # Round 2 lifecycle contract: 继续跑完所有 deterministic 阶段边界
+        # 直到真正的 operator boundary。未决人工输入在非
+        # wait_for_human_input 模式下由 lifecycle 循环立即停下并交还
+        # operator；wait_for_human_input 模式沿历史 --continuous 语义
+        # 内联等待。
+        state = _continue_autonomous_lifecycle(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
+            max_turns=max_turns,
+            max_stages=max_stages,
+            lock_fd=lock_fd,
+            stages_started=1,
+            human_wait_minutes=human_wait_minutes,
+            wait_for_human_input=continuous,
+        )
 
         _print_autonomous_outcome(
             state,
@@ -2920,60 +2941,18 @@ def _run_autonomous_resume(
                     existing.current_stage_session_id = None
                     save_autonomous_state(existing, task_directory)
 
-                    if continuous:
-                        # The approved/rejected revision must leave PLAN and
-                        # state synchronized before any new Claude stage starts.
-                        _validate_plan_state_progress_consistency(
-                            state=existing,
-                            repository_path=repository_path,
-                        )
-                        state = _continuous_loop(
-                            state=existing,
-                            task_directory=task_directory,
-                            repository_path=repository_path,
-                            claude_executable=claude_executable,
-                            max_turns=max_turns,
-                            max_stages=max_stages,
-                            lock_fd=lock_fd,
-                            stages_started=0,
-                            human_wait_minutes=human_wait_minutes,
-                        )
-                        _print_autonomous_outcome(
-                            state,
-                            json_output=arguments.json_output,
-                            task_directory=task_directory,
-                        )
-                        return _autonomous_exit_code(state)
-
-                    _print_autonomous_outcome(
-                        existing,
-                        json_output=arguments.json_output,
-                        task_directory=task_directory,
+                    # The approved/rejected revision must leave PLAN and
+                    # state synchronized before any new Claude stage starts.
+                    _validate_plan_state_progress_consistency(
+                        state=existing,
+                        repository_path=repository_path,
                     )
-                    return _autonomous_exit_code(existing)
 
-                existing.last_decision_source = resolution.source
-                existing.status = "paused"
-                save_autonomous_state(existing, task_directory)
-
-                # continuous 模式：决策解决后启动全新 session 继续
-                if continuous:
-                    if resume_completion_audit:
-                        existing.handoff_ready = False
-                        existing.last_stage_result = "plan_exhausted"
-                    else:
-                        # 重置 handoff 状态以启动新阶段
-                        existing.handoff_ready = True
-                        existing.last_stage_result = "stage_complete"
-                    existing.claude_session_id = None  # resume_session_id=None
-                    # session_generation 不在此处增加；
-                    # 只有真正调用新 session 返回新 session_id 时
-                    # 由 update_state_after_stage 统一增加。
-                    save_autonomous_state(existing, task_directory)
-
-                    # 进入 continuous loop（stages_started=0 因为
-                    # 决策解决不消耗阶段额度）
-                    state = _continuous_loop(
+                    # Round 2 lifecycle contract: an applied PLAN revision
+                    # is a resolved operator decision, not a stopping
+                    # point. Continue deterministic execution (the loop
+                    # stops by itself at the next true boundary).
+                    state = _continue_autonomous_lifecycle(
                         state=existing,
                         task_directory=task_directory,
                         repository_path=repository_path,
@@ -2981,8 +2960,10 @@ def _run_autonomous_resume(
                         max_turns=max_turns,
                         max_stages=max_stages,
                         lock_fd=lock_fd,
+                        # 决策解决不消耗阶段额度
                         stages_started=0,
                         human_wait_minutes=human_wait_minutes,
+                        wait_for_human_input=continuous,
                     )
                     _print_autonomous_outcome(
                         state,
@@ -2991,27 +2972,45 @@ def _run_autonomous_resume(
                     )
                     return _autonomous_exit_code(state)
 
-                # 非 continuous 模式：决策解决后，下一次 resume
-                # 启动新开发阶段或重新运行 completion audit。
+                existing.last_decision_source = resolution.source
+                existing.status = "paused"
+
+                # 决策解决后启动全新 session 继续（Round 2 起
+                # 非 --continuous 的 resume 同样继续，而不是把
+                # stage_complete 交还给 operator 再 resume 一次）。
                 if resume_completion_audit:
                     existing.handoff_ready = False
                     existing.last_stage_result = "plan_exhausted"
                 else:
+                    # 重置 handoff 状态以启动新阶段
                     existing.handoff_ready = True
                     existing.last_stage_result = "stage_complete"
-                existing.claude_session_id = None
+                existing.claude_session_id = None  # resume_session_id=None
                 # session_generation 不在此处增加；
                 # 只有真正调用新 session 返回新 session_id 时
                 # 由 update_state_after_stage 统一增加。
-                # 状态改为 paused，下次 resume 启动新 session
-                existing.status = "paused"
                 save_autonomous_state(existing, task_directory)
+
+                # 进入 lifecycle 循环（stages_started=0 因为
+                # 决策解决不消耗阶段额度）
+                state = _continue_autonomous_lifecycle(
+                    state=existing,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    claude_executable=claude_executable,
+                    max_turns=max_turns,
+                    max_stages=max_stages,
+                    lock_fd=lock_fd,
+                    stages_started=0,
+                    human_wait_minutes=human_wait_minutes,
+                    wait_for_human_input=continuous,
+                )
                 _print_autonomous_outcome(
-                    existing,
+                    state,
                     json_output=arguments.json_output,
                     task_directory=task_directory,
                 )
-                return _autonomous_exit_code(existing)
+                return _autonomous_exit_code(state)
 
             # 不应到达此处
             _print_autonomous_outcome(
@@ -3046,8 +3045,16 @@ def _run_autonomous_resume(
                 state,
                 task_directory,
             )
-            if continuous and state.status == "waiting_input":
-                state = _continuous_loop(
+            # Round 2 lifecycle contract: 审计结果能否继续由与 continuous
+            # graph run_completion_audit 节点完全相同的共享 Controller
+            # 谓词决定（completion_audit_permits_continuation）：
+            # - Requirement Verification waiting -> lifecycle 循环内解决；
+            # - 已提交的 repair PLAN（paused+handoff_ready+stage_complete）
+            #   -> 直接继续执行 repair 阶段，不再需要 operator 再 resume；
+            # - legacy/inconclusive 审计（plan_exhausted、无下一动作）
+            #   -> 停止交还 operator（保持既有语义）。
+            if completion_audit_permits_continuation(state):
+                state = _continue_autonomous_lifecycle(
                     state=state,
                     task_directory=task_directory,
                     repository_path=repository_path,
@@ -3055,8 +3062,10 @@ def _run_autonomous_resume(
                     max_turns=max_turns,
                     max_stages=max_stages,
                     lock_fd=lock_fd,
+                    # 审计不消耗阶段额度
                     stages_started=0,
                     human_wait_minutes=human_wait_minutes,
+                    wait_for_human_input=continuous,
                 )
             _print_autonomous_outcome(
                 state,
@@ -3213,7 +3222,10 @@ def _run_autonomous_resume(
             stage_document=stage_document,
             max_turns=max_turns,
             human_wait_minutes=human_wait_minutes,
-            allow_incomplete_result=continuous,
+            # Round 2: bounded finalizer recovery of incomplete results is
+            # deterministic continuation policy, not a --continuous extra.
+            # The stage-local recovery budget still bounds it.
+            allow_incomplete_result=True,
         )
         state = processed.state
 
@@ -3235,50 +3247,25 @@ def _run_autonomous_resume(
             )
             return _autonomous_exit_code(state)
 
-        if processed.action == "waiting_input":
-            if continuous:
-                state = _continuous_loop(
-                    state=state,
-                    task_directory=task_directory,
-                    repository_path=repository_path,
-                    claude_executable=claude_executable,
-                    max_turns=max_turns,
-                    max_stages=max_stages,
-                    lock_fd=lock_fd,
-                    stages_started=(
-                        resume_stage_budget_consumed
-                    ),
-                    human_wait_minutes=human_wait_minutes,
-                )
-
-                _print_autonomous_outcome(
-                    state,
-                    json_output=arguments.json_output,
-                    task_directory=task_directory,
-                )
-                return _autonomous_exit_code(state)
-
-            _print_autonomous_outcome(
-                state,
-                json_output=arguments.json_output,
-                task_directory=task_directory,
-            )
-            return _autonomous_exit_code(state)
-
-        if continuous and state.status not in ("completed", "blocked"):
-            state = _continuous_loop(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                claude_executable=claude_executable,
-                max_turns=max_turns,
-                max_stages=max_stages,
-                lock_fd=lock_fd,
-                stages_started=(
-                    resume_stage_budget_consumed
-                ),
-                human_wait_minutes=human_wait_minutes,
-            )
+        # Round 2 lifecycle contract: 一次 resume 在首个阶段之后继续执行
+        # 所有机械可知的下一步（下一阶段 / 审计 / repair / 有预算的
+        # recovery），直到真正的 operator boundary。waiting_input 交给
+        # lifecycle 循环的等待策略处理（wait_for_human_input=False 时立即
+        # 停止并交还 operator，保持默认 resume 的人工决策语义）。
+        state = _continue_autonomous_lifecycle(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
+            max_turns=max_turns,
+            max_stages=max_stages,
+            lock_fd=lock_fd,
+            stages_started=(
+                resume_stage_budget_consumed
+            ),
+            human_wait_minutes=human_wait_minutes,
+            wait_for_human_input=continuous,
+        )
 
         _print_autonomous_outcome(
             state,
@@ -4527,7 +4514,13 @@ def _add_continuous_arguments(
         "--continuous",
         action="store_true",
         default=False,
-        help="Enable continuous mode: auto-start new sessions after STAGE_COMPLETE",
+        help=(
+            "Wait inline (up to --human-wait-minutes) for unresolved human "
+            "decisions and apply the fallback at the deadline. Multi-phase "
+            "lifecycle continuation (Stage -> Stage, plan exhaustion -> "
+            "Completion Audit, Audit -> Repair, bounded recovery) is always "
+            "on; see docs/autonomous-lifecycle.md"
+        ),
     )
     parser.add_argument(
         "--max-stages",

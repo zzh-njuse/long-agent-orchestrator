@@ -10,6 +10,13 @@
 > failed-stage evidence injection, optional non-authoritative human diagnosis,
 > explicit `--reverify-current-stage`, timeout-session recovery hardening,
 > persisted Claude effort configuration, and large-prompt stdin transport.
+>
+> Round 2 (2026-08-15) made this control loop the DEFAULT lifecycle for every
+> `autonomous-resume` / `autonomous-start` invocation (no longer gated behind
+> `--continuous`), centralized the loop driver with a no-progress guard in
+> `autonomous_lifecycle.py`, and let routing — not the development node —
+> own the `plan_exhausted` -> Completion Audit handoff. The current contract
+> is specified in `docs/autonomous-lifecycle.md`.
 
 > 状态：主循环迁移完成  
 > 迁移分支：`refactor/autonomous-langgraph`  

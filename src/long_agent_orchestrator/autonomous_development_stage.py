@@ -121,7 +121,23 @@ class DevelopmentStageService:
         )
 
         if state.plan_required and plan_stage is None:
-            return state, stages_started, "break"
+            # No dependency-ready stage remains. ``prepare_next_plan_stage``
+            # has already persisted the correct durable verdict
+            # (``plan_exhausted`` when every stage completed, ``blocked``
+            # for an unsatisfiable plan, HUMAN_REQUIRED for an exhausted
+            # stage-local budget). The ROUTING policy — not this node —
+            # owns the next lifecycle action: returning ``continue``
+            # hands control back to ``decide_autonomous_next_action``,
+            # which transitions plan exhaustion straight into the
+            # Completion Audit instead of pausing for an operator resume
+            # (Round 2 lifecycle contract). Terminal verdicts (blocked /
+            # human_required) are stopped by routing on the very next
+            # step, so this never continues real failure states.
+            return (
+                state,
+                stages_started,
+                "continue",
+            )
 
         prompt = new_stage_prompt(
             repository_path,

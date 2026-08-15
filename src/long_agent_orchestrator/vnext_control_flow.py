@@ -241,10 +241,44 @@ def persist_authoritative_completion_state(
     return True
 
 
+def completion_audit_permits_continuation(
+    state: AutonomousState,
+) -> bool:
+    """Whether one completion-audit result may continue the lifecycle loop.
+
+    This is the SINGLE Controller predicate shared by the continuous graph
+    completion-audit node and the explicit ``autonomous-resume`` completion
+    seam (Round 2 lifecycle contract).
+
+    Continuation is deterministic and safe only for:
+
+    - ``waiting_input`` — Requirement Verification (or a stage decision)
+      whose resolution the loop itself owns;
+    - a Development-ready repair handoff (``paused`` + ``handoff_ready`` +
+      ``stage_complete``) — the committed repair PLAN already proves the
+      Controller knows the next action.
+
+    Everything else stops the loop and returns to the operator:
+    ``completed`` / ``human_required`` are terminal macro states, and
+    legacy/inconclusive completion audits intentionally return
+    ``plan_exhausted`` without installing any next deterministic action.
+    """
+
+    if state.status == "waiting_input":
+        return True
+
+    return (
+        state.status == "paused"
+        and state.handoff_ready
+        and state.last_stage_result == "stage_complete"
+    )
+
+
 __all__ = [
     "RequirementVerificationAction",
     "RequirementVerificationResolution",
     "authoritative_completion_state_requires_persistence",
+    "completion_audit_permits_continuation",
     "persist_authoritative_completion_state",
     "resolve_requirement_verification_waiting",
 ]

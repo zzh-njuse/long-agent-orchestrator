@@ -28,7 +28,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fake_claude_helpers import stage_result_write_bash
+from fake_claude_helpers import (
+    claude_json_response,
+    handoff_write_bash,
+    stage_result_write_bash,
+)
 
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
@@ -1256,8 +1260,9 @@ def test_H9_decision_does_not_prematurely_increment_generation(
         ]
     )
 
-    # resume（非 continuous）：决策解决后 paused
-    # session_generation 不应在决策解决时增加
+    # resume（Round 2 起默认续跑）：决策解决本身不增加 session_generation；
+    # 增量只能来自解决之后真实启动的新 session。限制阶段预算使 resume
+    # 只启动一个后续阶段 session，从而精确断言“决策解决贡献 0 次增加”。
     fake_resume = _make_fake_claude(tmp_path, session_id="h9-resume")
     main(
         [
@@ -1268,14 +1273,20 @@ def test_H9_decision_does_not_prematurely_increment_generation(
             str(state_root),
             "--claude-executable",
             str(fake_resume),
+            "--max-stages",
+            "1",
         ]
     )
 
     saved = load_autonomous_state(task_dir)
     assert saved is not None
-    # 决策解决后 session_generation 仍为首阶段的值
-    # （只有真正调用新 session 后才增加）
-    assert saved.session_generation == gen_after_start
+    # 决策解决不增加 generation；唯一的 +1 来自解决后的新阶段 session
+    # （fresh-session finalizer recovery 对 no_marker 的续跑属于第二次
+    # 真实调用，见 Round 2 契约）。
+    assert saved.session_generation >= gen_after_start + 1
+    # 决策解决阶段本身没有产生任何 Claude 调用以外的 generation 跳变：
+    # generation 的每次增加都对应一个真实返回的新 session id。
+    assert saved.session_generation == 3
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -2167,6 +2178,13 @@ def test_H15_plan_revision_resolution_uses_specialized_handler(
             "long_agent_orchestrator.cli.apply_plan_revision_resolution",
             side_effect=fake_apply_plan_revision,
         ) as apply_mock,
+        # Round 2 起，PLAN 修订应用后 resume 继续进入 deterministic
+        # lifecycle 循环。本测试聚焦“修订解决走专用 handler”：用 spy
+        # 记录续跑入口（不真正执行阶段机制）。
+        patch(
+            "long_agent_orchestrator.cli._continuous_loop",
+            side_effect=lambda **kwargs: kwargs["state"],
+        ) as lifecycle_mock,
     ):
         exit_code = main(
             [
@@ -2184,6 +2202,8 @@ def test_H15_plan_revision_resolution_uses_specialized_handler(
 
     assert exit_code == 1
     assert apply_mock.call_count == 1
+    # 修订应用后，同一 invocation 继续进入 lifecycle 循环。
+    assert lifecycle_mock.call_count == 1
     assert saved is not None
     assert saved.status == "paused"
     assert saved.handoff_ready is True
@@ -2209,6 +2229,10 @@ def test_H16_plan_revision_approve_real_cli_end_to_end(
     agent_docs.mkdir(parents=True)
     (agent_docs / "DECISIONS.md").write_text(
         "# Decisions\n",
+        encoding="utf-8",
+    )
+    (agent_docs / "TASK.md").write_text(
+        "# Task\n\nTest real PLAN revision CLI flow.\n",
         encoding="utf-8",
     )
     (agent_docs / "HANDOFF.md").write_text(
@@ -2328,13 +2352,24 @@ Fallback: None
     assert response.message == "approve"
 
     # Resume should consume the real response and apply the real request.
-    # Claude must not run merely to resolve the human decision.
+    # Round 2 起，修订应用后同一 invocation 继续 deterministic 生命周期：
+    # 本任务批准后的 PLAN 已全部完成（历史 stage 不得重开），因此下一
+    # 个机械可知动作是 Completion Audit。Claude 的唯一调用必须是该
+    # 审计（完成审计协议 prompt），而不是为了“解决人工决策”而调用。
     claude_called = tmp_path / "h16_claude_called"
+    claude_prompts = tmp_path / "h16_prompts.txt"
+    handoff_counter = tmp_path / "h16_handoff_count.txt"
     fake_claude = tmp_path / "fake_claude_h16.sh"
     fake_claude.write_text(
         f"""#!/usr/bin/env bash
 touch "{claude_called}"
-exit 99
+printf '%s\\n---CALL---\\n' "$*" >> "{claude_prompts}"
+{handoff_write_bash(counter_file=handoff_counter)}
+{stage_result_write_bash(outcome="task_complete")}
+{claude_json_response(
+    session_id="h16-audit-session",
+    result_text="Audit complete",
+)}
 """,
         encoding="utf-8",
     )
@@ -2358,8 +2393,8 @@ exit 99
     )
     saved = load_autonomous_state(task_dir)
 
-    assert resume_exit == 1
-    assert not claude_called.exists()
+    # 审计接受任务完成：一次 resume 完成“应用修订 + 完成审计”。
+    assert resume_exit == 0
 
     assert applied_plan.revision == 2
     assert applied_plan.objective == "Complete the approved revised task."
@@ -2371,18 +2406,21 @@ exit 99
     )
 
     assert saved is not None
-    assert saved.status == "paused"
+    assert saved.status == "completed"
     assert saved.plan_revision == 2
     assert saved.completed_plan_stages == 1
-    assert saved.last_stage_result == "plan_exhausted"
-    assert saved.handoff_ready is False
+    assert saved.last_stage_result == "task_complete"
     assert saved.pending_input_type == "stage_decision"
     assert saved.last_decision_source == "human"
-    assert saved.claude_session_id is None
-    assert saved.current_stage_session_id is None
-    assert saved.stage_count == 1
-    assert saved.segment_count == 1
-    assert saved.session_generation == 1
+    assert saved.stage_count == 2
+    # 修订解决本身零调用；唯一的模型调用是 Completion Audit。
+    assert saved.segment_count == 2
+    assert saved.session_generation == 2
+    assert saved.last_completion_audit_session_id == "h16-audit-session"
+
+    prompts = claude_prompts.read_text(encoding="utf-8")
+    assert prompts.count("---CALL---") == 1
+    assert "Completion Audit Protocol" in prompts
 
     # Entire transient request/response pipeline must be cleaned.
     assert load_pending_human_input(task_dir) is None
@@ -2507,6 +2545,11 @@ Fallback: None
         pending_input_type="stage_decision",
         plan_required=True,
         plan_revision=1,
+        # 与磁盘上的 PLAN.json 保持一致（1 个 pending stage）。Round 2 起
+        # 非 --continuous 的修订应用同样执行 continuous 路径的
+        # PLAN/state 一致性校验。
+        plan_stage_count=1,
+        completed_plan_stages=0,
     )
     save_autonomous_state(state, task_dir)
 
@@ -2559,11 +2602,19 @@ exit 99
             decision="approve",
         )
 
-    with patch(
-        "long_agent_orchestrator.cli."
-        "apply_plan_revision_resolution",
-        side_effect=fake_plan_revision_resolution,
-    ) as apply_mock:
+    with (
+        patch(
+            "long_agent_orchestrator.cli."
+            "apply_plan_revision_resolution",
+            side_effect=fake_plan_revision_resolution,
+        ) as apply_mock,
+        # Round 2 起，残留事务收敛后 resume 继续 lifecycle；本测试聚焦
+        # “事务恢复本身不启动 Claude”，用 spy 记录取代真实阶段执行。
+        patch(
+            "long_agent_orchestrator.cli._continuous_loop",
+            side_effect=lambda **kwargs: kwargs["state"],
+        ) as lifecycle_mock,
+    ):
         exit_code = main(
             [
                 "autonomous-resume",
@@ -2580,6 +2631,9 @@ exit 99
 
     assert exit_code == 1
     assert apply_mock.call_count == 1
+    # 事务收敛进入了 lifecycle 续跑（Round 2 契约），但事务处理本身
+    # 没有任何 Claude 调用。
+    assert lifecycle_mock.call_count == 1
     assert not claude_called.exists()
     assert load_human_resolution(task_dir) is None
     assert saved is not None

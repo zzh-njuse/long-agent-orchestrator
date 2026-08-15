@@ -325,6 +325,9 @@ class TestLegacyNonVNextCompletionSemantics:
             str(fake),
         ]
 
+        # Round 2 lifecycle contract: ONE autonomous-start invocation
+        # traverses stage-001 -> stage-002 -> plan exhaustion -> the
+        # Completion Audit without operator handoffs between phases.
         start_exit = main(
             [
                 "autonomous-start",
@@ -336,23 +339,198 @@ class TestLegacyNonVNextCompletionSemantics:
                 "--persistent-plan",
             ]
         )
-        assert start_exit == 1
-
-        stage_two_exit = main(["autonomous-resume", *common])
-        assert stage_two_exit == 1
-        exhausted = load_autonomous_state(
-            _task_directory(state_root, "planned-task")
-        )
-        assert exhausted is not None
-        assert exhausted.last_stage_result == "plan_exhausted"
-
-        audit_exit = main(["autonomous-resume", *common])
-        assert audit_exit == 0
+        assert start_exit == 0
         completed = load_autonomous_state(
             _task_directory(state_root, "planned-task")
         )
         assert completed is not None
-        # Legacy completion via the legacy completion audit on resume.
+        # Legacy completion via the legacy completion audit, reached in the
+        # same invocation that exhausted the plan.
         assert completed.status == "completed"
         assert completed.segment_count == 3
         assert completed.last_completion_audit_session_id == "plan-session-3"
+
+    def test_resume_old_paused_plan_exhausted_checkpoint_runs_audit(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """OLD persisted checkpoint compatibility (Round 2 contract).
+
+        A checkpoint written by the pre-Round-2 code --
+        ``status=paused``, ``last_stage_result=plan_exhausted``,
+        ``handoff_ready=False`` -- must resume directly into the
+        Completion Audit in ONE invocation. No migration, no state
+        editing, no fresh audit.
+        """
+        repository = tmp_path / "repo-old"
+        _repo(repository)
+        state_root = tmp_path / "state-old"
+        task_id = "planned-task-old"
+        task_directory = _task_directory(state_root, task_id)
+        task_directory.mkdir(parents=True, exist_ok=True)
+
+        # Audit-only fake: no PLAN write, valid handoff + task_complete
+        # structured result so the legacy Completion Audit accepts.
+        fake = tmp_path / "fake-old-checkpoint-audit.sh"
+        fake.write_text(
+            '''#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p docs/agent
+cat > docs/agent/HANDOFF.md <<HANDOFF
+# Handoff
+
+## Overall progress
+Audit complete.
+
+## Completed this stage
+Verified the exhausted plan.
+
+## Current architecture
+Stable.
+
+## Verification
+Passed.
+
+## Known issues
+None.
+
+## Next actions
+None.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-08-15T00:00:00+00:00_
+HANDOFF
+cat > docs/agent/STAGE_RESULT.json <<RESULT
+{
+  "schema_version": 1,
+  "stage_number": 3,
+  "outcome": "task_complete",
+  "summary": "legacy completion audit accepted",
+  "verification": {"passed": true, "commands": []},
+  "human_request": null
+}
+RESULT
+cat <<JSON
+{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "old-checkpoint-audit-session",
+  "num_turns": 1,
+  "usage": {"input_tokens": 100, "output_tokens": 20},
+  "result": "done"
+}
+JSON
+''',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+
+        from long_agent_orchestrator.autonomous_plan import (
+            AutonomousPlanDocument,
+            AutonomousPlanStage,
+            save_autonomous_plan,
+        )
+        from long_agent_orchestrator.autonomous_state import (
+            AutonomousState,
+            save_autonomous_state,
+        )
+
+        # Dev docs must exist for the audit's handoff validation.
+        agent_docs = repository / "docs" / "agent"
+        agent_docs.mkdir(parents=True)
+        (agent_docs / "TASK.md").write_text(
+            "# Task\n\nImplement the planned feature.\n",
+            encoding="utf-8",
+        )
+        (agent_docs / "DECISIONS.md").write_text(
+            "# Decisions\n",
+            encoding="utf-8",
+        )
+        (agent_docs / "HANDOFF.md").write_text(
+            "# Handoff\n\n_Updated: 2026-08-14T00:00:00+00:00_\n",
+            encoding="utf-8",
+        )
+
+        # Two completed stages: the plan is durably exhausted.
+        save_autonomous_plan(
+            repository,
+            AutonomousPlanDocument(
+                task_id=task_id,
+                objective="Implement in two bounded stages",
+                revision=1,
+                stages=[
+                    AutonomousPlanStage(
+                        stage_id="stage-001",
+                        title="Foundation",
+                        objective="Implement the foundation",
+                        acceptance_criteria=["Foundation complete"],
+                        verification_commands=["git status --short"],
+                        status="completed",
+                        attempts=1,
+                        completed_stage_number=1,
+                        last_summary="Foundation completed.",
+                    ),
+                    AutonomousPlanStage(
+                        stage_id="stage-002",
+                        title="Integration",
+                        objective="Integrate and verify",
+                        dependencies=["stage-001"],
+                        acceptance_criteria=["Integration complete"],
+                        verification_commands=["git status --short"],
+                        status="completed",
+                        attempts=1,
+                        completed_stage_number=2,
+                        last_summary="Integration completed.",
+                    ),
+                ],
+            ),
+        )
+
+        # Old-style paused plan_exhausted checkpoint exactly as persisted
+        # by the pre-Round-2 completion of the final planned stage.
+        save_autonomous_state(
+            AutonomousState(
+                task_id=task_id,
+                repository_path=str(repository),
+                task_description="Implement the planned feature",
+                base_commit=subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=repository,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip(),
+                status="paused",
+                plan_required=True,
+                plan_revision=1,
+                plan_stage_count=2,
+                completed_plan_stages=2,
+                handoff_ready=False,
+                last_stage_result="plan_exhausted",
+                stage_count=2,
+            ),
+            task_directory,
+        )
+
+        audit_exit = main(
+            [
+                "autonomous-resume",
+                "--task-id",
+                task_id,
+                "--state-root",
+                str(state_root),
+                "--claude-executable",
+                str(fake),
+            ]
+        )
+        assert audit_exit == 0
+        completed = load_autonomous_state(task_directory)
+        assert completed is not None
+        assert completed.status == "completed"
+        assert completed.last_completion_audit_session_id == "old-checkpoint-audit-session"

@@ -1525,12 +1525,31 @@ def test_legacy_task_guard_is_noop_and_resume_semantics_unchanged(
         lambda **_kwargs: None,
     )
 
+    recovery_calls: list[bool] = []
+
+    def fake_recover_stage_once(**kwargs: object) -> Any:
+        recovery_calls.append(True)
+        current = cast(AutonomousState, kwargs["state"])
+        current.status = "paused"
+        current.last_stage_result = "recovery_incomplete"
+        save_autonomous_state(current, task_directory)
+        return current, None
+
+    monkeypatch.setattr(
+        cli,
+        "_recover_stage_once",
+        fake_recover_stage_once,
+    )
+
     exit_code = main(
         _resume_argv(state_root, task_id="legacy-1")
     )
 
     # Legacy resume continues to a Development invocation as before.
     assert stage_calls == [True]
+    # Round 2: the no_marker result continues into the bounded recovery
+    # seam in the SAME invocation instead of returning to the operator.
+    assert recovery_calls == [True]
     assert exit_code == 1
 
     reloaded = load_autonomous_state(task_directory)

@@ -736,6 +736,14 @@ Earlier snapshots and audit contexts remain immutable history.
 
 ## Integration into the Existing Autonomous Runtime
 
+> **Round 2 (2026-08-15):** one `autonomous-resume` invocation now
+> continues across ALL mechanically-known phase boundaries — Stage ->
+> Stage, `plan_exhausted` -> Completion Audit, Audit -> committed Repair
+> stages, Repair -> Audit, bounded recovery — until a TRUE operator
+> boundary (human decision, hard budget, nonrecoverable state,
+> completion). The deterministic continuation policy and its no-progress
+> guard are specified in `docs/autonomous-lifecycle.md`.
+
 The initial runtime integration is implemented in:
 
     src/long_agent_orchestrator/cli.py

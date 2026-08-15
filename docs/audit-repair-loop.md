@@ -53,6 +53,13 @@ The Controller connects the two through structured state and Evidence.
 
 ## 3. High-level loop
 
+> **Round 2 (2026-08-15):** this loop now executes within ONE
+> `autonomous-resume` invocation wherever every transition is safe,
+> deterministic, within budget, and requires no human decision; only a
+> true operator boundary stops the process. See
+> `docs/autonomous-lifecycle.md` for the continuation contract, the
+> shared audit-continuation predicate, and the no-progress guard.
+
 The intended loop is:
 
     Development
