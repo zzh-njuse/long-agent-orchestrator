@@ -43,6 +43,7 @@ from long_agent_orchestrator.human_input import (
     load_pending_human_input,
 )
 from long_agent_orchestrator.plan_revision import (
+    MAX_STAGE_REVISION_SLICES,
     CurrentStagePlanRevisionCandidate,
     PlanRevisionRequest,
     PlanRevisionRequestError,
@@ -316,6 +317,33 @@ def build_human_required_plan_revision_prompt(
 ) -> str:
     """Build the bounded read-only planning prompt."""
 
+    is_final_stage = (
+        current_plan.stages[-1].stage_id
+        == current_stage.stage_id
+    )
+
+    slice_guidance = (
+        "The top-level title/objective/acceptance_criteria/"
+        "verification_commands fields are slice 1: they REPLACE the "
+        "exhausted stage's semantics.\n"
+        "\n"
+        "When one replacement stage would still be too broad, you may "
+        f"decompose it into up to {MAX_STAGE_REVISION_SLICES} bounded "
+        "semantic slices total by filling continuation_slices: slice 1 "
+        "replaces the exhausted stage and each continuation slice becomes "
+        "a new continuation stage that the Controller appends after it "
+        "with mechanically assigned IDs and dependencies.\n"
+        + (
+            "Multi-slice decomposition IS available here because the "
+            "exhausted stage is the final PLAN stage.\n"
+            if is_final_stage
+            else "Multi-slice decomposition is NOT available here because "
+            "the exhausted stage is NOT the final PLAN stage; propose "
+            "exactly one replacement stage.\n"
+        )
+        + "\n"
+    )
+
     return (
         "You are a read-only planning agent operating after an explicit "
         "HUMAN_REQUIRED(development_blocked) escalation.\n"
@@ -353,18 +381,26 @@ def build_human_required_plan_revision_prompt(
         "## Current authoritative PLAN\n"
         f"{current_plan.model_dump_json(indent=2)}\n"
         "\n"
+        "## Bounded slice protocol\n"
+        f"{slice_guidance}"
+        "\n"
         "Return only the structured candidate requested by the supplied JSON "
         "schema.\n"
         "\n"
         "Rules:\n"
-        "1. Change only the semantic definition of the current stage.\n"
-        "2. Keep the proposal bounded and independently verifiable.\n"
+        "1. Change only the semantic definition of the exhausted current "
+        "stage (optionally decomposed into bounded slices).\n"
+        "2. Keep every slice bounded and independently verifiable.\n"
         "3. Do not propose changes to completed stages.\n"
-        "4. Do not change stage IDs, dependencies, or runtime counters.\n"
-        "5. Do not claim tests pass; specify verification commands that the "
+        "4. Do not author stage IDs, dependencies, repair coverage, attempt "
+        "budgets, or any runtime counters; the Controller assigns them "
+        "mechanically.\n"
+        f"5. Use at most {MAX_STAGE_REVISION_SLICES} slices total "
+        "(slice 1 plus continuation_slices).\n"
+        "6. Do not claim tests pass; specify verification commands that the "
         "Controller can run later.\n"
-        "6. Do not rewrite original Requirements.\n"
-        "7. Do not perform Development during this invocation.\n"
+        "7. Do not rewrite original Requirements.\n"
+        "8. Do not perform Development during this invocation.\n"
     )
 
 

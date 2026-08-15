@@ -29,6 +29,21 @@ _PLAN_SNAPSHOT_FILENAME = "autonomous-plan-snapshot.json"
 # discarded at bootstrap and restored from the pre-call snapshot.
 DEFAULT_MAX_STAGE_ATTEMPTS = 3
 
+# PLAN capacity is enforced at two distinct boundaries:
+#
+# - MAX_BOOTSTRAP_PLAN_STAGES bounds the INITIAL model-authored
+#   decomposition only (normalize_bootstrap_plan rejects larger plans,
+#   and the bootstrap prompt states the same bound). It is not a
+#   lifetime ceiling.
+# - MAX_PLAN_STAGES bounds the PLAN document for its whole lifetime:
+#   explicit human-approved PLAN revisions and Task Audit repair-stage
+#   appends may grow the plan beyond the bootstrap bound, up to this
+#   controller-owned cap. The bound is exactly the three-digit
+#   ``stage-[0-9]{3}`` contiguous ID namespace, so the plan can never
+#   outgrow its ID contract.
+MAX_BOOTSTRAP_PLAN_STAGES = 30
+MAX_PLAN_STAGES = 999
+
 PlanStageStatus = Literal["pending", "in_progress", "completed", "blocked"]
 
 
@@ -112,7 +127,10 @@ class AutonomousPlanDocument(BaseModel):
     task_id: str = Field(min_length=1)
     objective: str = Field(min_length=1)
     revision: int = Field(default=1, ge=1)
-    stages: list[AutonomousPlanStage] = Field(min_length=1, max_length=30)
+    stages: list[AutonomousPlanStage] = Field(
+        min_length=1,
+        max_length=MAX_PLAN_STAGES,
+    )
 
     @model_validator(mode="after")
     def _validate_plan(self) -> AutonomousPlanDocument:
@@ -256,7 +274,22 @@ def normalize_bootstrap_plan(
 
     Claude owns decomposition fields, but cannot pre-complete stages or choose
     retry counters. The orchestrator initializes every runtime field.
+
+    The INITIAL decomposition is additionally bounded by
+    MAX_BOOTSTRAP_PLAN_STAGES: a bootstrap plan with more stages is rejected
+    even though the PLAN document schema itself permits up to MAX_PLAN_STAGES
+    over the task lifetime (human-approved revisions and repair-stage appends
+    may grow it later).
     """
+
+    if len(plan.stages) > MAX_BOOTSTRAP_PLAN_STAGES:
+        raise AutonomousPlanSchemaError(
+            "bootstrap PLAN must not exceed "
+            f"{MAX_BOOTSTRAP_PLAN_STAGES} stages, got "
+            f"{len(plan.stages)}; the lifetime bound of "
+            f"{MAX_PLAN_STAGES} stages only applies to later "
+            "human-approved revisions"
+        )
 
     normalized = plan.model_copy(deep=True)
     for stage in normalized.stages:
@@ -536,7 +569,12 @@ def bootstrap_plan_contract(
         "  ]\n"
         "}\n\n"
         "Rules:\n"
-        "1. Use 1-30 ordered stages with contiguous IDs stage-001, stage-002, ...\n"
+        "1. Use 1-"
+        f"{MAX_BOOTSTRAP_PLAN_STAGES} ordered stages with contiguous IDs "
+        "stage-001, stage-002, ... for this initial decomposition. (The "
+        "persistent PLAN may only grow beyond this bound later through "
+        "explicit human-approved revisions, never through rewriting "
+        "PLAN.json yourself.)\n"
         "2. Dependencies may reference only earlier stages.\n"
         "3. Each stage must be bounded, independently implementable, and verifiable.\n"
         "4. Include integration and final verification work in the plan.\n"

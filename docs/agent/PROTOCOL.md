@@ -56,6 +56,16 @@ Stage IDs must be contiguous (`stage-001`, `stage-002`, ...), and dependencies
 may reference only earlier stages. The plan must include integration and final
 verification work.
 
+Two distinct capacity bounds apply. The initial model-authored bootstrap
+decomposition is limited to 30 stages (`MAX_BOOTSTRAP_PLAN_STAGES`); a larger
+bootstrap PLAN is rejected even though the PLAN document itself represents up
+to 999 stages (`MAX_PLAN_STAGES`, the exact size of the three-digit
+`stage-[0-9]{3}` ID namespace). The persistent PLAN may grow beyond the
+bootstrap bound over its lifetime only through Controller-mediated paths that
+require explicit human approval — human-approved PLAN revisions (including
+bounded multi-slice decomposition of an exhausted final stage) and Task Audit
+repair-stage appends — and never beyond the lifetime bound.
+
 Runtime fields are controlled exclusively by the orchestrator:
 
 ```text

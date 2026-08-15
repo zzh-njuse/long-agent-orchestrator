@@ -14,6 +14,7 @@ from long_agent_orchestrator.autonomous_plan import (
     all_plan_stages_completed,
     autonomous_plan_path,
     completed_plan_stage_count,
+    get_plan_stage,
     load_autonomous_plan,
     save_autonomous_plan,
 )
@@ -25,6 +26,10 @@ from long_agent_orchestrator.human_input_runtime import (
     HumanResolution,
     clear_human_resolution,
     load_human_resolution,
+)
+from long_agent_orchestrator.human_required_plan_revision_reentry import (
+    exhausted_stage_boundary_error,
+    restore_development_blocked_boundary,
 )
 from long_agent_orchestrator.plan_revision import (
     PlanRevisionRequest,
@@ -243,6 +248,95 @@ def _persist_plan_revision_audit(
     return record
 
 
+def _adopt_state_fields(
+    *,
+    target: AutonomousState,
+    source: AutonomousState,
+) -> None:
+    """Mirror every field of ``source`` onto the caller's live state object."""
+
+    if target is source:
+        return
+
+    for field_name in AutonomousState.model_fields:
+        setattr(
+            target,
+            field_name,
+            getattr(source, field_name),
+        )
+
+
+def _restore_human_required_after_unapproved_decision(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    current_plan: AutonomousPlanDocument,
+    audit: PlanRevisionAuditRecord,
+) -> PlanRevisionResolutionResult | None:
+    """Return a task to HUMAN_REQUIRED(development_blocked) after reject/revise.
+
+    A proposal that originated from the explicit
+    HUMAN_REQUIRED(development_blocked) revision workflow may only be
+    concluded by returning to that boundary: ordinary next-ready-stage
+    selection can never resume the exhausted stage, and reject/revise must
+    not silently authorize Development beyond the spent stage budget. The
+    authoritative PLAN stays unchanged; only the suspended macro-state
+    boundary is restored. Returns a blocked result when the durable shape
+    cannot be proven (fail closed).
+    """
+
+    stage_id = audit.request.requested_by_stage_id
+
+    try:
+        exhausted = get_plan_stage(
+            current_plan,
+            stage_id,
+        )
+    except AutonomousPlanError as exc:
+        return _block_resolution(
+            state=state,
+            task_directory=task_directory,
+            message=(
+                "cannot restore HUMAN_REQUIRED(development_blocked): "
+                f"request target {stage_id} is missing ({exc})"
+            ),
+        )
+
+    boundary_error = (
+        exhausted_stage_boundary_error(
+            exhausted
+        )
+    )
+
+    if boundary_error is not None:
+        return _block_resolution(
+            state=state,
+            task_directory=task_directory,
+            message=(
+                "cannot restore HUMAN_REQUIRED(development_blocked): "
+                f"{stage_id} {boundary_error}; the authoritative PLAN no "
+                "longer proves the exhausted stage boundary"
+            ),
+        )
+
+    restored = (
+        restore_development_blocked_boundary(
+            state,
+            repository_path=repository_path,
+            plan=current_plan,
+            exhausted_stage=exhausted,
+        )
+    )
+
+    _adopt_state_fields(
+        target=state,
+        source=restored,
+    )
+
+    return None
+
+
 def _resolution_action(
     decision: PlanRevisionDecision,
 ) -> PlanRevisionResolutionAction:
@@ -371,11 +465,32 @@ def _finalize_plan_revision_audit(
             ),
         )
 
-    _sync_state_to_plan(
-        state=state,
-        repository_path=repository_path,
-        plan=audit.resulting_plan,
-    )
+    if (
+        audit.decision in {"reject", "revise"}
+        and audit.request.origin
+        == "human_required_development_blocked"
+    ):
+        boundary_block = (
+            _restore_human_required_after_unapproved_decision(
+                state=state,
+                task_directory=task_directory,
+                repository_path=(
+                    repository_path
+                ),
+                current_plan=current_plan,
+                audit=audit,
+            )
+        )
+
+        if boundary_block is not None:
+            return boundary_block
+    else:
+        _sync_state_to_plan(
+            state=state,
+            repository_path=repository_path,
+            plan=audit.resulting_plan,
+        )
+
     state.last_plan_error = _resolution_message(audit)
     save_autonomous_state(state, task_directory)
 

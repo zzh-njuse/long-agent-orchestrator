@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from long_agent_orchestrator.autonomous_plan import (
     DEFAULT_MAX_STAGE_ATTEMPTS,
+    MAX_PLAN_STAGES,
     AutonomousPlanDocument,
     AutonomousPlanStage,
 )
@@ -29,6 +30,16 @@ PlanRevisionChangeType = Literal[
     "stage_structure",
     "dependencies",
     "task_conflict",
+]
+
+# Controller-owned provenance for a PLAN revision request. Only requests
+# published by the explicit HUMAN_REQUIRED(development_blocked) revision
+# workflow may re-enter that macro state when the human rejects or requests
+# revision of the proposal; ordinary development-stage requests keep their
+# existing resolution semantics.
+PlanRevisionRequestOrigin = Literal[
+    "development_stage",
+    "human_required_development_blocked",
 ]
 
 
@@ -59,6 +70,9 @@ class PlanRevisionRequest(BaseModel):
     rationale: str = Field(min_length=1)
     change_types: list[PlanRevisionChangeType] = Field(min_length=1)
     proposed_plan: AutonomousPlanDocument
+    # Provenance defaults to the ordinary development-stage flow so that
+    # requests persisted before this field existed keep loading unchanged.
+    origin: PlanRevisionRequestOrigin = "development_stage"
 
     @model_validator(mode="after")
     def _validate_request(self) -> PlanRevisionRequest:
@@ -170,12 +184,42 @@ def clear_plan_revision_request(repository_path: Path) -> None:
 
 
 
+class CurrentStagePlanRevisionSlice(BaseModel):
+    """One bounded semantic continuation slice of an exhausted PLAN stage.
+
+    A slice carries semantic fields only. The Controller assigns every
+    mechanical identity (stage ID, dependencies), preserves repair coverage
+    mechanically, and initializes all runtime counters.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1)
+    objective: str = Field(min_length=1)
+    acceptance_criteria: list[str] = Field(min_length=1)
+    verification_commands: list[str] = Field(min_length=1)
+
+
+# Bounded multi-slice decomposition: one exhausted stage may be replaced by
+# at most MAX_STAGE_REVISION_SLICES semantic slices in a single explicit
+# HUMAN_REQUIRED(development_blocked) revision proposal. Slice 1 is the
+# candidate's own replacement semantics; continuation slices are appended
+# after it.
+MAX_STAGE_REVISION_SLICES = 8
+
+
 class CurrentStagePlanRevisionCandidate(BaseModel):
     """Human-triggered candidate semantics for one exhausted PLAN stage.
 
     The candidate contains semantic fields only. It cannot author stage IDs,
     dependencies, repair coverage, runtime counters, request IDs, timestamps,
     or PLAN revision numbers.
+
+    The top-level semantic fields are slice 1: they replace the exhausted
+    stage. ``continuation_slices`` optionally decomposes the remaining work
+    into further bounded slices (2..MAX_STAGE_REVISION_SLICES) that the
+    Controller appends as new contiguous continuation stages. A candidate
+    without continuation slices keeps the historical one-stage shape.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -186,12 +230,99 @@ class CurrentStagePlanRevisionCandidate(BaseModel):
     objective: str = Field(min_length=1)
     acceptance_criteria: list[str] = Field(min_length=1)
     verification_commands: list[str] = Field(min_length=1)
+    continuation_slices: list[CurrentStagePlanRevisionSlice] = Field(
+        default_factory=list,
+        max_length=MAX_STAGE_REVISION_SLICES - 1,
+    )
 
 
 def current_stage_plan_revision_candidate_json_schema() -> dict[str, object]:
     """Return the provider-facing schema for a bounded stage revision."""
 
     return CurrentStagePlanRevisionCandidate.model_json_schema()
+
+
+def _reset_proposed_stage_runtime(
+    stage: AutonomousPlanStage,
+) -> None:
+    """Erase Controller-owned runtime state from a proposal stage."""
+
+    stage.status = "pending"
+    stage.attempts = 0
+    stage.max_attempts = DEFAULT_MAX_STAGE_ATTEMPTS
+    stage.completed_stage_number = None
+    stage.last_summary = None
+
+
+def _append_continuation_stages(
+    proposed_plan: AutonomousPlanDocument,
+    *,
+    requested_by_stage_id: str,
+    continuation_slices: list[CurrentStagePlanRevisionSlice],
+) -> None:
+    """Append Controller-owned continuation stages for later slices.
+
+    The exhausted stage must be the final PLAN stage: continuation stages are
+    appended after it with contiguous IDs and mechanically chained
+    dependencies (each slice waits for the previous slice), so no existing
+    dependency semantics can be invalidated. Repair coverage metadata is
+    copied mechanically from the exhausted stage; the model never authors it.
+    """
+
+    stage_index = next(
+        index
+        for index, stage in enumerate(
+            proposed_plan.stages
+        )
+        if stage.stage_id == requested_by_stage_id
+    )
+
+    if stage_index != len(proposed_plan.stages) - 1:
+        raise PlanRevisionRequestError(
+            "multi-slice stage revision is only supported when the "
+            "exhausted stage is the final PLAN stage: "
+            f"{requested_by_stage_id} is followed by later stages whose "
+            "dependency semantics cannot be mechanically preserved"
+        )
+
+    if (
+        len(proposed_plan.stages) + len(continuation_slices)
+        > MAX_PLAN_STAGES
+    ):
+        raise PlanRevisionRequestError(
+            "multi-slice stage revision would exceed the lifetime PLAN "
+            f"capacity of {MAX_PLAN_STAGES} stages"
+        )
+
+    exhausted_stage = proposed_plan.stages[stage_index]
+
+    previous_stage_id = requested_by_stage_id
+
+    for slice_model in continuation_slices:
+        new_stage_id = (
+            f"stage-"
+            f"{len(proposed_plan.stages) + 1:03d}"
+        )
+
+        proposed_plan.stages.append(
+            AutonomousPlanStage(
+                stage_id=new_stage_id,
+                title=slice_model.title,
+                objective=slice_model.objective,
+                dependencies=[previous_stage_id],
+                acceptance_criteria=list(
+                    slice_model.acceptance_criteria
+                ),
+                verification_commands=list(
+                    slice_model.verification_commands
+                ),
+                repair_for=list(
+                    exhausted_stage.repair_for
+                ),
+            )
+        )
+
+        previous_stage_id = new_stage_id
 
 
 def build_current_stage_plan_revision_request(
@@ -205,10 +336,12 @@ def build_current_stage_plan_revision_request(
     """Build one Controller-owned PLAN revision request.
 
     The model/human candidate may only redefine the current stage's bounded
-    semantic work. Controller-owned PLAN runtime state is removed from the
-    proposed document before screening. If approved later,
+    semantic work, optionally decomposed into bounded continuation slices.
+    Controller-owned PLAN runtime state is removed from the proposed document
+    before screening; stage IDs and dependencies of continuation stages are
+    assigned mechanically by this builder. If approved later,
     ``merge_approved_plan`` restores runtime state for semantically unchanged
-    stages and resets the changed stage as a new logical definition.
+    stages and resets changed/new stages as new logical definitions.
     """
 
     normalized_request_id = request_id.strip()
@@ -243,13 +376,7 @@ def build_current_stage_plan_revision_request(
     # with the Controller and is reconstructed by merge_approved_plan after
     # explicit human approval.
     for stage in proposed_plan.stages:
-        stage.status = "pending"
-        stage.attempts = 0
-        stage.max_attempts = (
-            DEFAULT_MAX_STAGE_ATTEMPTS
-        )
-        stage.completed_stage_number = None
-        stage.last_summary = None
+        _reset_proposed_stage_runtime(stage)
 
     proposed_stage = next(
         stage
@@ -268,9 +395,31 @@ def build_current_stage_plan_revision_request(
         candidate.verification_commands
     )
 
+    if candidate.continuation_slices:
+        _append_continuation_stages(
+            proposed_plan,
+            requested_by_stage_id=(
+                requested_by_stage_id
+            ),
+            continuation_slices=(
+                candidate.continuation_slices
+            ),
+        )
+
     change_types: list[
         PlanRevisionChangeType
     ] = []
+
+    def _declare_change(
+        change_type: PlanRevisionChangeType,
+    ) -> None:
+        if change_type not in change_types:
+            change_types.append(change_type)
+
+    if candidate.continuation_slices:
+        # New contiguous stage IDs always constitute structural change, and
+        # screening detects exactly that shape.
+        _declare_change("stage_structure")
 
     if (
         current_stage.title
@@ -278,25 +427,19 @@ def build_current_stage_plan_revision_request(
         or current_stage.objective
         != proposed_stage.objective
     ):
-        change_types.append(
-            "stage_structure"
-        )
+        _declare_change("stage_structure")
 
     if (
         current_stage.acceptance_criteria
         != proposed_stage.acceptance_criteria
     ):
-        change_types.append(
-            "acceptance_criteria"
-        )
+        _declare_change("acceptance_criteria")
 
     if (
         current_stage.verification_commands
         != proposed_stage.verification_commands
     ):
-        change_types.append(
-            "verification_commands"
-        )
+        _declare_change("verification_commands")
 
     if not change_types:
         raise PlanRevisionRequestError(
@@ -315,6 +458,9 @@ def build_current_stage_plan_revision_request(
         rationale=candidate.rationale.strip(),
         change_types=change_types,
         proposed_plan=proposed_plan,
+        origin=(
+            "human_required_development_blocked"
+        ),
     )
 
 

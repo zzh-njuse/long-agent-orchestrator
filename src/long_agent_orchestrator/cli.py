@@ -112,9 +112,13 @@ from long_agent_orchestrator.human_input import (
 from long_agent_orchestrator.human_input_runtime import (
     create_pending_for_stage,
     handle_waiting_input,
+    load_human_resolution,
 )
 from long_agent_orchestrator.human_required_plan_revision_planning import (
     HumanRequiredPlanRevisionPlanningService,
+)
+from long_agent_orchestrator.human_required_plan_revision_reentry import (
+    restore_development_blocked_from_legacy_plan_blocked,
 )
 from long_agent_orchestrator.human_required_plan_revision_runtime import (
     publish_human_required_plan_revision_request,
@@ -3784,6 +3788,60 @@ def _run_autonomous_revise_plan(
                 f"{task_id}"
             )
 
+        repository_path = (
+            Path(
+                existing.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        # Legacy compatibility for the pre-re-entry bug: a human answered a
+        # development_blocked-origin proposal with revision feedback, the
+        # unchanged PLAN was synchronized into ordinary runtime state, and
+        # the following resume left the task blocked/plan_blocked with no
+        # current stage. Mechanically prove that exact durable shape and
+        # normalize it back to the HUMAN_REQUIRED(development_blocked)
+        # boundary before the eligibility gate below. Generic blocked or
+        # plan_blocked states are never recognized (the recognizer fails
+        # closed and returns None).
+        if existing.status != "human_required":
+            restored = (
+                restore_development_blocked_from_legacy_plan_blocked(
+                    existing,
+                    task_directory=(
+                        task_directory
+                    ),
+                    repository_path=(
+                        repository_path
+                    ),
+                )
+            )
+
+            if restored is not None:
+                for field_name in (
+                    AutonomousState
+                    .model_fields
+                ):
+                    setattr(
+                        existing,
+                        field_name,
+                        getattr(
+                            restored,
+                            field_name,
+                        ),
+                    )
+
+                save_autonomous_state(
+                    existing,
+                    task_directory,
+                )
+
         # Keep the ordinary autonomous-resume HUMAN_REQUIRED barrier intact.
         # This explicit command is the only bounded entry added for the
         # development_blocked case; the Planning Service performs the detailed
@@ -3803,23 +3861,11 @@ def _run_autonomous_revise_plan(
                 "HUMAN_REQUIRED(development_blocked)"
             )
 
-        repository_path = (
-            Path(
-                existing.repository_path
-            )
-            .expanduser()
-            .resolve()
-        )
-
-        _validate_repository(
-            repository_path,
-            require_clean=False,
-        )
-
         # This explicit Controller entry point is an authoritative continuation
         # boundary just like autonomous-resume. Requirement drift therefore
-        # receives the existing durable fail-closed transition before any
-        # Planning model invocation.
+        # receives the existing durable fail-closed transition before the
+        # legacy normalization, any residual transaction finalization, and
+        # any Planning model invocation.
         authority_failure = (
             enforce_requirement_source_authority(
                 existing,
@@ -3843,6 +3889,83 @@ def _run_autonomous_revise_plan(
             return _autonomous_exit_code(
                 authority_failure
             )
+
+        # Crash-window durability: restoring the HUMAN_REQUIRED boundary
+        # after reject/revise persists the state before the transient
+        # transaction files are cleared. If that clearing could not
+        # complete, the residual resolution is still an idempotent,
+        # audit-backed transaction: finalize it before proposing a fresh
+        # revision so no unresolved artifacts block the new proposal.
+        try:
+            residual_resolution = (
+                load_human_resolution(
+                    task_directory
+                )
+            )
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                "cannot inspect residual PLAN "
+                "revision resolution: "
+                f"{exc}"
+            ) from exc
+
+        if (
+            residual_resolution is not None
+            and residual_resolution.input_type
+            == "plan_revision"
+            and residual_resolution.task_id
+            == existing.task_id
+        ):
+            residual_result = (
+                apply_plan_revision_resolution(
+                    state=existing,
+                    task_directory=(
+                        task_directory
+                    ),
+                    repository_path=(
+                        repository_path
+                    ),
+                    resolution=(
+                        residual_resolution
+                    ),
+                )
+            )
+
+            reloaded = (
+                load_autonomous_state(
+                    task_directory
+                )
+            )
+
+            final_after_residual = (
+                reloaded
+                if reloaded is not None
+                else existing
+            )
+
+            if (
+                residual_result.action
+                == "blocked"
+                or final_after_residual.status
+                != "human_required"
+                or final_after_residual
+                .human_required_reason
+                != "development_blocked"
+            ):
+                _print_autonomous_outcome(
+                    final_after_residual,
+                    json_output=(
+                        arguments.json_output
+                    ),
+                    task_directory=(
+                        task_directory
+                    ),
+                )
+                return _autonomous_exit_code(
+                    final_after_residual
+                )
+
+            existing = final_after_residual
 
         claude_executable = (
             _resolve_claude_executable(
