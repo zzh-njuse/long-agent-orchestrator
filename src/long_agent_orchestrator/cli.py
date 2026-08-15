@@ -176,6 +176,8 @@ from long_agent_orchestrator.requirement_source_authority import (
 from long_agent_orchestrator.stage_attempt_budget import (
     SAME_STAGE_RETRY_RESULTS,
     current_stage_attempt_context,
+    development_commencement_authorized,
+    enforce_exhausted_stage_attempt_boundary,
     is_same_stage_retry_result,
 )
 from long_agent_orchestrator.stage_result import (
@@ -2064,6 +2066,18 @@ def _run_recovery_once(
         allow_incomplete_result=True,
         task_directory=task_directory,
     ):
+        # Recovery is unavailable, but a retryable Development failure
+        # (max_turns family) whose stage-local attempt budget is also
+        # exhausted must reach the existing terminal authority — the
+        # Stage Attempt Controller owns whether another Development
+        # execution may begin — instead of pausing silently.
+        if enforce_exhausted_stage_attempt_boundary(
+            state,
+            repository_path,
+            task_directory,
+        ):
+            return state, "break"
+
         state.status = "paused"
         save_autonomous_state(
             state,
@@ -3180,6 +3194,41 @@ def _run_autonomous_resume(
             existing.current_stage_session_id = None
         else:
             # 旧式 resume 或异常恢复
+            if (
+                existing.plan_required
+                and not development_commencement_authorized(
+                    existing,
+                    repository_path,
+                    task_directory,
+                )
+            ):
+                # The current logical stage exhausted its stage-local
+                # Development budget and the committed attempt already
+                # terminated (max_turns family): a direct Development
+                # call here would be an uncounted attempt N+1 past the
+                # persisted PLAN budget. Delegate to the routing-driven
+                # lifecycle instead — bounded recovery while its budget
+                # remains, otherwise the Stage Attempt Controller's
+                # existing HUMAN_REQUIRED(development_blocked) authority.
+                state = _continue_autonomous_lifecycle(
+                    state=existing,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    claude_executable=claude_executable,
+                    max_turns=max_turns,
+                    max_stages=max_stages,
+                    lock_fd=lock_fd,
+                    # 未授权边界不消耗阶段额度。
+                    stages_started=0,
+                    human_wait_minutes=human_wait_minutes,
+                    wait_for_human_input=continuous,
+                )
+                _print_autonomous_outcome(
+                    state,
+                    json_output=arguments.json_output,
+                    task_directory=task_directory,
+                )
+                return _autonomous_exit_code(state)
             prompt = _autonomous_resume_prompt(
                 existing.task_description,
                 repository_path,

@@ -16,7 +16,12 @@ stage). Therefore:
   design default 3 — docs/agent/PROTOCOL.md);
 - when the stage-local budget is exhausted the Controller escalates
   ``HUMAN_REQUIRED(reason=development_blocked)`` instead of starting
-  attempt N+1 or silently consuming global budget.
+  attempt N+1 or silently consuming global budget. This holds at every
+  seam: a terminated Development attempt (``max_turns`` family) whose
+  bounded recovery is unavailable escalates through
+  ``enforce_exhausted_stage_attempt_boundary``, and no commencement
+  seam may run Development once
+  ``development_commencement_authorized`` answers False.
 
 What consumes a stage attempt (and what does not):
 
@@ -88,12 +93,51 @@ SAME_STAGE_RETRY_RESULTS: frozenset[str] = frozenset(
     }
 )
 
+# Stage results that TERMINATE the committed Development attempt without
+# authorizing the next one — the retryable ``max_turns`` failure family
+# that routes into bounded finalizer recovery. Unlike
+# SAME_STAGE_RETRY_RESULTS these failures are recorded without the
+# retry-pending marker: the committed attempt is already spent, so a
+# later Development execution for the same logical stage would be an
+# uncounted attempt N+1. Once the stage-local budget is exhausted, the
+# existing HUMAN_REQUIRED(development_blocked) authority — not another
+# Development invocation — owns the boundary.
+TERMINATED_DEVELOPMENT_ATTEMPT_RESULTS: frozenset[str] = frozenset(
+    {
+        "max_turns",
+        "context_limit",
+        "idle_timeout",
+        "model_progress_timeout",
+        "tool_execution_timeout",
+        "timeout",
+        "api_retry_exhausted",
+        "no_marker",
+        "recovery_incomplete",
+        "structured_finalizer_invalid",
+    }
+)
+
 
 def is_same_stage_retry_result(
     last_stage_result: str | None,
 ) -> bool:
     """True when the recorded result re-routes to the same logical stage."""
     return last_stage_result in SAME_STAGE_RETRY_RESULTS
+
+
+def is_terminated_development_attempt_result(
+    last_stage_result: str | None,
+) -> bool:
+    """True when the recorded result ended the committed attempt.
+
+    Such a result leaves no pending retry commit: only the bounded
+    recovery budget (a finalizer, never Development) or a freshly
+    authorized attempt may continue the stage.
+    """
+    return (
+        last_stage_result
+        in TERMINATED_DEVELOPMENT_ATTEMPT_RESULTS
+    )
 
 
 def stage_attempts_exhausted_detail(
@@ -352,6 +396,148 @@ def commit_pending_stage_attempt(
     return validated, state
 
 
+def _terminated_attempt_exhaustion(
+    state: AutonomousState,
+    repository_path: Path,
+    task_directory: Path,
+) -> tuple[str, int, int] | None:
+    """Return ``(stage_id, attempts_used, max_attempts)`` when the
+    in-progress stage's Development budget is exhausted over a
+    terminated attempt, otherwise ``None``.
+
+    Internal shape shared by the commencement predicate and the
+    escalation seam so the boundary is defined exactly once.
+    """
+
+    if not state.plan_required:
+        return None
+
+    # A pending retry commit owns attempt authorization (and its own
+    # exhaustion check) at ``commit_pending_stage_attempt``.
+    if state.stage_attempt_retry_pending:
+        return None
+
+    # Same-stage-retry results never terminate the committed attempt:
+    # their replay semantics (including crash replay after the commit)
+    # belong to the retry-pending seam above.
+    if not is_terminated_development_attempt_result(
+        state.last_stage_result
+    ):
+        return None
+
+    stage_id = state.current_plan_stage_id
+    if stage_id is None:
+        # Without a current in-progress identity, the next commencement
+        # goes through ``begin_plan_stage``, which already enforces the
+        # budget for pending stages.
+        return None
+
+    try:
+        plan = load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        )
+        stage = get_plan_stage(plan, stage_id)
+    except (FileNotFoundError, AutonomousPlanError):
+        # Missing/invalid PLAN is owned by the plan_invalid seams.
+        return None
+
+    if stage.status != "in_progress":
+        # Only the in-progress continuation shape can bypass the
+        # ``begin_plan_stage`` attempt accounting.
+        return None
+
+    attempts_used = _effective_stage_attempts(
+        state=state,
+        plan=plan,
+        stage=stage,
+        task_directory=task_directory,
+    )
+
+    if attempts_used < stage.max_attempts:
+        return None
+
+    return stage.stage_id, attempts_used, stage.max_attempts
+
+
+def development_commencement_authorized(
+    state: AutonomousState,
+    repository_path: Path,
+    task_directory: Path,
+) -> bool:
+    """Stage Attempt Controller predicate: may Development begin now?
+
+    Answers ``False`` only when every durable fact is already known
+    that another Development execution for the current logical stage
+    would be an uncounted attempt past the stage-local budget:
+
+    - the task owns a persistent PLAN whose current stage is
+      ``in_progress`` (the same-stage continuation shape);
+    - the recorded ``last_stage_result`` terminated the committed
+      Development attempt without authorizing another one (the
+      ``max_turns`` family);
+    - the stage-local attempt budget is exhausted under the current
+      Autonomy Epoch.
+
+    Everything else stays authorized: crash replay of an in-flight
+    committed attempt, attempts still remaining (the existing
+    commencement seams commit them), retry-pending failures (the commit
+    seam owns them), pending stages (``begin_plan_stage`` owns them),
+    and legacy no-PLAN tasks.
+    """
+
+    return (
+        _terminated_attempt_exhaustion(
+            state,
+            repository_path,
+            task_directory,
+        )
+        is None
+    )
+
+
+def enforce_exhausted_stage_attempt_boundary(
+    state: AutonomousState,
+    repository_path: Path,
+    task_directory: Path,
+) -> bool:
+    """Durable fail-closed escalation at a continuation seam.
+
+    Recovery-unavailable and development-commencement seams call this
+    when a retryable Development failure (``max_turns`` family) cannot
+    continue bounded recovery. When no Development authorization
+    remains for the current logical stage it escalates the existing
+    ``HUMAN_REQUIRED(development_blocked)`` authority durably and
+    returns ``True``; otherwise it is a no-op returning ``False`` and
+    the caller keeps its existing policy (bounded recovery, next
+    attempt, pause).
+    """
+
+    exhaustion = _terminated_attempt_exhaustion(
+        state,
+        repository_path,
+        task_directory,
+    )
+
+    if exhaustion is None:
+        return False
+
+    stage_id, attempts_used, max_attempts = exhaustion
+
+    escalate_stage_development_blocked(
+        state,
+        task_directory,
+        stage_id=stage_id,
+        attempts_used=attempts_used,
+        max_attempts=max_attempts,
+        last_failure=(
+            state.last_error or state.last_stage_result
+        ),
+    )
+
+    return True
+
+
 def current_stage_attempt_context(
     stage: AutonomousPlanStage,
     *,
@@ -391,10 +577,14 @@ def current_stage_attempt_context(
 
 __all__ = [
     "SAME_STAGE_RETRY_RESULTS",
+    "TERMINATED_DEVELOPMENT_ATTEMPT_RESULTS",
     "commit_pending_stage_attempt",
     "current_stage_attempt_context",
+    "development_commencement_authorized",
+    "enforce_exhausted_stage_attempt_boundary",
     "escalate_stage_development_blocked",
     "is_same_stage_retry_result",
+    "is_terminated_development_attempt_result",
     "record_retryable_stage_attempt_failure",
     "stage_attempts_exhausted_detail",
 ]

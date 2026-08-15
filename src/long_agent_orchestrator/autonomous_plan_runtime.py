@@ -29,6 +29,7 @@ from long_agent_orchestrator.operator_intervention_epoch_budget import (
 )
 from long_agent_orchestrator.stage_attempt_budget import (
     commit_pending_stage_attempt,
+    enforce_exhausted_stage_attempt_boundary,
     escalate_stage_development_blocked,
 )
 from long_agent_orchestrator.stage_result import (
@@ -118,6 +119,21 @@ def prepare_next_plan_stage(
                 # commits the next stage-local attempt durably before any
                 # model call; replay after a crash sees the cleared
                 # marker and never double-counts the attempt.
+                #
+                # An in-progress stage whose committed Development
+                # attempt already terminated (max_turns family) with an
+                # exhausted stage-local budget has no attempt N+1 to
+                # continue: the Stage Attempt Controller escalates
+                # HUMAN_REQUIRED(development_blocked) before any model
+                # call. Crash replay of a still-authorized attempt is
+                # unaffected — a terminated-result check owns the
+                # distinction.
+                if enforce_exhausted_stage_attempt_boundary(
+                    state,
+                    repository_path,
+                    task_directory,
+                ):
+                    return None
                 plan, state = commit_pending_stage_attempt(
                     state=state,
                     plan=plan,
