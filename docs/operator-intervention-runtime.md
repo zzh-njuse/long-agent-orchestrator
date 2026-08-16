@@ -609,6 +609,43 @@ This migrates known historical usage without rewriting or clearing it.
 The local Recovery fields may continue to reset exactly as before. Such resets
 cannot replenish or corrupt the active INT epoch budget.
 
+### 24.1 Finalizer eligibility: per-attempt window vs epoch window
+
+Recovery/finalizer windows are per-failure-point protocol windows (§25):
+every Development attempt owns its own bounded local chain, opened before
+the finalizer model call and retired by every accepted finalization. The
+epoch view above is therefore a RENEWAL capability, never a restriction on
+the already-run attempt:
+
+    eligible
+      iff  local_chain_usage  < 2
+      or   epoch_recovery_usage < 2
+
+equivalently, the effective bounded-window usage is
+`min(local_chain_usage, epoch_recovery_usage)`. An intervention may
+reauthorize finalization past a locally exhausted chain (fresh baseline over
+the monotonic history), but it may never deny an already-run Development
+attempt its ordinary per-attempt finalizer window: the finalizers that
+closed EARLIER attempts of the same logical stage belong to the monotonic
+history, not to the current attempt's chain.
+
+Live R2 stage-033 incident this rules out: Development attempt 3/3
+terminated with `max_turns` while an active INT (activated one logical
+stage earlier, so its baselines predate the current stage slot) read
+`epoch_recovery_usage = 2` from the two finalizers that had already closed
+attempts 1/3 and 2/3. Recovery was wrongly deemed unavailable, and the
+Stage Attempt Controller's exhaustion boundary — a Development-commencement
+authority — escalated `HUMAN_REQUIRED(development_blocked)` before the
+already-committed attempt received its ordinary read-only finalizer, 23 ms
+after external verification had passed.
+
+Stage-local Development budget exhaustion guards future Development
+commencement (`development_commencement_authorized`,
+`enforce_exhausted_stage_attempt_boundary`). Finalization entitlement
+belongs to the already-run attempt through its own local chain. A stage may
+legitimately become `completed 3/3` through such a finalizer; it may never
+reach Development attempt 4 or `completed 4/3`.
+
 ## 25. Stage Development attempts are NOT epoch-renewable
 
 This section replaces the original "Stage Attempt epoch enforcement"

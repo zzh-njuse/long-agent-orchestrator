@@ -131,6 +131,35 @@ def prepare_next_plan_stage(
                     task_directory,
                 ):
                     return None
+                if (
+                    not state.stage_attempt_retry_pending
+                    and current.attempts
+                    >= current.max_attempts
+                    and state.handoff_ready
+                    and state.last_stage_result
+                    in ("stage_complete", "task_complete")
+                ):
+                    # A durable valid completion result was recorded but
+                    # its PLAN progress was never applied (a crash
+                    # between the finalizer/development result write and
+                    # ``apply_plan_progress``). The stage needs its
+                    # completion APPLIED by the existing completion
+                    # seams, never another Development invocation — at
+                    # an exhausted stage-local budget, returning the
+                    # in-progress stage here would run an uncounted
+                    # attempt N+1 past the hard boundary.
+                    escalate_stage_development_blocked(
+                        state,
+                        task_directory,
+                        stage_id=current.stage_id,
+                        attempts_used=current.attempts,
+                        max_attempts=current.max_attempts,
+                        last_failure=(
+                            state.last_error
+                            or state.last_stage_result
+                        ),
+                    )
+                    return None
                 plan, state = commit_pending_stage_attempt(
                     state=state,
                     plan=plan,

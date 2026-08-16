@@ -29,6 +29,15 @@ stage). Therefore:
   ``enforce_exhausted_stage_attempt_boundary``, and no commencement
   seam may run Development once
   ``development_commencement_authorized`` answers False;
+- exhaustion guards Development COMMENCEMENT only. It never suppresses
+  the FINALIZATION of an already-committed attempt: a Development
+  invocation that consumed the final legal attempt still owns its
+  ordinary read-only Structured Finalizer window, measured by THAT
+  attempt's local recovery chain (``recovery_local_chain_usage``),
+  never by the finalizers that closed earlier attempts of the same
+  stage. The finalizer may complete the stage at exactly
+  ``max_attempts`` (``completed 3/3``); it may never start attempt
+  N+1, so ``attempts`` never exceeds ``max_attempts``;
 - an Operator Intervention / Autonomy Epoch NEVER renews this budget.
   Stage Development attempts are not an epoch-renewable counter: a
   ``stage_recovery`` anchor reauthorizes only the bounded

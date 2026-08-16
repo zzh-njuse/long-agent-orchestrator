@@ -26,6 +26,7 @@ from long_agent_orchestrator.handoff_docs import (
 )
 from long_agent_orchestrator.operator_intervention_epoch_budget import (
     recovery_cumulative_total,
+    recovery_local_chain_usage,
     recovery_usage_in_epoch,
 )
 from long_agent_orchestrator.stage_attempt_budget import (
@@ -84,7 +85,29 @@ def can_attempt_recovery(
     allow_incomplete_result: bool = False,
     task_directory: Path | None = None,
 ) -> bool:
-    """判断是否可以启动独立 fresh-session finalizer。"""
+    """判断是否可以启动独立 fresh-session finalizer。
+
+    Finalizer eligibility is the FINALIZATION authority of the
+    already-run Development attempt, never a Development-commencement
+    authority. Two bounded windows compose:
+
+    - the CURRENT Development attempt's own local Recovery chain
+      (``recovery_local_chain_usage``): every accepted finalization
+      retires it and every commencement reopens it fresh, so the
+      finalizers that closed EARLIER attempts of the same stage never
+      consume it;
+    - under an active Operator Intervention, the epoch window over
+      the monotonic per-stage history (``recovery_usage_in_epoch``):
+      an intervention may RENEW finalization past a locally exhausted
+      chain, but never deny an already-run attempt its ordinary
+      per-attempt window (live R2 stage-033: Development attempt 3/3
+      terminated with ``max_turns`` and lost its finalizer because
+      attempts 1 and 2 had already spent two epoch finalizers).
+
+    Recovery is unavailable only when BOTH windows are spent; the
+    caller's own exhaustion boundary (a Development-commencement
+    authority) then applies.
+    """
 
     if (
         stage_result.is_valid_completion
@@ -126,22 +149,22 @@ def can_attempt_recovery(
     if not recoverable:
         return False
 
+    local_attempts_used = recovery_local_chain_usage(
+        state=state,
+    )
+
     if task_directory is None:
-        if (
-            state.recovery_attempted_stage
-            == state.stage_count
-        ):
-            recovery_attempts_used = (
-                state.recovery_attempt_count
-            )
-        else:
-            recovery_attempts_used = 0
+        recovery_attempts_used = local_attempts_used
     else:
-        recovery_attempts_used = (
+        # Effective bounded-window usage: the current attempt's own
+        # chain unless the active epoch window is even further from
+        # its boundary (renewal). Denial requires both windows spent.
+        recovery_attempts_used = min(
+            local_attempts_used,
             recovery_usage_in_epoch(
                 task_directory=task_directory,
                 state=state,
-            )
+            ),
         )
 
     if recovery_attempts_used >= 2:

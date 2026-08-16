@@ -326,12 +326,21 @@ def recovery_cumulative_total(
     return raw_total
 
 
-def recovery_usage_in_epoch(
+def recovery_local_chain_usage(
     *,
-    task_directory: Path,
     state: AutonomousState,
 ) -> int:
-    """Return effective Recovery usage for the current logical stage."""
+    """Return usage of the CURRENT Development attempt's local chain.
+
+    The local Recovery chain (``recovery_attempted_stage`` /
+    ``recovery_attempt_count``) is opened by ``recover_stage_once``
+    before the finalizer model call and retired by every accepted
+    finalization, every Development commencement, and the
+    recovery-exhaustion reroute. Its usage therefore counts exactly
+    the finalizers spent on the CURRENT Development attempt of the
+    current logical stage — never the finalizers that already closed
+    EARLIER attempts of the same stage.
+    """
 
     attempted_stage = getattr(
         state,
@@ -345,9 +354,30 @@ def recovery_usage_in_epoch(
     )
 
     if attempted_stage == state.stage_count:
-        legacy_local_usage = local_count
-    else:
-        legacy_local_usage = 0
+        return local_count
+
+    return 0
+
+
+def recovery_usage_in_epoch(
+    *,
+    task_directory: Path,
+    state: AutonomousState,
+) -> int:
+    """Return the INT-epoch Recovery usage for the current stage.
+
+    This is the EPOCH view only: how many Recovery attempts the
+    monotonic per-stage history has spent since the immutable
+    intervention baseline. It deliberately does not by itself answer
+    finalizer eligibility — the current attempt's own local chain
+    (``recovery_local_chain_usage``) is the ordinary per-attempt
+    window, and an active epoch may renew beyond it but may never
+    take that ordinary window away from an already-run attempt.
+    """
+
+    legacy_local_usage = recovery_local_chain_usage(
+        state=state,
+    )
 
     intervention_id = getattr(
         state,
@@ -541,5 +571,6 @@ __all__ = [
     "protocol_correction_usage_in_epoch",
     "recovery_budget_key",
     "recovery_cumulative_total",
+    "recovery_local_chain_usage",
     "recovery_usage_in_epoch",
 ]
