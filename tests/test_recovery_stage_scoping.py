@@ -10,8 +10,10 @@ invocation paused one recovery attempt too early.
 These tests pin the ownership-layer contract:
 
 - a new logical stage starts a fresh local chain (1/2, not 2/2);
-- a same-stage chain accumulates (1/2 -> 2/2), including when a
-  development restart rebased the chain marker for the SAME stage;
+- a same-stage chain accumulates (1/2 -> 2/2) while it stays LIVE;
+  a development restart that rebases the chain marker instead opens
+  a NEW bounded chain for that Development attempt (its first
+  recovery is 1/2 again) — only the monotonic history accumulates;
 - the monotonic ``recovery_attempt_totals_by_stage`` remains the
   durable per-stage authority (and migrates a legacy live local
   chain at exactly +1, with no double count);
@@ -474,15 +476,29 @@ def test_same_stage_development_restart_preserves_budget(
         max_turns=20,
     )
 
-    # This is the stage's SECOND recovery: the durable per-stage
-    # total floors the rebased chain, so the same-stage
-    # development/recovery budget is preserved and exhausted now.
+    # The fresh Development attempt owns a NEW bounded local chain:
+    # its FIRST recovery is 1/2 again — never the cumulative 2 the
+    # monotonic per-stage history already holds. Only the history
+    # continues monotonically (1 -> 2).
     assert second.recovery_attempted_stage == 27
-    assert second.recovery_attempt_count == 2
+    assert second.recovery_attempt_count == 1
     assert second.recovery_attempt_totals_by_stage == {"27": 2}
 
-    assert not can_attempt_recovery(
+    assert can_attempt_recovery(
         state=second,
+        stage_result=NO_MARKER_RESULT,
+        task_directory=task_directory,
+    )
+
+    # The new chain still exhausts on its own SECOND recovery.
+    third, _ = service.recover_stage_once(
+        state=second,
+        max_turns=20,
+    )
+    assert third.recovery_attempt_count == 2
+    assert third.recovery_attempt_totals_by_stage == {"27": 3}
+    assert not can_attempt_recovery(
+        state=third,
         stage_result=NO_MARKER_RESULT,
         task_directory=task_directory,
     )

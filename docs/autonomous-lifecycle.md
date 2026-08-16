@@ -209,8 +209,9 @@ Control returns to the operator exactly for:
    excluded); stage-local attempt budget exhaustion
    (`HUMAN_REQUIRED(development_blocked)`); `max_audit_repair_rounds`;
    audit protocol/interaction budgets
-   (`HUMAN_REQUIRED(audit_protocol_failed)`). An exhausted per-stage
-   recovery budget (2) is NOT by itself a boundary: it means the
+   (`HUMAN_REQUIRED(audit_protocol_failed)`). An exhausted local
+   recovery chain (2 attempts for the failed Development attempt) is
+   NOT by itself a boundary: it means the
    recovery strategy for the failed Development attempt is spent, so
    while the current logical Stage still has stage-local Development
    budget the loop retires the exhausted recovery epoch and continues
@@ -233,7 +234,8 @@ boundaries.
 If existing policy classifies a failure as recoverable and the budget
 remains, the recovery happens inside the same invocation:
 
-- per-stage finalizer recovery (2 attempts) covers `max_turns`,
+- bounded finalizer recovery (2 attempts per failed Development
+  attempt) covers `max_turns`,
   `context_limit`, timeouts, `api_retry_exhausted`,
   `structured_finalizer_invalid`, and (Round 2: now uniformly, also for
   the first action of a resume/start, matching the in-loop stages)
@@ -242,7 +244,35 @@ remains, the recovery happens inside the same invocation:
   never consume a stage attempt;
 - audit protocol correction has its own bounded budgets.
 
-When the per-stage finalizer recovery budget is exhausted over a
+The 2-attempt recovery budget is NOT a single lifetime budget for the
+whole logical PLAN stage. It belongs to ONE failed Development
+attempt:
+
+    Development attempt fails recoverably
+    -> at most 2 Recovery attempts for that failed attempt
+    -> Recovery exhausted
+    -> retire the local Recovery chain
+    -> if the stage-local Development budget remains, the next
+       authorized Development attempt
+    -> that attempt owns a FRESH Recovery chain (1/2 -> 2/2) if it
+       also fails recoverably
+
+Two counters keep this explicit and must never be mixed:
+
+- `recovery_attempt_count` — usage of the ACTIVE LOCAL chain only
+  (0..2). It is reset by chain retirement, by every accepted
+  finalization, and re-scoped by every development commencement, so
+  the first Recovery of each new Development attempt reads 1 again.
+  This is the value `autonomous-status` reports (under an active
+  Operator Intervention epoch it reports the epoch-window usage from
+  the canonical budget authority instead, because only that window is
+  the bounded budget then).
+- `recovery_attempt_totals_by_stage` — monotonic per-stage-slot
+  history that may legitimately keep growing (3, 6, 9, ...). It feeds
+  historical accounting and Operator Intervention epoch baselines
+  only, and is never the numeric value of a fresh local chain.
+
+When the local finalizer recovery chain is exhausted over a
 terminated recoverable Development attempt while the stage-local
 Development budget still has room, the recovery node does not pause:
 it retires the exhausted recovery epoch (the single canonical reset;

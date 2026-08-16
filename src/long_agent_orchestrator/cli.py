@@ -141,6 +141,9 @@ from long_agent_orchestrator.human_verification_response import (
 from long_agent_orchestrator.human_verification_runtime import (
     handle_human_verification_waiting_input,
 )
+from long_agent_orchestrator.operator_intervention_epoch_budget import (
+    recovery_usage_in_epoch,
+)
 from long_agent_orchestrator.phase_a_planning_service import (
     PhaseAPlanningService,
 )
@@ -697,6 +700,39 @@ def _safe_current_repair_round(
         return None
 
 
+def _recovery_attempts_display(
+    state: AutonomousState,
+    task_directory: Path | None,
+) -> int:
+    """Effective bounded Recovery-chain usage behind the status line.
+
+    Mirrors the enforcement authority (``can_attempt_recovery``): the
+    active LOCAL chain while no Autonomy Epoch is active, and the
+    epoch-window usage from the canonical budget module while one is
+    (an intervention can reauthorize recovery past a locally exhausted
+    chain, so only the epoch view is the true bounded usage then). The
+    raw local counter is never mixed with the monotonic per-stage
+    history — a retired chain over historical totals must display its
+    own 0..2 usage, never a cumulative value such as 9.
+
+    Fail-soft like ``_safe_current_repair_round``: unreadable epoch
+    accounting falls back to the local-chain view instead of failing
+    status rendering.
+    """
+    if task_directory is not None:
+        try:
+            return recovery_usage_in_epoch(
+                task_directory=task_directory,
+                state=state,
+            )
+        except Exception:
+            pass
+
+    if state.recovery_attempted_stage == state.stage_count:
+        return state.recovery_attempt_count
+    return 0
+
+
 def _print_autonomous_outcome(
     state: AutonomousState,
     *,
@@ -792,7 +828,10 @@ def _print_autonomous_outcome(
     print(f"Retry delays: {retry_delays}")
 
     print(f"Recovery required: {state.recovery_required}")
-    print(f"Recovery attempts: {state.recovery_attempt_count}/2")
+    print(
+        "Recovery attempts: "
+        f"{_recovery_attempts_display(state, task_directory)}/2"
+    )
     print(f"Recovery last failure: {state.recovery_last_failure or '-'}")
 
     print(f"Context guard: {state.context_guard_enabled}")

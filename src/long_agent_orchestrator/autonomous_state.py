@@ -184,7 +184,10 @@ class AutonomousState(BaseModel):
 
     # ── Recovery 状态 ──
     # 用于异常终止后的 finalizer 恢复流程。
-    # 同一阶段最多允许有限次数恢复，避免 recovery 失败后无限进入开发循环。
+    # recovery_attempt_count 记录的是“当前活跃本地 Recovery 链”的用量：
+    # 每个失败的 Development attempt 最多 2 次 Recovery；链在耗尽退休
+    # （retire_exhausted_recovery_epoch）、被接受的收尾或新 Development
+    # attempt 开始时重置，因此它绝不是整个逻辑 Stage 的生命周期累计值。
     recovery_required: bool = False
     recovery_attempt_count: int = 0
 

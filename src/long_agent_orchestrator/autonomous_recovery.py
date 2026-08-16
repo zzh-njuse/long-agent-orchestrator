@@ -161,10 +161,11 @@ def retire_exhausted_recovery_epoch(
     （``recovery_attempted_stage`` / ``recovery_attempt_count`` /
     ``recovery_required`` / ``recovery_last_failure``），同时保留
     ``recovery_attempt_totals_by_stage`` 的单调历史：同阶段后续再次
-    进入 Recovery 时 ``recover_stage_once`` 会经
-    ``recovery_cumulative_total`` 重新挂接到该历史上，而新的
-    Development attempt 拥有自己的有界 recovery 链
-    （见 ``recovery_usage_in_epoch``）。
+    进入 Recovery 时 ``recover_stage_once`` 只把该历史用于
+    ``recovery_cumulative_total``（Operator Intervention epoch 基线），
+    而新的 Development attempt 拥有自己的有界 recovery 链 —— 其首次
+    Recovery 重新从 ``recovery_attempt_count = 1`` 开始（见
+    ``recover_stage_once`` 的写入口与 ``recovery_usage_in_epoch``）。
     """
 
     state.recovery_required = False
@@ -614,26 +615,42 @@ class RecoveryService:
 
         stage_key = str(state.stage_count)
 
-        # Pre-mutation per-stage usage. recovery_cumulative_total
-        # counts the legacy local chain only while it still belongs to
-        # the CURRENT logical stage (recovery_attempted_stage ==
-        # stage_count); otherwise it reads the durable per-stage total
-        # alone. A stale recovery_attempt_count from an already
-        # completed stage therefore cannot leak into this stage's
-        # budget, while a live same-stage chain (including one whose
-        # marker development restarted) keeps its accumulated usage.
+        # Pre-mutation quantities, kept deliberately INDEPENDENT.
+        #
+        # cumulative_before — monotonic historical Recovery total for
+        # this logical stage slot (recovery_cumulative_total floors it
+        # with a live legacy local chain, so old states migrate at
+        # exactly +1). It feeds only the durable
+        # recovery_attempt_totals_by_stage history used by Operator
+        # Intervention epoch baselines; it is NEVER the local budget.
+        #
+        # local_before — usage of the ACTIVE local Recovery chain only.
+        # A chain is live exactly while recovery_attempted_stage still
+        # points at the current stage; retirement
+        # (retire_exhausted_recovery_epoch / accepted finalization) and
+        # every development commencement rebase that marker, so the
+        # next Development attempt in the SAME logical stage opens a
+        # NEW bounded chain at 0. Copying cumulative_before here would
+        # make can_attempt_recovery deny Recovery #2 of a fresh chain
+        # immediately after Recovery #1 (live R2: local 9/2).
         cumulative_before = recovery_cumulative_total(
             state=state,
         )
+
+        if (
+            state.recovery_attempted_stage
+            == state.stage_count
+        ):
+            local_before = state.recovery_attempt_count
+        else:
+            local_before = 0
 
         state.recovery_attempt_totals_by_stage[
             stage_key
         ] = cumulative_before + 1
 
         state.recovery_attempted_stage = state.stage_count
-        state.recovery_attempt_count = (
-            cumulative_before + 1
-        )
+        state.recovery_attempt_count = local_before + 1
         state.recovery_required = True
 
         save_autonomous_state(
