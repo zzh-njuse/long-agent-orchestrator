@@ -55,6 +55,9 @@ from long_agent_orchestrator.autonomous_recovery import (
     can_attempt_recovery,
     retire_exhausted_recovery_epoch,
 )
+from long_agent_orchestrator.autonomous_routing import (
+    decide_autonomous_next_action,
+)
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
@@ -185,6 +188,7 @@ from long_agent_orchestrator.stage_attempt_budget import (
     enforce_exhausted_stage_attempt_boundary,
     is_same_stage_retry_result,
     recovery_exhaustion_development_remaining,
+    uncommitted_development_continuation,
 )
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
@@ -2101,6 +2105,64 @@ def _continue_development_after_recovery_exhaustion(
     return True
 
 
+def _resume_routes_attempt_commencement(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    max_stages: int,
+) -> bool:
+    """Must this legacy resume route Development through the Controller?
+
+    The legacy direct invocation below predates stage-local attempt
+    accounting: for a persistent PLAN stage whose committed Development
+    attempt already terminated (``max_turns`` family /
+    ``structured_finalizer_invalid``), it would start attempt N+1
+    WITHOUT committing it — live R2 lost exactly one Development
+    attempt that way (stage-031 completed at the stale 1/3 because the
+    completion path restored the pre-call plan snapshot of attempt 1).
+
+    The Stage Attempt Controller, not this branch, owns attempt
+    authorization. Delegate to the routing-driven lifecycle — the same
+    delegation the exhausted budget already uses — exactly when the
+    state still lacks a committed attempt for its next Development
+    invocation (``uncommitted_development_continuation``) AND routing
+    mechanically knows the continuation:
+
+    - ``run_development_stage``: a pending ``stage_attempt_retry_pending``
+      marker whose commencement seam commits the attempt durably
+      before the model call;
+    - ``run_recovery``: bounded recovery runs first, the
+      recovery-exhaustion reroute authorizes the next attempt at
+      exhaustion, and the exhausted Development budget escalates the
+      existing HUMAN_REQUIRED(development_blocked) authority.
+
+    Every other legacy shape keeps the historical direct invocation:
+    crash replay of a still-in-flight committed attempt
+    (``interrupted``), the committed-attempt crash window (retired
+    recovery epoch with a cleared marker — replay continues the
+    already-committed attempt without a second increment), routing
+    boundaries the lifecycle would only stop on, blocked states, and
+    no-PLAN tasks.
+    """
+
+    if state.status != "paused":
+        return False
+
+    if not uncommitted_development_continuation(
+        state,
+        repository_path,
+        task_directory,
+    ):
+        return False
+
+    return decide_autonomous_next_action(
+        state,
+        stages_started=0,
+        max_stages=max_stages,
+    ) in ("run_recovery", "run_development_stage")
+
+
 def _run_recovery_once(
     *,
     state: AutonomousState,
@@ -3286,10 +3348,18 @@ def _run_autonomous_resume(
             # 旧式 resume 或异常恢复
             if (
                 existing.plan_required
-                and not development_commencement_authorized(
-                    existing,
-                    repository_path,
-                    task_directory,
+                and (
+                    not development_commencement_authorized(
+                        existing,
+                        repository_path,
+                        task_directory,
+                    )
+                    or _resume_routes_attempt_commencement(
+                        state=existing,
+                        task_directory=task_directory,
+                        repository_path=repository_path,
+                        max_stages=max_stages,
+                    )
                 )
             ):
                 # The current logical stage exhausted its stage-local
@@ -3300,6 +3370,16 @@ def _run_autonomous_resume(
                 # lifecycle instead — bounded recovery while its budget
                 # remains, otherwise the Stage Attempt Controller's
                 # existing HUMAN_REQUIRED(development_blocked) authority.
+                #
+                # The same delegation owns every Development
+                # continuation that no commencement seam has committed
+                # yet (live R2: recovery exhausted at 1/3 — the direct
+                # call completed the stage while PLAN still said 1/3):
+                # the lifecycle runs bounded recovery first, reroutes
+                # recovery exhaustion into the next authorized attempt
+                # (stage_attempt_retry_pending ->
+                # commit_pending_stage_attempt, durably BEFORE the
+                # model call), and never starts an uncounted attempt.
                 state = _continue_autonomous_lifecycle(
                     state=existing,
                     task_directory=task_directory,

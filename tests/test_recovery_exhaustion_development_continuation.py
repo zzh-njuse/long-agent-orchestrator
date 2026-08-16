@@ -1076,10 +1076,21 @@ def test_real_r2_shape_continues_without_manual_resume(
     assert saved.status == "completed"
 
     # stage-031 completed through attempt 2/3 exactly: never 3, never
-    # an uncounted call.
-    stage_thirty_one = _stage_of(repository, "stage-031")
+    # an uncounted call. The authoritative PLAN is re-loaded FRESH from
+    # disk after the lifecycle finished — not the in-memory state or a
+    # captured call-time copy.
+    final_plan = load_autonomous_plan(
+        repository,
+        expected_task_id=TASK_ID,
+    )
+    stage_thirty_one = next(
+        stage
+        for stage in final_plan.stages
+        if stage.stage_id == "stage-031"
+    )
     assert stage_thirty_one.status == "completed"
     assert stage_thirty_one.attempts == 2
+    assert stage_thirty_one.completed_stage_number == 31
 
     # The next routable stages also proceeded normally.
     for stage_id in ("stage-032", "stage-033"):

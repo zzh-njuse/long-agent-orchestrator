@@ -256,6 +256,22 @@ autonomous-resume is required merely because Recovery was exhausted.
 At 3/3 the canonical `HUMAN_REQUIRED(development_blocked)` boundary
 wins and attempt 4 never starts.
 
+This authorization chain owns EVERY Development continuation of a
+terminated attempt, including the legacy direct invocation of a plain
+`autonomous-resume` (live R2 lost one attempt there: the resumed call
+completed the Stage while PLAN still carried the pre-call snapshot's
+count). A resumed terminated attempt whose next invocation has no
+committed attempt yet (`uncommitted_development_continuation`: a
+pending marker, or a live recovery epoch over the terminated-attempt
+shape, with routing able to act) delegates to the routing-driven
+lifecycle instead of invoking the model directly, so bounded recovery
+still runs first, the reroute commits the attempt durably BEFORE the
+model call, and completion can never write a stale count back. The one
+exception is the committed-attempt crash window — a retired recovery
+epoch with a cleared marker means `commit_pending_stage_attempt`
+already spent the increment, so the resume continues THAT attempt
+without a second one.
+
 Retry loops remain bounded by these existing budgets; Round 2 does not
 extend any of them.
 

@@ -56,7 +56,15 @@ Durability / replay safety:
   the failure is recorded; the next development commencement for the same
   logical stage commits the attempt and clears the marker. A crash after
   the commit replays into the cleared-marker path, so the same physical
-  attempt is never counted twice.
+  attempt is never counted twice;
+- terminated attempts (``max_turns`` family) never carry the marker, so
+  EVERY development commencement for them — including a legacy direct
+  ``autonomous-resume`` invocation — must route through a commencement
+  seam (``begin_plan_stage`` or the recovery-exhaustion reroute's
+  marker -> ``commit_pending_stage_attempt`` chain) before its model
+  call; ``uncommitted_development_continuation`` names that obligation,
+  while the retired-epoch/cleared-marker crash window keeps replaying
+  the already-committed attempt without a second increment.
 """
 
 from pathlib import Path
@@ -617,6 +625,79 @@ def recovery_exhaustion_development_remaining(
     return attempts_used < max_attempts
 
 
+def _recovery_epoch_live(
+    state: AutonomousState,
+) -> bool:
+    """True while the current logical stage owns an open recovery chain.
+
+    ``retire_exhausted_recovery_epoch`` (and every accepted
+    finalization) clears ``recovery_required`` together with the local
+    chain fields while preserving the monotonic per-stage totals, so a
+    RETIRED epoch is distinguishable from a live one — including after
+    a crash — by these local fields alone.
+    """
+
+    return (
+        state.recovery_required
+        or state.recovery_attempt_count > 0
+        or state.recovery_attempted_stage is not None
+    )
+
+
+def uncommitted_development_continuation(
+    state: AutonomousState,
+    repository_path: Path,
+    task_directory: Path,
+) -> bool:
+    """Would the next Development invocation lack a committed attempt?
+
+    Answers ``True`` for exactly the durable shapes whose next
+    Development model call for the current logical PLAN stage would be
+    attempt N+1 over an already-terminated attempt N that NO
+    commencement seam has committed yet:
+
+    - ``stage_attempt_retry_pending`` is set: the Controller authorized
+      exactly one next attempt (a recorded retryable failure, or the
+      recovery-exhaustion reroute) and ``commit_pending_stage_attempt``
+      has not committed it — including a crash between the marker
+      write and the commit;
+    - the terminated-attempt continuation shape holds while the
+      same-stage recovery epoch is still LIVE: the failure is
+      recorded, but neither bounded recovery, the recovery-exhaustion
+      reroute, nor the exhausted-budget escalation has processed it,
+      so nothing has authorized attempt N+1.
+
+    Answers ``False`` for the committed-attempt crash window — the
+    same shape over a RETIRED recovery epoch with a cleared marker —
+    because there attempt N+1 is already durably committed and a
+    replay must continue it without a second increment
+    (``commit_pending_stage_attempt`` crash-replay contract). Crash
+    replay of a still-in-flight committed attempt (non-terminated
+    results such as ``interrupted``) and legacy no-PLAN tasks are
+    likewise not attempt N+1 commencements.
+    """
+
+    if not state.plan_required:
+        return False
+
+    if state.stage_attempt_retry_pending:
+        return True
+
+    if not is_terminated_development_attempt_result(
+        state.last_stage_result
+    ):
+        return False
+
+    if _terminated_attempt_shape(
+        state,
+        repository_path,
+        task_directory,
+    ) is None:
+        return False
+
+    return _recovery_epoch_live(state)
+
+
 def current_stage_attempt_context(
     stage: AutonomousPlanStage,
     *,
@@ -667,4 +748,5 @@ __all__ = [
     "record_retryable_stage_attempt_failure",
     "recovery_exhaustion_development_remaining",
     "stage_attempts_exhausted_detail",
+    "uncommitted_development_continuation",
 ]
