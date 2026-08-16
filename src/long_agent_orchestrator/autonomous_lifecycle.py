@@ -29,9 +29,15 @@ every mechanically-known phase boundary —
    human input (when the invocation is not in inline-wait mode), or a
    protocol shape the routing table classifies as ``stop_unhandled``;
 2. HARD BUDGET — ``pause_max_stages`` (distinct logical stages per
-   invocation), exhausted stage-local attempt budgets, exhausted recovery
-   budgets, exhausted audit-repair rounds, exhausted audit protocol
-   budgets (each escalates through its own durable seam);
+   invocation), exhausted stage-local attempt budgets, exhausted
+   audit-repair rounds, exhausted audit protocol budgets (each
+   escalates through its own durable seam). An exhausted recovery
+   budget is NOT by itself one of these boundaries: it means the
+   recovery strategy for the failed Development attempt is spent, so
+   while the current logical Stage still has stage-local Development
+   budget the loop retires the exhausted recovery epoch and continues
+   into the next authorized Development attempt; only the exhausted
+   Development budget escalates HUMAN_REQUIRED(development_blocked);
 3. NONRECOVERABLE STATE — ``blocked`` (corrupted waiting input, invalid
    plan, ...);
 4. TERMINAL — ``completed``.

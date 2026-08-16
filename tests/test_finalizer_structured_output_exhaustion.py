@@ -12,8 +12,11 @@ finalizer-protocol failure, not a nonrecoverable task failure:
   ``structured_finalizer_invalid`` form;
 - while the two-attempt outer recovery budget remains, the SAME
   autonomous invocation continues into the next recovery attempt;
-- after that budget is exhausted the lifecycle stops paused without a
-  third attempt, and true nonrecoverable ``blocked`` states still stop
+- after that budget is exhausted no third attempt ever runs: recovery
+  exhaustion is not an operator boundary, so while the stage-local
+  Development budget remains the SAME invocation reroutes into the
+  next authorized Development attempt (Round 2 lifecycle contract),
+  and true nonrecoverable ``blocked`` states still stop
   unconditionally;
 - the exhaustion reason reaches the next attempt's protocol-correction
   context.
@@ -53,6 +56,9 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.handoff_docs import (
     HandoffValidationResult,
     handoff_md_path,
+)
+from long_agent_orchestrator.operator_intervention_epoch_budget import (
+    recovery_cumulative_total,
 )
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
@@ -601,7 +607,7 @@ class _ExhaustedRecoveryScript:
         return state, None
 
 
-def test_second_recovery_runs_in_same_invocation_then_stops(
+def test_second_recovery_runs_then_development_continues(
     monkeypatch: Any,
     tmp_path: Path,
 ) -> None:
@@ -612,6 +618,28 @@ def test_second_recovery_runs_in_same_invocation_then_stops(
         cli_module,
         "_recover_stage_once",
         recovery,
+    )
+
+    development_inputs: list[AutonomousState] = []
+
+    def scripted_development(
+        *,
+        state: AutonomousState,
+        task_directory: Path,
+        **_kwargs: object,
+    ) -> Any:
+        development_inputs.append(state)
+        updated = state.model_copy(deep=True)
+        updated.status = "completed"
+        updated.handoff_ready = True
+        updated.last_stage_result = "task_complete"
+        save_autonomous_state(updated, task_directory)
+        return updated, 0, "break"
+
+    monkeypatch.setattr(
+        cli_module,
+        "_run_development_stage_once",
+        scripted_development,
     )
 
     state = _state(repository)
@@ -632,35 +660,39 @@ def test_second_recovery_runs_in_same_invocation_then_stops(
     # operator resume was required between attempts.
     assert recovery.calls == 2
 
-    # The two-attempt outer budget is now exhausted: no third attempt,
-    # no unbounded loop. The stop follows the existing recoverable-
-    # budget-exhaustion policy (paused), NOT generic nonrecoverable
-    # blocked merely because the inner StructuredOutput loop exhausted.
-    assert final.status == "paused"
-    assert final.handoff_ready is False
-    assert final.failure_kind is None
-    assert final.last_stage_result == (
-        "structured_finalizer_invalid"
-    )
-    assert final.recovery_attempt_count == 2
-    assert can_attempt_recovery(
-        state=final,
-        stage_result=NO_MARKER_RESULT,
-        allow_incomplete_result=True,
-        task_directory=task_directory,
-    ) is False
+    # The two-attempt outer budget is exhausted: NO third recovery
+    # attempt, no unbounded loop. Recovery exhaustion is not an
+    # operator boundary, so the SAME invocation then rerouted into the
+    # next authorized Development attempt (stage-001 still had budget:
+    # 1/3 attempts used) — again without a manual resume.
+    assert len(development_inputs) == 1
+    rerouted = development_inputs[0]
+    assert rerouted.stage_attempt_retry_pending is True
+    assert rerouted.recovery_attempt_count == 0
+    assert rerouted.recovery_attempted_stage is None
+    assert rerouted.recovery_attempt_totals_by_stage == {"0": 2}
+
+    # The stop follows the existing recoverable-budget-exhaustion
+    # policy (the scripted attempt completed the task), NOT generic
+    # nonrecoverable blocked merely because the inner StructuredOutput
+    # loop exhausted.
+    assert final.status == "completed"
+    assert final.last_stage_result == "task_complete"
 
     saved = load_autonomous_state(task_directory)
     assert saved is not None
-    assert saved.status == "paused"
-    assert saved.recovery_attempt_count == 2
+    assert saved.status == "completed"
 
 
-def test_exhausted_budget_recovery_node_stops_without_new_attempt(
+def test_exhausted_budget_recovery_node_reroutes_without_new_attempt(
     monkeypatch: Any,
     tmp_path: Path,
 ) -> None:
-    """With the budget already spent, the recovery node stops in place."""
+    """With the budget already spent, no third finalizer attempt runs.
+
+    Recovery exhaustion reroutes the same invocation into the next
+    authorized Development attempt instead of stopping paused.
+    """
 
     repository, task_directory = _create_repository(tmp_path)
 
@@ -668,6 +700,9 @@ def test_exhausted_budget_recovery_node_stops_without_new_attempt(
     state.last_stage_result = "structured_finalizer_invalid"
     state.recovery_attempt_count = 2
     state.recovery_attempted_stage = 0
+    # The durable per-stage monotonic history the real recovery seam
+    # maintains (the live R2 checkpoint shape).
+    state.recovery_attempt_totals_by_stage = {"0": 2}
     save_autonomous_state(state, task_directory)
 
     def unexpected_recovery(**_kwargs: object) -> Any:
@@ -691,9 +726,35 @@ def test_exhausted_budget_recovery_node_stops_without_new_attempt(
         human_wait_minutes=15,
     )
 
-    assert directive == "break"
+    assert directive == "continue"
     assert result_state.status == "paused"
-    assert result_state.recovery_attempt_count == 2
+
+    # The exhausted recovery epoch is retired and the next Development
+    # attempt is authorized through the stage-attempt commit marker.
+    assert result_state.stage_attempt_retry_pending is True
+    assert result_state.recovery_attempt_count == 0
+    assert result_state.recovery_attempted_stage is None
+    assert result_state.recovery_attempt_totals_by_stage == {"0": 2}
+
+    # The retired epoch opens a fresh bounded chain for the NEXT
+    # Development attempt (matching the accepted-finalization reset),
+    # while the monotonic per-stage history keeps every attempt ever
+    # spent — a later recover_stage_once rebases onto it.
+    assert can_attempt_recovery(
+        state=result_state,
+        stage_result=NO_MARKER_RESULT,
+        allow_incomplete_result=True,
+        task_directory=task_directory,
+    )
+    assert recovery_cumulative_total(state=result_state) == 2
+
+    # Routing sends the rerouted shape to Development — never back to
+    # the already exhausted Recovery node.
+    assert decide_autonomous_next_action(
+        result_state,
+        stages_started=0,
+        max_stages=5,
+    ) == "run_development_stage"
 
 
 # ══════════════════════════════════════════════════════════════════

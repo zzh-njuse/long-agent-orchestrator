@@ -57,9 +57,23 @@ def decide_autonomous_next_action(
     # max_stages slot, so an exhausted global budget must not pause them.
     # Their own bound is the stage-local attempt budget, enforced at the
     # attempt-commencement seam (HUMAN_REQUIRED development_blocked).
+    #
+    # The Controller's ``stage_attempt_retry_pending`` marker is the
+    # durable authorization for exactly such a re-development: set when
+    # a retryable same-stage failure was recorded, or when an exhausted
+    # recovery epoch rerouted into the next authorized Development
+    # attempt (recovery exhaustion is not an operator boundary). The
+    # attempt-commencement seam commits the attempt and clears the
+    # marker; without the marker, terminated results (``max_turns``
+    # family, ``structured_finalizer_invalid``) still route to bounded
+    # recovery — never straight to Development.
     if (
         not state.handoff_ready
-        and state.last_stage_result in _AUTO_SAME_STAGE_RETRY_RESULTS
+        and (
+            state.last_stage_result
+            in _AUTO_SAME_STAGE_RETRY_RESULTS
+            or state.stage_attempt_retry_pending
+        )
     ):
         return "run_development_stage"
 

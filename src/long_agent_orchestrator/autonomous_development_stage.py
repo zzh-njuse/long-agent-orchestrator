@@ -107,10 +107,21 @@ class DevelopmentStageService:
 
         # LOGICAL_STAGE != DEVELOPMENT_ATTEMPT. Captured at entry, before
         # the invocation mutates the state: a same-stage re-development
-        # (retryable acceptance/verification failure) re-runs the current
-        # logical stage and must not consume the global max_stages budget.
-        entry_is_same_stage_retry = is_same_stage_retry_result(
-            state.last_stage_result
+        # (retryable acceptance/verification failure, or the next attempt
+        # authorized after an exhausted recovery epoch) re-runs the
+        # current logical stage and must not consume the global
+        # max_stages budget.
+        entry_is_same_stage_retry = (
+            is_same_stage_retry_result(
+                state.last_stage_result
+            )
+            # The Controller's pending stage-attempt commit marker (set
+            # by record_retryable_stage_attempt_failure or by the
+            # recovery-exhaustion reroute): this commencement commits an
+            # attempt for the CURRENT logical stage either way, so it
+            # is same-stage re-development and receives the retry
+            # context carrying the previous failure evidence.
+            or state.stage_attempt_retry_pending
         )
 
         stage_number = state.stage_count + 1

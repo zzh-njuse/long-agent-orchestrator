@@ -204,12 +204,19 @@ Control returns to the operator exactly for:
    `verification_timeout` / `verification_setup_error` /
    `verification_rejected`, which pause for explicit human resume or
    re-verification by the Phase 3C decision);
-2. HARD BUDGET / RECOVERY EXHAUSTION — `pause_max_stages` (distinct
+2. HARD BUDGET — `pause_max_stages` (distinct
    logical stages per invocation, default 20, same-stage retries
    excluded); stage-local attempt budget exhaustion
-   (`HUMAN_REQUIRED(development_blocked)`); the per-stage recovery
-   budget (2); `max_audit_repair_rounds`; audit protocol/interaction
-   budgets (`HUMAN_REQUIRED(audit_protocol_failed)`);
+   (`HUMAN_REQUIRED(development_blocked)`); `max_audit_repair_rounds`;
+   audit protocol/interaction budgets
+   (`HUMAN_REQUIRED(audit_protocol_failed)`). An exhausted per-stage
+   recovery budget (2) is NOT by itself a boundary: it means the
+   recovery strategy for the failed Development attempt is spent, so
+   while the current logical Stage still has stage-local Development
+   budget the loop retires the exhausted recovery epoch and continues
+   the SAME invocation into the next authorized Development attempt
+   (§11); only the exhausted Development budget escalates
+   `HUMAN_REQUIRED(development_blocked)`;
 3. NONRECOVERABLE STATE / INVARIANT FAILURE — `blocked` (corrupted
    waiting input, invalid plan, plan/state progress mismatch, ...);
 4. EXPLICIT OPERATOR PAUSE / CANCELLATION — process-level (locks,
@@ -234,6 +241,20 @@ remains, the recovery happens inside the same invocation:
 - transient API retries are internal to one logical invocation and
   never consume a stage attempt;
 - audit protocol correction has its own bounded budgets.
+
+When the per-stage finalizer recovery budget is exhausted over a
+terminated recoverable Development attempt while the stage-local
+Development budget still has room, the recovery node does not pause:
+it retires the exhausted recovery epoch (the single canonical reset;
+the monotonic per-stage recovery history stays intact) and authorizes
+the next Development attempt through the existing Stage Attempt
+Controller machinery — the `stage_attempt_retry_pending` marker, which
+routes to `run_development_stage` and is committed and counted by
+`commit_pending_stage_attempt` at the development commencement
+(`attempts` 1/3 -> 2/3, then likewise 2/3 -> 3/3). No manual
+autonomous-resume is required merely because Recovery was exhausted.
+At 3/3 the canonical `HUMAN_REQUIRED(development_blocked)` boundary
+wins and attempt 4 never starts.
 
 Retry loops remain bounded by these existing budgets; Round 2 does not
 extend any of them.

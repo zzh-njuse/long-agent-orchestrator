@@ -21,7 +21,13 @@ stage). Therefore:
   bounded recovery is unavailable escalates through
   ``enforce_exhausted_stage_attempt_boundary``, and no commencement
   seam may run Development once
-  ``development_commencement_authorized`` answers False.
+  ``development_commencement_authorized`` answers False;
+- exhausted bounded recovery alone is NOT that boundary: while the
+  stage-local Development budget remains,
+  ``recovery_exhaustion_development_remaining`` authorizes rerouting
+  the SAME lifecycle invocation into the next Development attempt
+  through the ``stage_attempt_retry_pending`` ->
+  ``commit_pending_stage_attempt`` seam (Round 2 lifecycle contract).
 
 What consumes a stage attempt (and what does not):
 
@@ -396,17 +402,21 @@ def commit_pending_stage_attempt(
     return validated, state
 
 
-def _terminated_attempt_exhaustion(
+def _terminated_attempt_shape(
     state: AutonomousState,
     repository_path: Path,
     task_directory: Path,
 ) -> tuple[str, int, int] | None:
-    """Return ``(stage_id, attempts_used, max_attempts)`` when the
-    in-progress stage's Development budget is exhausted over a
-    terminated attempt, otherwise ``None``.
+    """Return ``(stage_id, attempts_used, max_attempts)`` for the
+    in-progress terminated-attempt continuation shape, otherwise ``None``.
 
-    Internal shape shared by the commencement predicate and the
-    escalation seam so the boundary is defined exactly once.
+    The shape holds when the task owns a persistent PLAN whose current
+    stage is ``in_progress`` and the recorded ``last_stage_result``
+    terminated the committed Development attempt (``max_turns`` family)
+    without authorizing the next one. Budget exhaustion is deliberately
+    NOT part of the shape: callers compose it with their own boundary
+    policy (escalation, reroute) so the attempt-budget interpretation
+    stays defined exactly once.
     """
 
     if not state.plan_required:
@@ -454,10 +464,37 @@ def _terminated_attempt_exhaustion(
         task_directory=task_directory,
     )
 
-    if attempts_used < stage.max_attempts:
+    return stage.stage_id, attempts_used, stage.max_attempts
+
+
+def _terminated_attempt_exhaustion(
+    state: AutonomousState,
+    repository_path: Path,
+    task_directory: Path,
+) -> tuple[str, int, int] | None:
+    """Return ``(stage_id, attempts_used, max_attempts)`` when the
+    in-progress stage's Development budget is exhausted over a
+    terminated attempt, otherwise ``None``.
+
+    Internal shape shared by the commencement predicate and the
+    escalation seam so the boundary is defined exactly once.
+    """
+
+    shape = _terminated_attempt_shape(
+        state,
+        repository_path,
+        task_directory,
+    )
+
+    if shape is None:
         return None
 
-    return stage.stage_id, attempts_used, stage.max_attempts
+    _stage_id, attempts_used, max_attempts = shape
+
+    if attempts_used < max_attempts:
+        return None
+
+    return shape
 
 
 def development_commencement_authorized(
@@ -538,6 +575,48 @@ def enforce_exhausted_stage_attempt_boundary(
     return True
 
 
+def recovery_exhaustion_development_remaining(
+    state: AutonomousState,
+    repository_path: Path,
+    task_directory: Path,
+) -> bool:
+    """May recovery exhaustion reroute into the next Development attempt?
+
+    Recovery exhaustion is NOT an operator boundary: it means the
+    recovery strategy for the failed Development attempt is exhausted,
+    not that the logical Stage has exhausted its Development budget.
+    The lifecycle may therefore continue the SAME invocation into
+    attempt N+1 exactly when every durable fact below holds:
+
+    - a current logical Stage exists (persistent PLAN, current stage
+      ``in_progress``);
+    - the recorded ``last_stage_result`` terminated the committed
+      Development attempt (the retryable ``max_turns`` family — every
+      other non-retryable reason for unavailable recovery fails closed
+      to its existing boundary);
+    - canonical Development budget remains (``attempts_used <
+      max_attempts`` under the current Autonomy Epoch).
+
+    Callers that answer True must retire the exhausted recovery epoch
+    and authorize the attempt through the existing
+    ``stage_attempt_retry_pending`` -> ``commit_pending_stage_attempt``
+    seam, never by directly incrementing PLAN attempts.
+    """
+
+    shape = _terminated_attempt_shape(
+        state,
+        repository_path,
+        task_directory,
+    )
+
+    if shape is None:
+        return False
+
+    _stage_id, attempts_used, max_attempts = shape
+
+    return attempts_used < max_attempts
+
+
 def current_stage_attempt_context(
     stage: AutonomousPlanStage,
     *,
@@ -586,5 +665,6 @@ __all__ = [
     "is_same_stage_retry_result",
     "is_terminated_development_attempt_result",
     "record_retryable_stage_attempt_failure",
+    "recovery_exhaustion_development_remaining",
     "stage_attempts_exhausted_detail",
 ]

@@ -406,8 +406,11 @@ def test_attempt_two_of_three_is_still_authorized(
         task_directory,
     )
 
-    # The recovery-unavailable seam pauses (existing policy) instead of
-    # prematurely escalating.
+    # With the recovery chain exhausted, the recovery-unavailable seam
+    # no longer pauses: recovery exhaustion is not an operator
+    # boundary, so the SAME invocation reroutes into the next (and
+    # final) authorized Development attempt instead of prematurely
+    # escalating.
     result_state, directive = cli_module._run_recovery_once(
         state=state,
         task_directory=task_directory,
@@ -417,12 +420,16 @@ def test_attempt_two_of_three_is_still_authorized(
         human_wait_minutes=15,
     )
 
-    assert directive == "break"
+    assert directive == "continue"
     assert result_state.status == "paused"
     assert result_state.human_required_reason is None
+    assert result_state.stage_attempt_retry_pending is True
+    assert result_state.recovery_attempt_count == 0
+    assert result_state.recovery_attempted_stage is None
+    assert result_state.recovery_attempt_totals_by_stage == {"1": 2}
 
-    # The in-progress continuation seam returns the same stage without
-    # incrementing (the next attempt is committed by its own seams).
+    # The in-progress continuation seam commits exactly one final
+    # attempt through the retry marker: 2/3 -> 3/3, never 4.
     resumed = prepare_next_plan_stage(
         state=result_state,
         repository_path=repository,
@@ -430,7 +437,21 @@ def test_attempt_two_of_three_is_still_authorized(
     )
     assert resumed is not None
     assert resumed.stage_id == "stage-002"
-    assert resumed.attempts == 2
+    assert resumed.attempts == 3
+    assert result_state.stage_attempt_retry_pending is False
+
+    # A third exhausted failure now escalates through the existing
+    # terminal authority — attempt 4 remains impossible.
+    result_state.last_stage_result = "max_turns"
+    assert enforce_exhausted_stage_attempt_boundary(
+        result_state,
+        repository,
+        task_directory,
+    )
+    assert result_state.status == "human_required"
+    assert result_state.human_required_reason == (
+        "development_blocked"
+    )
 
 
 # ──────────────────────────────────────────────────────────────────

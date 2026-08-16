@@ -53,6 +53,7 @@ from long_agent_orchestrator.autonomous_plan_runtime import (
 from long_agent_orchestrator.autonomous_recovery import (
     RecoveryService,
     can_attempt_recovery,
+    retire_exhausted_recovery_epoch,
 )
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
@@ -183,6 +184,7 @@ from long_agent_orchestrator.stage_attempt_budget import (
     development_commencement_authorized,
     enforce_exhausted_stage_attempt_boundary,
     is_same_stage_retry_result,
+    recovery_exhaustion_development_remaining,
 )
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
@@ -2037,6 +2039,68 @@ def _run_development_stage_once(
     )
 
 
+def _continue_development_after_recovery_exhaustion(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+) -> bool:
+    """Round 2 reroute: recovery exhaustion is not an operator boundary.
+
+    Recovery exhaustion means the recovery strategy for the failed
+    Development attempt is spent — not that the logical Stage exhausted
+    its Development budget. When the Stage Attempt Controller's
+    canonical predicate ``recovery_exhaustion_development_remaining``
+    confirms a current in-progress logical Stage over a terminated
+    recoverable Development attempt with remaining stage-local budget,
+    this seam:
+
+    - retires the exhausted recovery epoch (single canonical reset;
+      the durable per-stage monotonic recovery history stays intact),
+    - authorizes the next Development attempt through the EXISTING
+      stage-attempt-budget authority (``stage_attempt_retry_pending``,
+      committed and counted by ``commit_pending_stage_attempt`` at the
+      next development commencement — never incremented here),
+
+    so the SAME autonomous lifecycle invocation continues into attempt
+    N+1 without a manual autonomous-resume. Every other shape — no
+    current logical stage, non-retryable unavailable-recovery reason,
+    a non-continuable macro state (blocked / human_required /
+    waiting_input / completed), exhausted Development budget
+    (HUMAN_REQUIRED development_blocked), requirement drift — keeps
+    its existing boundary.
+
+    Returns ``True`` when the reroute was applied and the caller must
+    continue the lifecycle loop.
+    """
+
+    # Only continuable macro states reroute. A recovery attempt that
+    # ended ``blocked`` (nonrecoverable failure kind) or any other
+    # terminal/operator state keeps its unconditional stop — the
+    # reroute must never stamp a Development authorization onto a task
+    # that routing would stop anyway.
+    if state.status not in ("paused", "running"):
+        return False
+
+    if not recovery_exhaustion_development_remaining(
+        state,
+        repository_path,
+        task_directory,
+    ):
+        return False
+
+    retire_exhausted_recovery_epoch(state)
+
+    state.stage_attempt_retry_pending = True
+
+    save_autonomous_state(
+        state,
+        task_directory,
+    )
+
+    return True
+
+
 def _run_recovery_once(
     *,
     state: AutonomousState,
@@ -2081,6 +2145,17 @@ def _run_recovery_once(
             task_directory,
         ):
             return state, "break"
+
+        # Recovery exhaustion alone is not an operator boundary: with
+        # remaining canonical Development budget the SAME invocation
+        # reroutes into the next authorized Development attempt
+        # instead of returning to the operator for a manual resume.
+        if _continue_development_after_recovery_exhaustion(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+        ):
+            return state, "continue"
 
         state.status = "paused"
         save_autonomous_state(
@@ -2133,6 +2208,17 @@ def _run_recovery_once(
                 allow_incomplete_result=True,
                 task_directory=task_directory,
             )
+        ):
+            return state, "continue"
+
+        # Once that budget IS exhausted, recovery exhaustion is still
+        # not an operator boundary: with remaining canonical Development
+        # budget the SAME invocation reroutes into the next authorized
+        # Development attempt.
+        if _continue_development_after_recovery_exhaustion(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
         ):
             return state, "continue"
 

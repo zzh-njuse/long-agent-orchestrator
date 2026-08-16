@@ -150,6 +150,29 @@ def can_attempt_recovery(
     return True
 
 
+def retire_exhausted_recovery_epoch(
+    state: AutonomousState,
+) -> None:
+    """关闭当前阶段已耗尽的本地 Recovery 链（epoch）。
+
+    Recovery 耗尽只表示“该失败 Development attempt 的恢复策略已用
+    尽”，不表示逻辑 Stage 的 Development 预算耗尽。本 helper 与
+    ``_finish_recovery`` 中每次被接受的收尾一样重置本地链
+    （``recovery_attempted_stage`` / ``recovery_attempt_count`` /
+    ``recovery_required`` / ``recovery_last_failure``），同时保留
+    ``recovery_attempt_totals_by_stage`` 的单调历史：同阶段后续再次
+    进入 Recovery 时 ``recover_stage_once`` 会经
+    ``recovery_cumulative_total`` 重新挂接到该历史上，而新的
+    Development attempt 拥有自己的有界 recovery 链
+    （见 ``recovery_usage_in_epoch``）。
+    """
+
+    state.recovery_required = False
+    state.recovery_attempt_count = 0
+    state.recovery_attempted_stage = None
+    state.recovery_last_failure = None
+
+
 @dataclass(frozen=True)
 class RecoveryService:
     """执行一次独立 finalizer 恢复并维护恢复状态。"""
