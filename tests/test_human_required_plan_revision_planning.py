@@ -671,3 +671,64 @@ def test_invalid_structured_output_is_protocol_error(
     assert load_pending_human_input(
         task_directory
     ) is None
+
+
+# ══════════════════════════════════════════════════════════════════
+# Bounded slice protocol availability guidance
+# ══════════════════════════════════════════════════════════════════
+
+
+def _prompt(
+    plan: AutonomousPlanDocument,
+    *,
+    repository: Path,
+) -> str:
+    from long_agent_orchestrator.human_required_plan_revision_planning import (
+        build_human_required_plan_revision_prompt,
+    )
+
+    state = _state(repository)
+    state.plan_stage_count = len(plan.stages)
+
+    current_stage = plan.stages[1]
+
+    return build_human_required_plan_revision_prompt(
+        state=state,
+        current_plan=plan,
+        current_stage=current_stage,
+        diagnosis="Split the remaining work.",
+    )
+
+
+def test_prompt_allows_multi_slice_over_pristine_suffix(
+    tmp_path: Path,
+) -> None:
+    # stage-003 is pristine pending work after the exhausted stage-002.
+    prompt = _prompt(_plan(), repository=tmp_path)
+
+    assert "Multi-slice decomposition IS available here" in prompt
+    assert "pristine pending" in prompt
+
+
+def test_prompt_blocks_multi_slice_over_started_suffix(
+    tmp_path: Path,
+) -> None:
+    plan = _plan()
+    plan.stages[2].attempts = 1
+
+    prompt = _prompt(plan, repository=tmp_path)
+
+    assert "Multi-slice decomposition is NOT available here" in prompt
+    assert "attempts=1" in prompt
+
+
+def test_prompt_allows_multi_slice_on_final_exhausted_stage(
+    tmp_path: Path,
+) -> None:
+    plan = _plan()
+    plan.stages.pop()
+
+    prompt = _prompt(plan, repository=tmp_path)
+
+    assert "Multi-slice decomposition IS available here" in prompt
+    assert "final PLAN stage" in prompt

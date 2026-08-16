@@ -50,6 +50,7 @@ from long_agent_orchestrator.plan_revision import (
     build_current_stage_plan_revision_request,
     current_stage_plan_revision_candidate_json_schema,
     load_plan_revision_request,
+    non_final_suffix_renumber_error,
 )
 from long_agent_orchestrator.requirement_source_authority import (
     assert_active_requirement_sources_unchanged,
@@ -322,6 +323,38 @@ def build_human_required_plan_revision_prompt(
         == current_stage.stage_id
     )
 
+    suffix_renumber_error = (
+        None
+        if is_final_stage
+        else non_final_suffix_renumber_error(
+            current_plan,
+            current_stage.stage_id,
+        )
+    )
+
+    if is_final_stage:
+        availability = (
+            "Multi-slice decomposition IS available here because the "
+            "exhausted stage is the final PLAN stage; the Controller "
+            "appends each continuation stage after it.\n"
+        )
+    elif suffix_renumber_error is None:
+        availability = (
+            "Multi-slice decomposition IS available here because every "
+            "stage after the exhausted stage is still pristine pending "
+            "work: the Controller mechanically inserts your continuation "
+            "stages before that untouched suffix, renumbers the suffix, "
+            "and preserves its semantics and dependency topology "
+            "exactly.\n"
+        )
+    else:
+        availability = (
+            "Multi-slice decomposition is NOT available here because "
+            f"the following suffix cannot be safely renumbered "
+            f"({suffix_renumber_error}); propose exactly one "
+            "replacement stage.\n"
+        )
+
     slice_guidance = (
         "The top-level title/objective/acceptance_criteria/"
         "verification_commands fields are slice 1: they REPLACE the "
@@ -331,16 +364,9 @@ def build_human_required_plan_revision_prompt(
         f"decompose it into up to {MAX_STAGE_REVISION_SLICES} bounded "
         "semantic slices total by filling continuation_slices: slice 1 "
         "replaces the exhausted stage and each continuation slice becomes "
-        "a new continuation stage that the Controller appends after it "
-        "with mechanically assigned IDs and dependencies.\n"
-        + (
-            "Multi-slice decomposition IS available here because the "
-            "exhausted stage is the final PLAN stage.\n"
-            if is_final_stage
-            else "Multi-slice decomposition is NOT available here because "
-            "the exhausted stage is NOT the final PLAN stage; propose "
-            "exactly one replacement stage.\n"
-        )
+        "a new continuation stage that the Controller inserts directly "
+        "after it with mechanically assigned IDs and dependencies.\n"
+        + availability
         + "\n"
     )
 

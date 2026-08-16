@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -218,8 +219,10 @@ class CurrentStagePlanRevisionCandidate(BaseModel):
     The top-level semantic fields are slice 1: they replace the exhausted
     stage. ``continuation_slices`` optionally decomposes the remaining work
     into further bounded slices (2..MAX_STAGE_REVISION_SLICES) that the
-    Controller appends as new contiguous continuation stages. A candidate
-    without continuation slices keeps the historical one-stage shape.
+    Controller inserts as new contiguous continuation stages directly after
+    the exhausted stage; any untouched suffix stages are mechanically
+    renumbered after them. A candidate without continuation slices keeps the
+    historical one-stage shape.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -254,19 +257,134 @@ def _reset_proposed_stage_runtime(
     stage.last_summary = None
 
 
-def _append_continuation_stages(
-    proposed_plan: AutonomousPlanDocument,
+_STAGE_NUMBER_PATTERN = re.compile(
+    r"stage-([0-9]{3})"
+)
+
+
+def _stage_number(stage_id: str) -> int | None:
+    """Return the 1-based position encoded in a contiguous stage ID."""
+
+    match = _STAGE_NUMBER_PATTERN.fullmatch(stage_id)
+
+    if match is None:
+        return None
+
+    return int(match.group(1))
+
+
+def non_final_suffix_renumber_error(
+    current_plan: AutonomousPlanDocument,
+    requested_by_stage_id: str,
+) -> str | None:
+    """Return why the suffix after a stage cannot be safely renumbered.
+
+    A suffix is safe to renumber only when every following stage is provably
+    pristine unstarted work: ``pending``, zero attempts, no completion
+    history and no runtime summary. Anything else means the stage carries
+    runtime or historical evidence that renumbering would silently rewrite,
+    so the revision must fail closed. ``None`` means the suffix (or the
+    absence of one) is mechanically safe.
+    """
+
+    seen_requested_stage = False
+
+    for stage in current_plan.stages:
+        if not seen_requested_stage:
+            if stage.stage_id == requested_by_stage_id:
+                seen_requested_stage = True
+            continue
+
+        if stage.status != "pending":
+            return (
+                f"{stage.stage_id} is {stage.status!r} instead of "
+                "pristine pending work"
+            )
+
+        if stage.attempts != 0:
+            return (
+                f"{stage.stage_id} has attempts={stage.attempts} "
+                "instead of never having started"
+            )
+
+        if stage.completed_stage_number is not None:
+            return (
+                f"{stage.stage_id} carries completed_stage_number="
+                f"{stage.completed_stage_number} runtime history"
+            )
+
+        if stage.last_summary is not None:
+            return (
+                f"{stage.stage_id} carries last_summary runtime history"
+            )
+
+    return None
+
+
+def _shift_stage_id(
+    stage_id: str,
+    inserted_count: int,
+) -> str | None:
+    """Translate one suffix stage ID across the insertion."""
+
+    number = _stage_number(stage_id)
+
+    if number is None:
+        return None
+
+    return f"stage-{number + inserted_count:03d}"
+
+
+def _translate_shifted_dependency(
+    dependency: str,
     *,
+    exhausted_number: int,
+    inserted_count: int,
+) -> str | None:
+    """Mechanically translate one suffix dependency across the insertion.
+
+    Dependencies on stages before the exhausted stage are unchanged.
+    A dependency on the exhausted stage itself is redirected to the final
+    inserted slice: the old successor must wait for the entire
+    decomposition, not only slice 1. Dependencies on suffix stages shift
+    with them. ``None`` means the reference cannot be translated
+    unambiguously.
+    """
+
+    number = _stage_number(dependency)
+
+    if number is None:
+        return None
+
+    if number < exhausted_number:
+        return dependency
+
+    if number == exhausted_number:
+        return f"stage-{exhausted_number + inserted_count:03d}"
+
+    return f"stage-{number + inserted_count:03d}"
+
+
+def _insert_continuation_stages(
+    *,
+    current_plan: AutonomousPlanDocument,
+    proposed_plan: AutonomousPlanDocument,
     requested_by_stage_id: str,
     continuation_slices: list[CurrentStagePlanRevisionSlice],
 ) -> None:
-    """Append Controller-owned continuation stages for later slices.
+    """Insert Controller-owned continuation stages for later slices.
 
-    The exhausted stage must be the final PLAN stage: continuation stages are
-    appended after it with contiguous IDs and mechanically chained
-    dependencies (each slice waits for the previous slice), so no existing
-    dependency semantics can be invalidated. Repair coverage metadata is
-    copied mechanically from the exhausted stage; the model never authors it.
+    Slice 1 (the replacement) keeps the exhausted stage's ID, dependencies
+    and repair coverage. Continuation slices are inserted directly after it
+    with contiguous IDs and mechanically chained dependencies: each slice
+    waits for the previous slice.
+
+    When the exhausted stage is not the final PLAN stage, every following
+    stage must be provably pristine pending work (fail closed otherwise).
+    The untouched suffix is then renumbered after the inserted slices with
+    mechanically translated IDs and dependencies, preserving its semantic
+    fields exactly. Repair coverage metadata is copied mechanically from
+    the exhausted stage; the model never authors it.
     """
 
     stage_index = next(
@@ -277,16 +395,25 @@ def _append_continuation_stages(
         if stage.stage_id == requested_by_stage_id
     )
 
-    if stage_index != len(proposed_plan.stages) - 1:
-        raise PlanRevisionRequestError(
-            "multi-slice stage revision is only supported when the "
-            "exhausted stage is the final PLAN stage: "
-            f"{requested_by_stage_id} is followed by later stages whose "
-            "dependency semantics cannot be mechanically preserved"
+    current_suffix = current_plan.stages[stage_index + 1:]
+
+    if current_suffix:
+        renumber_error = non_final_suffix_renumber_error(
+            current_plan,
+            requested_by_stage_id,
         )
 
+        if renumber_error is not None:
+            raise PlanRevisionRequestError(
+                "multi-slice stage revision is only supported when the "
+                "exhausted stage is the final PLAN stage or every "
+                f"following stage is pristine pending work: {renumber_error}"
+            )
+
+    inserted_count = len(continuation_slices)
+
     if (
-        len(proposed_plan.stages) + len(continuation_slices)
+        len(proposed_plan.stages) + inserted_count
         > MAX_PLAN_STAGES
     ):
         raise PlanRevisionRequestError(
@@ -295,16 +422,20 @@ def _append_continuation_stages(
         )
 
     exhausted_stage = proposed_plan.stages[stage_index]
+    exhausted_number = stage_index + 1
+
+    rebuilt_stages: list[AutonomousPlanStage] = (
+        proposed_plan.stages[: stage_index + 1]
+    )
 
     previous_stage_id = requested_by_stage_id
+    next_stage_number = exhausted_number
 
     for slice_model in continuation_slices:
-        new_stage_id = (
-            f"stage-"
-            f"{len(proposed_plan.stages) + 1:03d}"
-        )
+        next_stage_number += 1
+        new_stage_id = f"stage-{next_stage_number:03d}"
 
-        proposed_plan.stages.append(
+        rebuilt_stages.append(
             AutonomousPlanStage(
                 stage_id=new_stage_id,
                 title=slice_model.title,
@@ -324,6 +455,49 @@ def _append_continuation_stages(
 
         previous_stage_id = new_stage_id
 
+    for suffix_stage in current_suffix:
+        shifted_stage_id = _shift_stage_id(
+            suffix_stage.stage_id,
+            inserted_count,
+        )
+
+        if shifted_stage_id is None:
+            raise PlanRevisionRequestError(
+                "cannot mechanically renumber suffix stage "
+                f"{suffix_stage.stage_id!r}: unrecognized stage ID"
+            )
+
+        translated_dependencies: list[str] = []
+
+        for dependency in suffix_stage.dependencies:
+            translated = _translate_shifted_dependency(
+                dependency,
+                exhausted_number=exhausted_number,
+                inserted_count=inserted_count,
+            )
+
+            if translated is None:
+                raise PlanRevisionRequestError(
+                    "cannot mechanically translate dependency "
+                    f"{dependency!r} of suffix stage "
+                    f"{suffix_stage.stage_id}: the dependency topology "
+                    "has no unambiguous renumbering"
+                )
+
+            translated_dependencies.append(translated)
+
+        # The suffix stage is copied from the authoritative current PLAN so
+        # every field (semantics, repair coverage, attempt policy) is
+        # preserved exactly; only the Controller-owned ID and dependency
+        # fields are rewritten.
+        shifted_stage = suffix_stage.model_copy(deep=True)
+        shifted_stage.stage_id = shifted_stage_id
+        shifted_stage.dependencies = translated_dependencies
+
+        rebuilt_stages.append(shifted_stage)
+
+    proposed_plan.stages = rebuilt_stages
+
 
 def build_current_stage_plan_revision_request(
     *,
@@ -339,9 +513,11 @@ def build_current_stage_plan_revision_request(
     semantic work, optionally decomposed into bounded continuation slices.
     Controller-owned PLAN runtime state is removed from the proposed document
     before screening; stage IDs and dependencies of continuation stages are
-    assigned mechanically by this builder. If approved later,
-    ``merge_approved_plan`` restores runtime state for semantically unchanged
-    stages and resets changed/new stages as new logical definitions.
+    assigned mechanically by this builder, and any pristine pending suffix
+    after the exhausted stage is mechanically renumbered after the inserted
+    slices. If approved later, ``merge_approved_plan`` restores runtime state
+    for semantically unchanged stages and resets changed/new stages as new
+    logical definitions.
     """
 
     normalized_request_id = request_id.strip()
@@ -396,8 +572,9 @@ def build_current_stage_plan_revision_request(
     )
 
     if candidate.continuation_slices:
-        _append_continuation_stages(
-            proposed_plan,
+        _insert_continuation_stages(
+            current_plan=current_plan,
+            proposed_plan=proposed_plan,
             requested_by_stage_id=(
                 requested_by_stage_id
             ),
@@ -495,10 +672,187 @@ def _has_model_owned_runtime_fields(
     )
 
 
+def _unchanged_stage_semantics(
+    current: AutonomousPlanStage,
+    proposed: AutonomousPlanStage,
+) -> bool:
+    return (
+        current.title == proposed.title
+        and current.objective == proposed.objective
+        and current.dependencies == proposed.dependencies
+        and current.repair_for == proposed.repair_for
+        and current.acceptance_criteria == proposed.acceptance_criteria
+        and current.verification_commands == proposed.verification_commands
+    )
+
+
+def _decomposition_change_types(
+    current_plan: AutonomousPlanDocument,
+    proposed_plan: AutonomousPlanDocument,
+    requested_by_stage_id: str | None,
+) -> set[PlanRevisionChangeType] | None:
+    """Detect changes through the Controller decomposition shape.
+
+    A bounded decomposition of the requested stage replaces that stage's
+    semantics, inserts new stages directly after it and shifts the untouched
+    suffix mechanically. Comparing the suffix through that ID/dependency
+    mapping keeps the plain per-ID diff meaningful when inserted stages
+    occupy the IDs of shifted originals. Any request that does not verify
+    the shape exactly falls back to the plain per-ID diff, so this
+    recognition can only ever accept the one shape the Controller builder
+    produces — it never masks unrelated semantic edits.
+    """
+
+    if requested_by_stage_id is None:
+        return None
+
+    stage_index = next(
+        (
+            index
+            for index, stage in enumerate(current_plan.stages)
+            if stage.stage_id == requested_by_stage_id
+        ),
+        None,
+    )
+
+    if stage_index is None:
+        return None
+
+    inserted_count = (
+        len(proposed_plan.stages) - len(current_plan.stages)
+    )
+
+    if inserted_count not in range(
+        1,
+        MAX_STAGE_REVISION_SLICES,
+    ):
+        return None
+
+    for (
+        current_stage,
+        proposed_stage,
+    ) in zip(
+        current_plan.stages[:stage_index],
+        proposed_plan.stages[:stage_index],
+        strict=True,
+    ):
+        if (
+            proposed_stage.stage_id != current_stage.stage_id
+            or not _unchanged_stage_semantics(
+                current_stage,
+                proposed_stage,
+            )
+        ):
+            return None
+
+    replacement_stage = proposed_plan.stages[stage_index]
+
+    if replacement_stage.stage_id != requested_by_stage_id:
+        return None
+
+    proposed_suffix = proposed_plan.stages[
+        stage_index + 1 + inserted_count:
+    ]
+
+    for (
+        current_stage,
+        proposed_stage,
+    ) in zip(
+        current_plan.stages[stage_index + 1:],
+        proposed_suffix,
+        strict=True,
+    ):
+        shifted_stage_id = _shift_stage_id(
+            current_stage.stage_id,
+            inserted_count,
+        )
+
+        if (
+            shifted_stage_id is None
+            or proposed_stage.stage_id != shifted_stage_id
+            or proposed_stage.title != current_stage.title
+            or proposed_stage.objective != current_stage.objective
+            or proposed_stage.repair_for != current_stage.repair_for
+            or (
+                proposed_stage.acceptance_criteria
+                != current_stage.acceptance_criteria
+            )
+            or (
+                proposed_stage.verification_commands
+                != current_stage.verification_commands
+            )
+        ):
+            return None
+
+        expected_dependencies: list[str] = []
+
+        for dependency in current_stage.dependencies:
+            translated = _translate_shifted_dependency(
+                dependency,
+                exhausted_number=stage_index + 1,
+                inserted_count=inserted_count,
+            )
+
+            if translated is None:
+                return None
+
+            expected_dependencies.append(translated)
+
+        if proposed_stage.dependencies != expected_dependencies:
+            return None
+
+    # The shape is proven: inserted stages are new definitions covered by
+    # stage_structure, the suffix is a mechanical translation, and only the
+    # replaced stage carries a semantic delta.
+    detected: set[PlanRevisionChangeType] = {"stage_structure"}
+
+    if current_plan.objective != proposed_plan.objective:
+        detected.add("objective")
+
+    exhausted_stage = current_plan.stages[stage_index]
+
+    if (
+        exhausted_stage.acceptance_criteria
+        != replacement_stage.acceptance_criteria
+    ):
+        detected.add("acceptance_criteria")
+
+    if (
+        exhausted_stage.verification_commands
+        != replacement_stage.verification_commands
+    ):
+        detected.add("verification_commands")
+
+    if (
+        exhausted_stage.dependencies
+        != replacement_stage.dependencies
+    ):
+        detected.add("dependencies")
+
+    if (
+        exhausted_stage.repair_for
+        != replacement_stage.repair_for
+    ):
+        detected.add("stage_structure")
+
+    return detected
+
+
 def _detect_plan_change_types(
     current_plan: AutonomousPlanDocument,
     proposed_plan: AutonomousPlanDocument,
+    *,
+    requested_by_stage_id: str | None = None,
 ) -> set[PlanRevisionChangeType]:
+    decomposition = _decomposition_change_types(
+        current_plan,
+        proposed_plan,
+        requested_by_stage_id,
+    )
+
+    if decomposition is not None:
+        return decomposition
+
     detected: set[PlanRevisionChangeType] = set()
 
     if current_plan.objective != proposed_plan.objective:
@@ -572,6 +926,7 @@ def screen_plan_revision_request(
     detected = _detect_plan_change_types(
         current_plan,
         request.proposed_plan,
+        requested_by_stage_id=request.requested_by_stage_id,
     )
 
     declared = set(request.change_types)

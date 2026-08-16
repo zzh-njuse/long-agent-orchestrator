@@ -1058,3 +1058,276 @@ def test_multi_slice_revise_reenters_boundary_and_keeps_plan(
     assert load_autonomous_plan(repository) == plan
     assert state.status == "human_required"
     assert state.current_plan_stage_id == "stage-002"
+
+
+# ══════════════════════════════════════════════════════════════════
+# Non-final multi-slice decomposition over a pristine pending suffix
+# ══════════════════════════════════════════════════════════════════
+
+
+def _non_final_exhausted_plan() -> (
+    AutonomousPlanDocument
+):
+    """stage-002 exhausted in_progress with a pristine pending suffix."""
+
+    return AutonomousPlanDocument(
+        task_id="reentry-task",
+        objective="Complete the task.",
+        revision=1,
+        stages=[
+            AutonomousPlanStage(
+                stage_id="stage-001",
+                title="Foundation",
+                objective="Complete foundation.",
+                acceptance_criteria=["Foundation passes."],
+                verification_commands=["pytest foundation"],
+                status="completed",
+                attempts=1,
+                completed_stage_number=1,
+                last_summary="Done.",
+            ),
+            AutonomousPlanStage(
+                stage_id="stage-002",
+                title="Exhausted integration",
+                objective="Repair integration.",
+                dependencies=["stage-001"],
+                acceptance_criteria=["Integration passes."],
+                verification_commands=["pytest integration"],
+                status="in_progress",
+                attempts=3,
+                max_attempts=3,
+                last_summary=(
+                    "Third bounded Development attempt failed."
+                ),
+            ),
+            AutonomousPlanStage(
+                stage_id="stage-003",
+                title="Final validation",
+                objective="Validate the final product.",
+                dependencies=["stage-002"],
+                acceptance_criteria=["Final validation passes."],
+                verification_commands=["pytest final"],
+            ),
+        ],
+    )
+
+
+def _setup_non_final_multi_slice_revision(
+    tmp_path: Path,
+) -> tuple[
+    Path,
+    Path,
+    AutonomousState,
+    AutonomousPlanDocument,
+    object,
+]:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    task_directory = tmp_path / "state"
+    task_directory.mkdir()
+
+    plan = _non_final_exhausted_plan()
+    save_autonomous_plan(repository, plan)
+
+    candidate = _candidate(
+        continuation_slices=[
+            CurrentStagePlanRevisionSlice(
+                title="Continuation B",
+                objective="Second bounded slice.",
+                acceptance_criteria=["B passes."],
+                verification_commands=["pytest b"],
+            ),
+        ]
+    )
+
+    request = _build_request(
+        plan,
+        request_id="human-plan-revision-non-final",
+        candidate=candidate,
+    )
+    save_plan_revision_request(repository, request)
+
+    state = _development_blocked_state(repository)
+    state.plan_stage_count = 3
+    state.status = "waiting_input"
+    state.pending_input_type = "plan_revision"
+    state.last_stage_result = "plan_revision_pending_input"
+
+    return (
+        repository,
+        task_directory,
+        state,
+        plan,
+        request,
+    )
+
+
+def test_non_final_multi_slice_approve_applies_shifted_plan(
+    tmp_path: Path,
+) -> None:
+    (
+        repository,
+        task_directory,
+        state,
+        _plan,
+        request,
+    ) = _setup_non_final_multi_slice_revision(tmp_path)
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository,
+        resolution=_resolution(
+            request_id=request.request_id,
+            message="approve",
+        ),
+    )
+
+    assert result.action == "applied"
+    assert result.decision == "approve"
+
+    authoritative = load_autonomous_plan(repository)
+
+    # The decomposition is applied as ONE approved revision: 3 -> 4
+    # stages, revision increments exactly once.
+    assert authoritative.revision == 2
+    assert len(authoritative.stages) == 4
+    assert [
+        stage.stage_id for stage in authoritative.stages
+    ] == [
+        "stage-001",
+        "stage-002",
+        "stage-003",
+        "stage-004",
+    ]
+
+    # Completed prefix history is preserved exactly.
+    assert authoritative.stages[0].status == "completed"
+    assert authoritative.stages[0].attempts == 1
+    assert (
+        authoritative.stages[0].completed_stage_number
+        == 1
+    )
+
+    # Replacement and inserted slices start pending with a fresh budget.
+    assert authoritative.stages[1].title == "Replacement Stage"
+    assert authoritative.stages[2].title == "Continuation B"
+    for index in (1, 2, 3):
+        assert authoritative.stages[index].status == "pending"
+        assert authoritative.stages[index].attempts == 0
+        assert authoritative.stages[index].max_attempts == 3
+
+    # The shifted suffix keeps the original final-validation semantics
+    # and waits on the final inserted slice.
+    assert authoritative.stages[3].title == "Final validation"
+    assert authoritative.stages[3].dependencies == ["stage-003"]
+    assert authoritative.stages[3].status == "pending"
+    assert authoritative.stages[3].attempts == 0
+
+    # The runtime state converges onto the approved structure.
+    assert state.status == "paused"
+    assert state.plan_revision == 2
+    assert state.plan_stage_count == 4
+    assert state.completed_plan_stages == 1
+    assert state.pending_input_type == "stage_decision"
+
+    # The resolved transaction is fully consumed.
+    assert (
+        plan_revision_request_path(repository).exists()
+        is False
+    )
+    assert load_human_resolution(task_directory) is None
+
+
+def test_non_final_multi_slice_reject_leaves_plan_unchanged(
+    tmp_path: Path,
+) -> None:
+    (
+        repository,
+        task_directory,
+        state,
+        plan,
+        request,
+    ) = _setup_non_final_multi_slice_revision(tmp_path)
+
+    plan_before = (
+        repository / "docs" / "agent" / "PLAN.json"
+    ).read_text(encoding="utf-8")
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository,
+        resolution=_resolution(
+            request_id=request.request_id,
+            message="reject",
+        ),
+    )
+
+    assert result.action == "rejected"
+
+    # Reject leaves the authoritative PLAN byte-for-byte unchanged.
+    assert (
+        repository / "docs" / "agent" / "PLAN.json"
+    ).read_text(encoding="utf-8") == plan_before
+    assert load_autonomous_plan(repository) == plan
+
+    # The task returns to the durable exhausted boundary.
+    assert state.status == "human_required"
+    assert state.human_required_reason == "development_blocked"
+    assert state.current_plan_stage_id == "stage-002"
+    assert state.plan_revision == 1
+    assert state.plan_stage_count == 3
+
+    boundary = load_autonomous_plan(repository)
+    assert boundary.stages[1].status == "in_progress"
+    assert boundary.stages[1].attempts == 3
+    assert boundary.stages[1].max_attempts == 3
+
+
+def test_non_final_multi_slice_revise_reenters_boundary(
+    tmp_path: Path,
+) -> None:
+    (
+        repository,
+        task_directory,
+        state,
+        plan,
+        request,
+    ) = _setup_non_final_multi_slice_revision(tmp_path)
+
+    result = apply_plan_revision_resolution(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository,
+        resolution=_resolution(
+            request_id=request.request_id,
+            message="Please make slice two narrower.",
+        ),
+    )
+
+    assert result.action == "revision_requested"
+
+    # Revision feedback never mutates the authoritative PLAN.
+    assert load_autonomous_plan(repository) == plan
+
+    # The HUMAN_REQUIRED(development_blocked) boundary is restored for
+    # the existing re-entry workflow.
+    assert state.status == "human_required"
+    assert state.human_required_reason == "development_blocked"
+    assert state.last_stage_result == "human_required"
+    assert state.current_plan_stage_id == "stage-002"
+    assert state.plan_stage_count == 3
+
+    boundary = load_autonomous_plan(repository)
+    assert boundary.stages[1].status == "in_progress"
+    assert boundary.stages[1].attempts == 3
+    assert boundary.stages[1].max_attempts == 3
+
+    audit = load_plan_revision_audit(
+        task_directory,
+        request.request_id,
+    )
+    assert audit is not None
+    assert audit.decision == "revise"
+    assert audit.current_plan == plan
