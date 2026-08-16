@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -28,7 +27,6 @@ from long_agent_orchestrator.operator_intervention_epoch_budget import (
     collect_operator_intervention_budget_baselines,
     epoch_budget_usage,
     recovery_budget_key,
-    stage_attempt_budget_key,
 )
 
 
@@ -315,10 +313,28 @@ def test_collector_captures_repair_and_recovery(
     )
 
 
-def test_collector_captures_every_existing_plan_stage(
+def test_collector_excludes_stage_development_attempts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Stage Development attempts are not epoch-renewable authority.
+
+    This test replaced ``test_collector_captures_every_existing_plan_
+    stage``, which pinned the removed contract that an Autonomy Epoch
+    baseline renews a logical PLAN stage's Development budget. That
+    contract let ANY intervention — regardless of Recovery Anchor or
+    operator intent — silently reopen an exhausted 3/3 stage and
+    persist attempt 4 (live R2 INT-000016: stage-032 completed 4/3
+    over an explicit "Do NOT run another Development attempt"
+    instruction). PLAN ``attempts``/``max_attempts`` is a hard
+    lifetime budget enforced by ``stage_attempt_budget``; the supported
+    renewal path is an explicit human-approved PLAN revision.
+
+    The collector therefore must not even snapshot stage-attempt
+    baselines: renewable epoch authority covers only the protocol,
+    repair, and recovery families.
+    """
+
     repository = tmp_path / "repository"
     repository.mkdir()
 
@@ -330,31 +346,7 @@ def test_collector_captures_every_existing_plan_stage(
         plan_required=True,
     )
     state.plan_revision = 7
-
-    fake_plan = SimpleNamespace(
-        stages=[
-            SimpleNamespace(
-                stage_id="stage-001",
-                attempts=3,
-            ),
-            SimpleNamespace(
-                stage_id="stage-002",
-                attempts=1,
-            ),
-            SimpleNamespace(
-                stage_id="stage-003",
-                attempts=0,
-            ),
-        ]
-    )
-
-    monkeypatch.setattr(
-        epoch,
-        "load_autonomous_plan",
-        lambda *args, **kwargs: (
-            fake_plan
-        ),
-    )
+    state.stage_count = 2
 
     monkeypatch.setattr(
         epoch,
@@ -370,26 +362,26 @@ def test_collector_captures_every_existing_plan_stage(
         )
     )
 
-    assert baselines[
-        stage_attempt_budget_key(
-            plan_revision=7,
-            stage_id="stage-001",
-        )
-    ] == 3
+    assert not any(
+        key.startswith("stage_attempt:")
+        for key in baselines
+    )
 
-    assert baselines[
-        stage_attempt_budget_key(
-            plan_revision=7,
-            stage_id="stage-002",
-        )
-    ] == 1
-
-    assert baselines[
-        stage_attempt_budget_key(
-            plan_revision=7,
-            stage_id="stage-003",
-        )
-    ] == 0
+    # The legitimately renewable families are still snapshotted.
+    assert (
+        baselines[
+            recovery_budget_key(
+                stage_count=2
+            )
+        ]
+        == 0
+    )
+    assert (
+        baselines[
+            AUDIT_REPAIR_ROUND_BUDGET_KEY
+        ]
+        == 0
+    )
 
 
 def test_protocol_correction_without_epoch_uses_cumulative_total(
@@ -664,11 +656,32 @@ def test_recovery_history_uses_legacy_active_chain_as_floor(
     )
 
 
-def test_stage_attempt_epoch_preserves_history_and_renews_window(
+def test_stage_attempt_epoch_renewal_contract_retired(
     tmp_path: Path,
 ) -> None:
-    from long_agent_orchestrator.operator_intervention_epoch_budget import (
-        stage_attempt_usage_in_epoch,
+    """Stage Development attempts keep lifetime semantics under an INT.
+
+    This test replaced ``test_stage_attempt_epoch_preserves_history_
+    and_renews_window``, which pinned the removed contract that an
+    active Autonomy Epoch subtracts a stage-attempt baseline so an
+    exhausted 3/3 stage reads as 0/3. That arithmetic is exactly what
+    let the live R2 INT-000016 epoch persist stage-032 as 4/3. The
+    renewable-usage reader for stage attempts
+    (``stage_attempt_usage_in_epoch``) no longer exists, and the
+    Stage Attempt Controller compares PLAN ``attempts`` directly.
+
+    What remains provable at this module's level: the generic epoch
+    primitive still exists for the legitimately renewable families,
+    while no stage-attempt reader does — and a legacy INT intent that
+    still carries an inert ``stage_attempt:...`` baseline (older
+    framework versions wrote them) cannot reintroduce the semantics,
+    because enforcement never consults that key family. The
+    end-to-end refusal is pinned by
+    tests/test_stage_attempt_hard_budget_invariant.py.
+    """
+
+    from long_agent_orchestrator import (
+        operator_intervention_epoch_budget,
     )
 
     repository = tmp_path / "repository"
@@ -678,52 +691,37 @@ def test_stage_attempt_epoch_preserves_history_and_renews_window(
     task.mkdir()
 
     state = _state(repository)
-    state.plan_revision = 4
 
-    key = stage_attempt_budget_key(
-        plan_revision=4,
-        stage_id="stage-022",
-    )
-
+    # A legacy intent keeps its immutable historical baselines,
+    # including the retired stage-attempt key family.
     _activate_with_baseline(
         task=task,
         state=state,
         baselines={
-            key: 3,
+            "stage_attempt:4:stage-022": 3,
+            "recovery:7": 2,
         },
     )
 
+    # The generic primitive still renews the legitimate families...
     assert (
-        stage_attempt_usage_in_epoch(
+        epoch_budget_usage(
             task_directory=task,
             state=state,
-            plan_revision=4,
-            stage_id="stage-022",
-            cumulative_total=3,
-        )
-        == 0
-    )
-
-    assert (
-        stage_attempt_usage_in_epoch(
-            task_directory=task,
-            state=state,
-            plan_revision=4,
-            stage_id="stage-022",
-            cumulative_total=4,
+            counter_name="recovery:7",
+            current_total=3,
         )
         == 1
     )
 
-    assert (
-        stage_attempt_usage_in_epoch(
-            task_directory=task,
-            state=state,
-            plan_revision=4,
-            stage_id="stage-022",
-            cumulative_total=6,
-        )
-        == 3
+    # ...and no stage-attempt renewal reader exists anymore.
+    assert not hasattr(
+        operator_intervention_epoch_budget,
+        "stage_attempt_usage_in_epoch",
+    )
+    assert not hasattr(
+        operator_intervention_epoch_budget,
+        "stage_attempt_budget_key",
     )
 
 

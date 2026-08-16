@@ -419,7 +419,15 @@ def begin_plan_stage(
     *,
     attempts_exhausted: bool | None = None,
 ) -> AutonomousPlanDocument:
-    """Mark a ready pending stage in progress and increment attempts."""
+    """Mark a ready pending stage in progress and increment attempts.
+
+    The PLAN write seam for the FIRST attempt of a stage incarnation.
+    ``attempts`` / ``max_attempts`` is a hard lifetime budget, so the
+    increment is refused — regardless of the caller-provided
+    ``attempts_exhausted`` flag — whenever the durable count already
+    sits at ``max_attempts``. A persisted attempt N+1 over an exhausted
+    stage can therefore never be written here.
+    """
 
     updated = plan.model_copy(deep=True)
     stage = get_plan_stage(updated, stage_id)
@@ -435,7 +443,10 @@ def begin_plan_stage(
             stage.attempts >= stage.max_attempts
         )
 
-    if attempts_exhausted:
+    if (
+        attempts_exhausted
+        or stage.attempts >= stage.max_attempts
+    ):
         stage.status = "blocked"
         raise AutonomousPlanSchemaError(
             f"cannot begin {stage_id}: maximum attempts reached"

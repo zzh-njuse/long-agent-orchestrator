@@ -1219,8 +1219,6 @@ def _build_retry_failure_context(
                 "",
                 current_stage_attempt_context(
                     plan_stage,
-                    state=state,
-                    task_directory=task_directory,
                 ),
             ]
         )

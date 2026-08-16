@@ -17,6 +17,24 @@ the epoch. Existing scopes are comprehensively snapshotted at activation.
 Global task resource accounting such as model calls, tokens, cost, and
 runtime is intentionally absent from this module and is never reset by
 an Operator Intervention.
+
+Capability scoping — what an Autonomy Epoch may reauthorize:
+
+- Auditor protocol correction windows (per Audit Cycle and phase);
+- Audit Repair rounds;
+- Recovery/finalizer windows (per logical stage count).
+
+Stage Development attempts (PLAN ``attempts`` / ``max_attempts``) are
+deliberately NOT an epoch-renewable counter. They are the hard
+Controller-owned lifetime budget of one logical PLAN-stage incarnation
+(``stage_attempt_budget``), so no intervention — regardless of its
+Recovery Anchor or guidance text — may renew them. Baselines for the
+legacy ``stage_attempt:<revision>:<stage_id>`` key family may still
+exist inside immutable historical INT intents created by older
+framework versions; they are inert: no runtime reader consults them.
+The supported way to obtain more Development on an exhausted logical
+stage is an explicit human-approved PLAN revision, whose replacement
+stage is a fresh incarnation with a fresh budget.
 """
 
 from __future__ import annotations
@@ -28,10 +46,6 @@ from pydantic import ValidationError
 
 from long_agent_orchestrator.audit_protocol_budget import (
     AuditProtocolCorrectionRecord,
-)
-from long_agent_orchestrator.autonomous_plan import (
-    AutonomousPlanError,
-    load_autonomous_plan,
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
@@ -82,48 +96,6 @@ def audit_protocol_budget_key(
         f"{phase}"
     )
 
-
-def stage_attempt_budget_key(
-    *,
-    plan_revision: int,
-    stage_id: str,
-) -> str:
-    if plan_revision < 0:
-        raise ValueError(
-            "plan_revision must be >= 0"
-        )
-
-    if not stage_id.strip():
-        raise ValueError(
-            "stage_id must not be blank"
-        )
-
-    return (
-        f"stage_attempt:"
-        f"{plan_revision}:"
-        f"{stage_id}"
-    )
-
-
-def stage_attempt_usage_in_epoch(
-    *,
-    task_directory: Path,
-    state: AutonomousState,
-    plan_revision: int,
-    stage_id: str,
-    cumulative_total: int,
-) -> int:
-    """Return effective Development-attempt usage in this epoch."""
-
-    return epoch_budget_usage(
-        task_directory=task_directory,
-        state=state,
-        counter_name=stage_attempt_budget_key(
-            plan_revision=plan_revision,
-            stage_id=stage_id,
-        ),
-        current_total=cumulative_total,
-    )
 
 def recovery_budget_key(
     *,
@@ -492,51 +464,6 @@ def _collect_protocol_baselines(
     return baselines
 
 
-def _collect_plan_stage_baselines(
-    *,
-    repository_path: Path,
-    state: AutonomousState,
-) -> dict[str, int]:
-    if not state.plan_required:
-        return {}
-
-    try:
-        plan = load_autonomous_plan(
-            repository_path,
-            expected_task_id=(
-                state.task_id
-            ),
-        )
-    except FileNotFoundError as exc:
-        # A persistent-plan task may be interrupted before PLAN creation.
-        # No stage-attempt counter exists yet in that state.
-        if (
-            state.current_plan_stage_id
-            is None
-        ):
-            return {}
-
-        raise OperatorEpochBudgetError(
-            "active persistent PLAN stage "
-            "exists but PLAN.json is missing"
-        ) from exc
-    except AutonomousPlanError as exc:
-        raise OperatorEpochBudgetError(
-            "persistent PLAN is invalid while "
-            "capturing Autonomy Epoch budgets"
-        ) from exc
-
-    return {
-        stage_attempt_budget_key(
-            plan_revision=(
-                state.plan_revision
-            ),
-            stage_id=stage.stage_id,
-        ): stage.attempts
-        for stage in plan.stages
-    }
-
-
 def collect_operator_intervention_budget_baselines(
     *,
     task_directory: Path,
@@ -551,10 +478,15 @@ def collect_operator_intervention_budget_baselines(
     - tokens;
     - runtime;
     - segment_count;
-    - max_stages.
+    - max_stages;
+    - PLAN stage Development attempts.
 
-    Those are cumulative task/resource accounting, not renewable
-    retry/repair/protocol authority.
+    Those are cumulative task/resource accounting — or, for stage
+    attempts, a hard logical-stage lifetime budget — not renewable
+    retry/repair/protocol authority. ``repository_path`` is accepted
+    for activation-seam signature stability; the renewable families
+    below all live in the Controller-owned task directory, so it is
+    not consulted here.
     """
 
     baselines = (
@@ -562,31 +494,6 @@ def collect_operator_intervention_budget_baselines(
             task_directory=task_directory,
             state=state,
         )
-    )
-
-    plan_baselines = (
-        _collect_plan_stage_baselines(
-            repository_path=repository_path,
-            state=state,
-        )
-    )
-
-    overlap = (
-        set(baselines)
-        & set(plan_baselines)
-    )
-
-    if overlap:
-        raise OperatorEpochBudgetError(
-            "Autonomy Epoch budget key "
-            "collision: "
-            + ", ".join(
-                sorted(overlap)
-            )
-        )
-
-    baselines.update(
-        plan_baselines
     )
 
     try:
@@ -635,6 +542,4 @@ __all__ = [
     "recovery_budget_key",
     "recovery_cumulative_total",
     "recovery_usage_in_epoch",
-    "stage_attempt_budget_key",
-    "stage_attempt_usage_in_epoch",
 ]

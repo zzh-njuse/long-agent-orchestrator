@@ -284,7 +284,10 @@ routes to `run_development_stage` and is committed and counted by
 (`attempts` 1/3 -> 2/3, then likewise 2/3 -> 3/3). No manual
 autonomous-resume is required merely because Recovery was exhausted.
 At 3/3 the canonical `HUMAN_REQUIRED(development_blocked)` boundary
-wins and attempt 4 never starts.
+wins and attempt 4 never starts — including under an active Operator
+Intervention epoch, which reauthorizes Recovery windows but never the
+stage Development budget (the explicit human path for more Development
+on an exhausted stage is an approved PLAN revision).
 
 This authorization chain owns EVERY Development continuation of a
 terminated attempt, including the legacy direct invocation of a plain

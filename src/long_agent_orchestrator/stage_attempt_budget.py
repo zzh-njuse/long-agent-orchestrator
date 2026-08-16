@@ -13,7 +13,14 @@ stage). Therefore:
   a global stage slot;
 - every logical PLAN stage owns a durable, Controller-owned stage-local
   attempt budget persisted in PLAN.json (``attempts`` / ``max_attempts``,
-  design default 3 — docs/agent/PROTOCOL.md);
+  design default 3 — docs/agent/PROTOCOL.md). It is a HARD LIFETIME
+  budget for one logical PLAN-stage incarnation:
+
+    0 <= attempts <= max_attempts
+
+  must always hold in Controller-written PLAN state, so a persisted
+  ``attempts > max_attempts`` (for example a completed 4/3 stage) is
+  never produced by Controller code;
 - when the stage-local budget is exhausted the Controller escalates
   ``HUMAN_REQUIRED(reason=development_blocked)`` instead of starting
   attempt N+1 or silently consuming global budget. This holds at every
@@ -22,6 +29,14 @@ stage). Therefore:
   ``enforce_exhausted_stage_attempt_boundary``, and no commencement
   seam may run Development once
   ``development_commencement_authorized`` answers False;
+- an Operator Intervention / Autonomy Epoch NEVER renews this budget.
+  Stage Development attempts are not an epoch-renewable counter: a
+  ``stage_recovery`` anchor reauthorizes only the bounded
+  Recovery/finalizer window for the failure point, and operator
+  guidance is non-authoritative by construction. The ONLY supported way
+  to obtain more Development on an exhausted logical stage is the
+  existing explicit human-approved PLAN revision, whose replacement
+  stage is a fresh incarnation reset to ``attempts = 0``;
 - exhausted bounded recovery alone is NOT that boundary: while the
   stage-local Development budget remains,
   ``recovery_exhaustion_development_remaining`` authorizes rerouting
@@ -87,9 +102,6 @@ from long_agent_orchestrator.autonomous_state import (
 )
 from long_agent_orchestrator.human_required_escalation import (
     enter_human_required,
-)
-from long_agent_orchestrator.operator_intervention_epoch_budget import (
-    stage_attempt_usage_in_epoch,
 )
 
 # Stage results that route back into Development of the SAME logical
@@ -245,23 +257,6 @@ def _normalize_bootstrap_plan_for_budget(
     return validated
 
 
-def _effective_stage_attempts(
-    *,
-    state: AutonomousState,
-    plan: AutonomousPlanDocument,
-    stage: AutonomousPlanStage,
-    task_directory: Path,
-) -> int:
-    """Return stage-attempt usage under current Autonomy Epoch."""
-
-    return stage_attempt_usage_in_epoch(
-        task_directory=task_directory,
-        state=state,
-        plan_revision=plan.revision,
-        stage_id=stage.stage_id,
-        cumulative_total=stage.attempts,
-    )
-
 def record_retryable_stage_attempt_failure(
     state: AutonomousState,
     repository_path: Path,
@@ -312,12 +307,9 @@ def record_retryable_stage_attempt_failure(
     except AutonomousPlanSchemaError:
         return state
 
-    attempts_used = _effective_stage_attempts(
-        state=state,
-        plan=plan,
-        stage=stage,
-        task_directory=task_directory,
-    )
+    # Hard lifetime budget: PLAN attempts are compared directly, never
+    # through Autonomy Epoch arithmetic.
+    attempts_used = stage.attempts
 
     if attempts_used >= stage.max_attempts:
         escalate_stage_development_blocked(
@@ -356,19 +348,19 @@ def commit_pending_stage_attempt(
     incremented and the marker is cleared. Replaying after a crash sees a
     cleared marker and continues the already-committed attempt without
     double-counting. When the budget is already exhausted the task
-    escalates fail closed instead of starting attempt N+1.
+    escalates fail closed instead of starting attempt N+1 — the refusal
+    is the authoritative commencement boundary, so an increment past
+    ``max_attempts`` can never be persisted (not even by an Operator
+    Intervention epoch, which never renews Development attempts).
     """
     if not state.stage_attempt_retry_pending:
         return plan, state
 
     stage = get_plan_stage(plan, stage_id)
 
-    attempts_used = _effective_stage_attempts(
-        state=state,
-        plan=plan,
-        stage=stage,
-        task_directory=task_directory,
-    )
+    # Hard lifetime budget: PLAN attempts are compared directly, never
+    # through Autonomy Epoch arithmetic.
+    attempts_used = stage.attempts
 
     if attempts_used >= stage.max_attempts:
         escalate_stage_development_blocked(
@@ -465,14 +457,9 @@ def _terminated_attempt_shape(
         # ``begin_plan_stage`` attempt accounting.
         return None
 
-    attempts_used = _effective_stage_attempts(
-        state=state,
-        plan=plan,
-        stage=stage,
-        task_directory=task_directory,
-    )
-
-    return stage.stage_id, attempts_used, stage.max_attempts
+    # Hard lifetime budget: PLAN attempts are compared directly, never
+    # through Autonomy Epoch arithmetic.
+    return stage.stage_id, stage.attempts, stage.max_attempts
 
 
 def _terminated_attempt_exhaustion(
@@ -521,8 +508,9 @@ def development_commencement_authorized(
     - the recorded ``last_stage_result`` terminated the committed
       Development attempt without authorizing another one (the
       ``max_turns`` family);
-    - the stage-local attempt budget is exhausted under the current
-      Autonomy Epoch.
+    - the stage-local attempt budget is exhausted. The budget is the
+      hard PLAN lifetime count, so an active Operator Intervention
+      epoch never changes this answer.
 
     Everything else stays authorized: crash replay of an in-flight
     committed attempt, attempts still remaining (the existing
@@ -603,7 +591,9 @@ def recovery_exhaustion_development_remaining(
       other non-retryable reason for unavailable recovery fails closed
       to its existing boundary);
     - canonical Development budget remains (``attempts_used <
-      max_attempts`` under the current Autonomy Epoch).
+      max_attempts`` in the hard PLAN lifetime count — never an
+      Autonomy Epoch-renewed window, which does not exist for stage
+      Development attempts).
 
     Callers that answer True must retire the exhausted recovery epoch
     and authorize the attempt through the existing
@@ -700,38 +690,18 @@ def uncommitted_development_continuation(
 
 def current_stage_attempt_context(
     stage: AutonomousPlanStage,
-    *,
-    state: AutonomousState | None = None,
-    task_directory: Path | None = None,
 ) -> str:
-    """Render historical and epoch-local retry accounting."""
+    """Render the hard lifetime retry accounting for prompts.
 
-    attempts_used = stage.attempts
-
-    if (
-        state is not None
-        and task_directory is not None
-        and state.plan_revision is not None
-    ):
-        attempts_used = stage_attempt_usage_in_epoch(
-            task_directory=task_directory,
-            state=state,
-            plan_revision=state.plan_revision,
-            stage_id=stage.stage_id,
-            cumulative_total=stage.attempts,
-        )
-
-    if attempts_used == stage.attempts:
-        return (
-            f"Stage attempt: {stage.attempts} of "
-            f"{stage.max_attempts} for {stage.stage_id}."
-        )
+    Stage Development attempts have no Autonomy Epoch semantics: PLAN
+    ``attempts`` is the authoritative lifetime count bounded by
+    ``max_attempts``, so a retry prompt can only ever describe
+    ``N of max`` — never an epoch-renewed "1 of 3" over a historical 4.
+    """
 
     return (
-        f"Current Autonomy Epoch stage attempt: "
-        f"{attempts_used} of {stage.max_attempts} "
-        f"for {stage.stage_id}. "
-        f"Historical committed attempt: {stage.attempts}."
+        f"Stage attempt: {stage.attempts} of "
+        f"{stage.max_attempts} for {stage.stage_id}."
     )
 
 

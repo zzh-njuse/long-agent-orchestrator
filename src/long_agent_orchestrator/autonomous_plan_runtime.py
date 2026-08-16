@@ -24,9 +24,6 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
-from long_agent_orchestrator.operator_intervention_epoch_budget import (
-    stage_attempt_usage_in_epoch,
-)
 from long_agent_orchestrator.stage_attempt_budget import (
     commit_pending_stage_attempt,
     enforce_exhausted_stage_attempt_boundary,
@@ -173,21 +170,14 @@ def prepare_next_plan_stage(
             save_autonomous_state(state, task_directory)
             return None
 
-        selected_attempts_used = (
-            stage_attempt_usage_in_epoch(
-                task_directory=task_directory,
-                state=state,
-                plan_revision=plan.revision,
-                stage_id=selected.stage_id,
-                cumulative_total=selected.attempts,
-            )
-        )
-
+        # Hard lifetime budget: PLAN attempts are compared directly.
+        # An active Operator Intervention epoch is irrelevant here —
+        # stage Development attempts are never epoch-renewable.
         plan = begin_plan_stage(
             plan,
             selected.stage_id,
             attempts_exhausted=(
-                selected_attempts_used
+                selected.attempts
                 >= selected.max_attempts
             ),
         )
@@ -267,21 +257,12 @@ def apply_plan_progress(
 
         # The bootstrap stage exists only after Claude creates PLAN.json.
         if current.status == "pending":
-            begin_attempts_used = (
-                stage_attempt_usage_in_epoch(
-                    task_directory=task_directory,
-                    state=state,
-                    plan_revision=plan.revision,
-                    stage_id=current.stage_id,
-                    cumulative_total=current.attempts,
-                )
-            )
-
+            # Hard lifetime budget: PLAN attempts are compared directly.
             plan = begin_plan_stage(
                 plan,
                 stage_id,
                 attempts_exhausted=(
-                    begin_attempts_used
+                    current.attempts
                     >= current.max_attempts
                 ),
             )
@@ -291,15 +272,10 @@ def apply_plan_progress(
                 stage_id,
             )
 
-        current_attempts_used = (
-            stage_attempt_usage_in_epoch(
-                task_directory=task_directory,
-                state=state,
-                plan_revision=plan.revision,
-                stage_id=current.stage_id,
-                cumulative_total=current.attempts,
-            )
-        )
+        # Hard lifetime budget: PLAN attempts are compared directly.
+        # An active Operator Intervention epoch is irrelevant here —
+        # stage Development attempts are never epoch-renewable.
+        current_attempts_used = current.attempts
 
         plan = finish_plan_stage(
             plan,

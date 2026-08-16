@@ -168,13 +168,14 @@ For a bounded retry counter:
     epoch_used = historical_total - epoch_baseline
 
 Limits are enforced against epoch_used where the budget represents autonomous
-retry authority.
+retry authority for a per-failure-point protocol window: bounded protocol
+correction, recovery, and autonomous repair authority. Historical counters
+are never rewritten.
 
-This mechanism must be generic enough to support bounded protocol correction,
-recovery, Development retry, and autonomous repair authority without rewriting
-historical counters.
-
-Global resource budgets are excluded from epoch resetting.
+Stage Development attempts (PLAN `attempts` / `max_attempts`) are NOT such a
+counter: they are the hard lifetime budget of one logical PLAN-stage
+incarnation (see §25). Global resource budgets are likewise excluded from
+epoch resetting.
 
 ## 9. Operator guidance delivery
 
@@ -209,7 +210,10 @@ Operator guidance alone cannot:
 - bypass transaction reconciliation;
 - bypass snapshot/Requirement identity validation;
 - bypass repository or runtime safety checks;
-- silently increase global resource budgets.
+- silently increase global resource budgets;
+- authorize a Development attempt past an exhausted PLAN stage budget
+  (§25; an approved PLAN revision is the explicit human authority for
+  that, and it replaces the stage rather than exceeding its budget).
 
 Existing dedicated human authority protocols remain authoritative where a
 structured human decision is required.
@@ -480,7 +484,6 @@ Covered counter families are:
 
 - Auditor protocol corrections, scoped by Audit Cycle and phase;
 - Audit Repair rounds, derived from immutable Repair Requests;
-- Development stage attempts, scoped by PLAN revision and stage identity;
 - recovery/finalizer attempts, scoped by logical stage count.
 
 Historical counters are never rewritten.
@@ -503,9 +506,19 @@ The following are explicitly excluded from renewable epoch authority:
 - monetary cost;
 - runtime;
 - segment count;
-- global task/stage resource limits.
+- global task/stage resource limits;
+- stage Development attempts (PLAN `attempts` / `max_attempts`).
 
-Those remain cumulative across human interventions.
+Those remain cumulative across human interventions — or, for stage attempts,
+a hard logical-stage lifetime budget (§25).
+
+Renewal capability follows the durable workflow point the Recovery Anchor
+restores, not a global grant. The renewable families above are only ever
+consumed at their own workflow seams: an anchor that restores a
+completion-audit or structured-input continuation cannot spend a recovery
+window because no in-progress failed Development attempt exists at that
+workflow point, and audit windows are reached only through audit execution.
+No anchor of any kind reaches the stage Development budget.
 
 ## 22. Auditor protocol correction enforcement
 
@@ -596,46 +609,48 @@ This migrates known historical usage without rewriting or clearing it.
 The local Recovery fields may continue to reset exactly as before. Such resets
 cannot replenish or corrupt the active INT epoch budget.
 
-## 25. Stage Attempt epoch enforcement
+## 25. Stage Development attempts are NOT epoch-renewable
 
-Development attempt history remains cumulative in PLAN.json.
+This section replaces the original "Stage Attempt epoch enforcement"
+design, in which an active INT subtracted a
+`stage_attempt:<plan_revision>:<stage_id>` baseline so an exhausted 3/3
+stage read as 0/3 and the next Development commencement persisted attempt 4.
+That design was retired after the live R2 INT-000016 incident: a
+`stage_recovery` anchor — whose operator message explicitly forbade another
+Development attempt — silently reopened the exhausted stage-032 budget, and
+the task durably persisted `stage-032 completed 4/3`. The renewal was
+anchor-blind and guidance-blind, so `HUMAN_REQUIRED(development_blocked)`
+was not a real boundary: EVERY intervention reopened it.
 
-`attempts` is never reset, and `max_attempts` is never increased by Operator
-Intervention. The immutable INT baseline is keyed by PLAN revision and stage
-identity:
+The architectural contract is now:
 
-    stage_attempt:<plan_revision>:<stage_id>
+- PLAN `attempts` / `max_attempts` is the hard Controller-owned lifetime
+  budget of one logical PLAN-stage incarnation
+  (docs/agent/PROTOCOL.md, `stage_attempt_budget`):
+  `0 <= attempts <= max_attempts` must always hold in Controller-written
+  PLAN state.
+- No Operator Intervention — regardless of Recovery Anchor, epoch
+  baselines, or guidance text — renews, extends, or reinterprets that
+  budget. Stage-attempt enforcement always compares the cumulative PLAN
+  count directly, with and without an active INT.
+- A `stage_recovery` anchor reauthorizes the bounded Recovery/finalizer
+  window needed to resume the failure point (§24). A Recovery finalizer
+  may complete an already-implemented stage at exactly 3/3; it may never
+  turn 3/3 into 4/3.
+- A `development_stage` anchor over a blocked stage restores Controller
+  routing state and marks one same-stage retry as pending, but the
+  attempt-commencement seam still owns the refusal: over an exhausted
+  stage it escalates the existing HUMAN_REQUIRED(development_blocked)
+  boundary instead of committing attempt N+1.
+- The supported mechanism for more Development on an exhausted logical
+  stage is an explicit human-approved PLAN revision: the replacement
+  stage is a fresh incarnation reset to `attempts = 0` /
+  `max_attempts = 3`, and no old stage is mutated past its budget.
 
-Without an active INT, stage-attempt enforcement retains the historical
-cumulative behavior.
+Legacy INT intents created by older framework versions may still contain
+immutable `stage_attempt:...` baseline entries. They are inert: no runtime
+reader consults that key family, and new activations no longer snapshot it.
 
-With an active INT:
-
-    epoch_stage_attempts
-      = cumulative PLAN attempts
-      - INT stage-attempt baseline
-
-A verification-exhausted PLAN stage may therefore retain:
-
-    status=blocked
-    attempts=3
-    max_attempts=3
-
-while Operator Intervention establishes a new finite epoch whose usage begins
-at zero.
-
-The Recovery Anchor resolver may select exactly one dependency-ready durable
-blocked PLAN stage. Activation does not rewrite PLAN.json. Instead it restores
-Controller routing state and marks one same-stage retry as pending.
-
-At the next real Development commencement, the existing durable attempt commit
-seam atomically changes the authorized blocked stage back to `in_progress` and
-increments cumulative PLAN attempts. Thus the first post-intervention attempt
-is persisted as attempt 4, not attempt 1.
-
-Verification and acceptance-incomplete paths both enforce the same
-epoch-effective maximum. When the new epoch reaches its limit, the existing
-HUMAN_REQUIRED(development_blocked) barrier is entered again.
 
 ## 26. Explicit intervention supersession
 
@@ -654,20 +669,18 @@ epoch.
 No live `running` task may be superseded. The existing task lock and stale
 process proof remain mandatory.
 
-## 27. Epoch-local Development attempt prompt
+## 27. Development attempt prompt accounting
 
-PLAN `attempts` remains cumulative across Operator Intervention epochs and may
-therefore exceed the fixed `max_attempts`.
+This section replaces the retired "Epoch-local Development attempt prompt"
+design. Because stage Development attempts are never epoch-renewable (§25),
+PLAN `attempts` can never exceed `max_attempts`, and a retry prompt can
+only ever truthfully report the lifetime count:
 
-Retry prompts must not describe cumulative attempt 4 as "4 of 3". During an
-active epoch they report the epoch-effective attempt separately from immutable
-historical accounting, for example:
+    Stage attempt: N of max for stage-XXX.
 
-    Current Autonomy Epoch stage attempt: 1 of 3
-    Historical committed attempt: 4
-
-This affects presentation only. Enforcement continues to use Controller-owned
-epoch arithmetic.
+There is no epoch-local Development attempt rendering, and no "historical 4"
+display, because that state must never be persisted. (Recovery prompts
+independently report the epoch-window recovery usage under §24.)
 
 ## 28. Required global Audit Repair baseline
 

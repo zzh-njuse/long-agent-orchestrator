@@ -109,11 +109,23 @@ pair on each PLAN stage:
 - `max_attempts = 3` (design default): one logical stage allows at most three
   full development attempts, INCLUDING the first execution. After attempt `N`
   (`N == max_attempts`) still produces a retryable same-stage failure, no
-  attempt `N+1` may start.
+  attempt `N+1` may start. `0 <= attempts <= max_attempts` always holds in
+  Controller-written PLAN state; a persisted `attempts > max_attempts` (for
+  example a completed 4/3 stage) is never produced by Controller code.
 - The budget is orchestrator-owned and durable in PLAN.json. Model-authored
   `attempts` / `max_attempts` values are discarded at bootstrap and restored
   from the pre-call snapshot during every later call; resume never resets the
   budget; crash/replay never double-counts a committed attempt.
+- An Operator Intervention / Autonomy Epoch NEVER renews this budget: it is a
+  hard lifetime budget, not an epoch-renewable counter. A `stage_recovery`
+  anchor reauthorizes only the bounded Recovery/finalizer window for the
+  failure point, and operator guidance text is non-authoritative by
+  construction. `HUMAN_REQUIRED(development_blocked)` therefore always means
+  the logical stage's Controller-owned Development budget is exhausted.
+- The supported way to obtain more Development on an exhausted logical stage
+  is an explicit human-approved PLAN revision: the replacement stage is a
+  fresh incarnation reset to `attempts = 0` / `max_attempts = 3`, and no old
+  stage is mutated past its budget.
 - Moving to the next logical stage grants that stage a fresh budget.
 
 What consumes a stage attempt:

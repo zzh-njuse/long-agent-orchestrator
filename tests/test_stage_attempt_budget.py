@@ -39,8 +39,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 import long_agent_orchestrator.cli as cli_module
 from long_agent_orchestrator.autonomous_development_stage import (
     DevelopmentStageService,
@@ -54,6 +52,7 @@ from long_agent_orchestrator.autonomous_graph_store import (
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
     AutonomousPlanStage,
+    get_plan_stage,
     load_autonomous_plan,
     save_autonomous_plan,
     save_plan_runtime_snapshot,
@@ -1876,11 +1875,32 @@ def test_same_stage_retry_result_set() -> None:
     assert not is_same_stage_retry_result("max_turns")
 
 
-def test_authorized_blocked_stage_commits_historical_attempt_four(
+def test_intervention_reauthorized_blocked_stage_refuses_attempt_four(
     tmp_path: Path,
-    monkeypatch,
 ) -> None:
-    import long_agent_orchestrator.stage_attempt_budget as budget_module
+    """An intervention-reauthorized blocked 3/3 stage cannot reach 4/3.
+
+    This test replaced ``test_authorized_blocked_stage_commits_
+    historical_attempt_four``, which intentionally asserted the persisted
+    4/3 state (``resumed.attempts == 4`` over ``max_attempts == 3``) by
+    monkeypatching ``stage_attempt_usage_in_epoch`` to 0. That pinned the
+    epoch-renewal contract introduced with the universal Operator
+    Intervention runtime: any active Autonomy Epoch subtracted its
+    stage-attempt baseline, so an exhausted logical stage read as 0/3
+    and the commencement seam committed attempt 4.
+
+    The contract was wrong, and the live R2 INT-000016 incident proved
+    it operationally: a ``stage_recovery`` anchor (which only
+    reauthorizes the bounded Recovery/finalizer window) silently
+    renewed stage-032's exhausted 3/3 Development budget, and the task
+    persisted ``stage-032 completed 4/3`` over an explicit operator
+    instruction not to run another Development attempt. PLAN
+    ``attempts``/``max_attempts`` is a hard lifetime budget; the
+    supported way to obtain more Development on an exhausted stage is
+    an explicit human-approved PLAN revision, whose replacement stage
+    is a fresh incarnation. The seam must therefore refuse the
+    commencement BEFORE any model call and keep PLAN at exactly 3/3.
+    """
 
     repository = tmp_path / "repo"
     repository.mkdir()
@@ -1904,6 +1924,10 @@ def test_authorized_blocked_stage_commits_historical_attempt_four(
         plan,
     )
 
+    # The exact durable shape the removed test authorized: an active
+    # intervention epoch whose baseline renewed the stage window (the
+    # development_stage anchor for a blocked stage sets exactly this
+    # retry marker through authorize_operator_recovery_anchor_state).
     state = _state(
         repository,
         task_directory,
@@ -1911,12 +1935,7 @@ def test_authorized_blocked_stage_commits_historical_attempt_four(
         handoff_ready=False,
         last_stage_result="verification_failed",
         stage_attempt_retry_pending=True,
-    )
-
-    monkeypatch.setattr(
-        budget_module,
-        "stage_attempt_usage_in_epoch",
-        lambda **kwargs: 0,
+        active_operator_intervention_id="INT-000001",
     )
 
     resumed = prepare_next_plan_stage(
@@ -1925,67 +1944,65 @@ def test_authorized_blocked_stage_commits_historical_attempt_four(
         task_directory=task_directory,
     )
 
-    assert resumed is not None
-    assert resumed.stage_id == "stage-001"
-    assert resumed.status == "in_progress"
+    # No Development commencement: the seam escalates fail closed.
+    assert resumed is None
+    assert state.status == "human_required"
+    assert (
+        state.human_required_reason
+        == "development_blocked"
+    )
+    assert "3/3 attempts used" in (
+        state.human_required_detail or ""
+    )
 
-    # Historical PLAN attempts are never reset.
-    assert resumed.attempts == 4
-    assert resumed.max_attempts == 3
+    # PLAN keeps the hard invariant: exactly 3/3, never 4/3.
+    reloaded_plan = load_autonomous_plan(
+        repository,
+        expected_task_id=state.task_id,
+    )
+    stage = get_plan_stage(
+        reloaded_plan,
+        "stage-001",
+    )
+    assert stage.status == "blocked"
+    assert stage.attempts == 3
+    assert stage.max_attempts == 3
 
     reloaded = load_autonomous_state(
         task_directory
     )
     assert reloaded is not None
-    assert reloaded.stage_attempt_retry_pending is False
+    assert reloaded.status == "human_required"
 
 
-def test_retry_prompt_separates_epoch_attempt_from_history(
+def test_retry_prompt_reports_lifetime_attempts_only(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import long_agent_orchestrator.stage_attempt_budget as budget_module
+    """Retry prompts describe the hard lifetime budget only.
+
+    Replaces ``test_retry_prompt_separates_epoch_attempt_from_history``,
+    which pinned the epoch-renewal display "Current Autonomy Epoch
+    stage attempt: 1 of 3 / Historical committed attempt: 4." Stage
+    Development attempts have no Autonomy Epoch semantics anymore, so
+    a prompt can only ever truthfully report ``N of max`` — an
+    epoch-local "1 of 3" over a historical 4 would describe a state
+    the Controller must never persist.
+    """
 
     repository = tmp_path / "repository"
     repository.mkdir()
 
-    task_directory = tmp_path / "task"
-    task_directory.mkdir()
-
-    state = AutonomousState(
-        task_id="task-1",
-        repository_path=str(repository),
-        task_description="test task",
-        base_commit="abc123",
-        status="paused",
-        plan_required=True,
-        plan_revision=1,
-        active_operator_intervention_id="INT-000001",
-    )
-
     stage = _plan_stage(
         1,
         status="in_progress",
-        attempts=4,
-    )
-
-    monkeypatch.setattr(
-        budget_module,
-        "stage_attempt_usage_in_epoch",
-        lambda **kwargs: 1,
+        attempts=2,
     )
 
     text = current_stage_attempt_context(
         stage,
-        state=state,
-        task_directory=task_directory,
     )
 
-    assert (
-        "Current Autonomy Epoch stage attempt: 1 of 3"
-        in text
+    assert text == (
+        "Stage attempt: 2 of 3 for stage-001."
     )
-    assert (
-        "Historical committed attempt: 4."
-        in text
-    )
+    assert "Autonomy Epoch" not in text
