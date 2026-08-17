@@ -1,8 +1,11 @@
 """Fresh Development invocation that proposes supplemental repair PLAN stages.
 
 The service is deliberately read-only with respect to the product repository.
-It grants Development semantic planning authority, then hands the structured
-proposal to the Controller's existing mechanical validator.
+It grants Development semantic planning authority only: the model returns one
+``RepairPlanSemanticProposal`` against the provider-facing semantic schema.
+The Controller binds authoritative identity (repair request, task, base PLAN
+revision), canonicalizes the semantics into the strict internal
+``RepairPlanProposal``, and hands it to the existing mechanical validator.
 
 It does not persist or apply the resulting PLAN and does not route execution.
 """
@@ -10,8 +13,6 @@ It does not persist or apply the resulting PLAN and does not route execution.
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from pydantic import ValidationError
 
 from long_agent_orchestrator.autonomous_invocation import (
     AutonomousInvocationRunResult,
@@ -25,12 +26,17 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
 from long_agent_orchestrator.repair_plan_proposal import (
-    RepairPlanDeltaProposal,
     RepairPlanProposal,
     RepairPlanProposalError,
     ValidatedRepairPlanProposal,
-    normalize_repair_plan_delta,
     validate_repair_plan_proposal_runtime,
+)
+from long_agent_orchestrator.repair_plan_semantic_proposal import (
+    RepairPlanSemanticProposalCanonicalizationError,
+    RepairPlanSemanticProposalSchemaError,
+    canonicalize_repair_plan_semantic_proposal,
+    parse_repair_plan_semantic_proposal,
+    repair_plan_semantic_proposal_json_schema,
 )
 from long_agent_orchestrator.repair_planning_prompt import (
     build_repair_planning_prompt,
@@ -198,8 +204,7 @@ class RepairPlanningService:
                 ),
                 resume_session_id=None,
                 json_schema=(
-                    RepairPlanDeltaProposal
-                    .model_json_schema()
+                    repair_plan_semantic_proposal_json_schema()
                 ),
                 permission_mode="default",
                 allowed_tools=(
@@ -270,34 +275,45 @@ class RepairPlanningService:
             )
 
         try:
-            delta = (
-                RepairPlanDeltaProposal
-                .model_validate(
+            semantic_proposal = (
+                parse_repair_plan_semantic_proposal(
                     structured_output
                 )
             )
-        except ValidationError as exc:
+        except (
+            RepairPlanSemanticProposalSchemaError
+        ) as exc:
             raise RepairPlanningProtocolError(
                 "Development returned an invalid "
-                "RepairPlanDeltaProposal schema"
+                "RepairPlanSemanticProposal schema: "
+                f"{exc}"
             ) from exc
 
-        if (
-            delta.repair_request_id
-            != repair_request
-            .repair_request_id
-        ):
-            raise RepairPlanningProtocolError(
-                "Development proposal references "
-                "a different repair request"
+        try:
+            proposal = (
+                canonicalize_repair_plan_semantic_proposal(
+                    proposal=(
+                        semantic_proposal
+                    ),
+                    repair_request=(
+                        repair_request
+                    ),
+                    current_plan=(
+                        current_plan
+                    ),
+                )
             )
+        except (
+            RepairPlanSemanticProposalCanonicalizationError
+        ) as exc:
+            raise RepairPlanningProtocolError(
+                "Development repair-plan semantic "
+                "proposal rejected by Controller "
+                "canonicalization: "
+                f"{exc}"
+            ) from exc
 
         try:
-            proposal = normalize_repair_plan_delta(
-                delta=delta,
-                current_plan=current_plan,
-            )
-
             validated = (
                 validate_repair_plan_proposal_runtime(
                     repository_path=(

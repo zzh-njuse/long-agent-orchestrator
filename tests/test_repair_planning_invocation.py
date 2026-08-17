@@ -25,8 +25,8 @@ from long_agent_orchestrator.autonomous_runtime import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
-from long_agent_orchestrator.repair_plan_proposal import (
-    RepairPlanDeltaProposal,
+from long_agent_orchestrator.repair_plan_semantic_proposal import (
+    repair_plan_semantic_proposal_json_schema,
 )
 from long_agent_orchestrator.repair_planning_invocation import (
     RepairPlanningContextError,
@@ -194,65 +194,61 @@ def _repair_request() -> RepairRequestDocument:
 
 def _proposal_payload(
     current: AutonomousPlanDocument,
-    *,
-    repair_request_id: str = (
-        "RRQ-000001"
-    ),
 ) -> dict[str, object]:
-    proposal = RepairPlanDeltaProposal(
-        repair_request_id=(
-            repair_request_id
-        ),
-        task_id="task-1",
-        base_plan_revision=(
-            current.revision
-        ),
-        appended_stages=(
-            AutonomousPlanStage(
-                stage_id="stage-002",
-                title="Repair requirement",
-                objective=(
-                    "Repair the blocking requirement."
+    """Model-owned semantics only: no identity echo, no stage IDs."""
+
+    return {
+        "proposed_stages": [
+            {
+                "title": (
+                    "Repair requirement"
                 ),
-                dependencies=[
+                "objective": (
+                    "Repair the blocking "
+                    "requirement."
+                ),
+                "dependencies": [
                     "stage-001",
                 ],
-                acceptance_criteria=[
-                    "The blocking behavior is repaired.",
+                "acceptance_criteria": [
+                    "The blocking behavior "
+                    "is repaired.",
                 ],
-                verification_commands=[
+                "verification_commands": [
                     "pytest -q",
                 ],
-                repair_for=[
+                "repair_for": [
                     "REQ-001",
                 ],
-            ),
-        ),
-    )
-
-    return proposal.model_dump(
-        mode="json"
-    )
+            },
+        ],
+    }
 
 def _invalid_mechanical_payload(
     current: AutonomousPlanDocument,
 ) -> dict[str, object]:
-    """Schema-valid delta with no appended repair stage."""
+    """Schema-valid semantics that fail strict Controller validation."""
 
-    proposal = RepairPlanDeltaProposal(
-        repair_request_id=(
-            "RRQ-000001"
-        ),
-        task_id="task-1",
-        base_plan_revision=(
-            current.revision
-        ),
-        appended_stages=(),
+    payload = _proposal_payload(
+        current
     )
 
-    return proposal.model_dump(
-        mode="json"
+    stages = payload[
+        "proposed_stages"
+    ]
+
+    assert isinstance(
+        stages,
+        list,
     )
+
+    stages[0][
+        "repair_for"
+    ] = [
+        "REQ-404",
+    ]
+
+    return payload
 
 def _persist_repair_request(
     task_directory: Path,
@@ -518,8 +514,7 @@ def test_service_uses_fresh_read_only_structured_invocation_and_validates(
     assert call[
         "json_schema"
     ] == (
-        RepairPlanDeltaProposal
-        .model_json_schema()
+        repair_plan_semantic_proposal_json_schema()
     )
 
     assert call[
@@ -712,9 +707,16 @@ def test_service_fails_closed_without_structured_output(
     )
 
 
-def test_service_rejects_proposal_for_different_repair_request(
+def test_service_rejects_model_attempt_to_reference_another_repair_request(
     tmp_path: Path,
 ) -> None:
+    """Identity is Controller-bound; a model echo cannot pass.
+
+    The model-facing schema has no repair_request_id field at all, so a
+    residual attempt to reference a different repair request is an
+    extra key and fails closed before canonicalization.
+    """
+
     (
         repository_path,
         task_directory,
@@ -725,6 +727,25 @@ def test_service_rejects_proposal_for_different_repair_request(
         tmp_path
     )
 
+    payload = _proposal_payload(
+        current
+    )
+
+    stages = payload[
+        "proposed_stages"
+    ]
+
+    assert isinstance(
+        stages,
+        list,
+    )
+
+    stages[0][
+        "repair_request_id"
+    ] = (
+        "RRQ-000002"
+    )
+
     fake = _FakeInvocation(
         repository_path=(
             repository_path
@@ -733,19 +754,16 @@ def test_service_rejects_proposal_for_different_repair_request(
             task_directory
         ),
         structured_output=(
-            _proposal_payload(
-                current,
-                repair_request_id=(
-                    "RRQ-000002"
-                ),
-            )
+            payload
         ),
     )
 
     with pytest.raises(
         RepairPlanningProtocolError,
         match=(
-            "different repair request"
+            "invalid "
+            "RepairPlanSemanticProposal "
+            "schema"
         ),
     ):
         _service(
