@@ -38,6 +38,16 @@ from long_agent_orchestrator.autonomous_invocation import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
+from long_agent_orchestrator.controller_lineage import (
+    ERROR_FAMILY_MISSING_STRUCTURED_OUTPUT,
+    ERROR_FAMILY_PROPOSAL_SCHEMA,
+    EVENT_CANONICALIZATION_SUCCEEDED,
+    EVENT_PROPOSAL_REJECTED,
+    append_controller_lineage_event,
+    bound_error_detail,
+    build_controller_lineage_event,
+    run_linkage_fields,
+)
 from long_agent_orchestrator.phase_b_access_boundary import (
     build_phase_b_invocation_profile,
 )
@@ -46,6 +56,9 @@ from long_agent_orchestrator.phase_b_audit_context import (
 )
 from long_agent_orchestrator.phase_b_audit_prompt import (
     build_phase_b_audit_prompt,
+)
+from long_agent_orchestrator.phase_b_candidate_digest import (
+    candidate_phase_b_turn_digest,
 )
 from long_agent_orchestrator.phase_b_product_view import (
     PhaseBProductViewError,
@@ -265,6 +278,57 @@ class PhaseBAuditorTurnService:
                 .result
             )
 
+            def record_lineage(
+                **event_fields: object,
+            ) -> None:
+                """Append the Controller-side lineage event for this run.
+
+                Diagnostic only and fail-open: it never influences the
+                turn outcome.  The durable Phase B transaction
+                artifacts (PBTXN intent/commit, execution provenance)
+                already persist the full candidate turn verbatim
+                together with the SAME
+                ``candidate_phase_b_turn_digest``; the event only adds
+                the ``run_id`` back-pointer those artifacts lack,
+                without duplicating any candidate content.
+                """
+
+                append_controller_lineage_event(
+                    task_directory,
+                    build_controller_lineage_event(
+                        task_id=(state.task_id),
+                        # Diagnostic-only access: tolerate result
+                        # doubles without a log_path instead of
+                        # affecting the turn outcome.
+                        **run_linkage_fields(
+                            getattr(
+                                invocation_result
+                                .outcome,
+                                "log_path",
+                                None,
+                            )
+                        ),
+                        node_name=(
+                            "task_audit_phase_b"
+                        ),
+                        call_kind=(
+                            "task_audit_phase_b"
+                        ),
+                        active_call_sequence=(
+                            getattr(
+                                state,
+                                "active_call_sequence",
+                                None,
+                            )
+                        ),
+                        audit_cycle=(audit_cycle),
+                        proposal_type=(
+                            "CandidatePhaseBTurn"
+                        ),
+                        **event_fields,
+                    ),
+                )
+
             if not model_result.success:
                 reason = (
                     model_result
@@ -289,6 +353,19 @@ class PhaseBAuditorTurnService:
             )
 
             if structured_output is None:
+                record_lineage(
+                    event_kind=(
+                        EVENT_PROPOSAL_REJECTED
+                    ),
+                    error_family=(
+                        ERROR_FAMILY_MISSING_STRUCTURED_OUTPUT
+                    ),
+                    error_detail=(
+                        "Phase B Auditor completed "
+                        "without structured_output"
+                    ),
+                )
+
                 raise (
                     PhaseBAuditorTurnProtocolError(
                         "Phase B Auditor completed "
@@ -305,6 +382,23 @@ class PhaseBAuditorTurnService:
             except (
                 PhaseBProtocolSchemaError
             ) as exc:
+                record_lineage(
+                    event_kind=(
+                        EVENT_PROPOSAL_REJECTED
+                    ),
+                    error_family=(
+                        ERROR_FAMILY_PROPOSAL_SCHEMA
+                    ),
+                    error_detail=(
+                        bound_error_detail(
+                            "Phase B Auditor "
+                            "returned an invalid "
+                            "candidate turn schema"
+                            f": {exc}"
+                        )
+                    ),
+                )
+
                 raise (
                     PhaseBAuditorTurnProtocolError(
                         "Phase B Auditor returned "
@@ -312,6 +406,24 @@ class PhaseBAuditorTurnService:
                         "schema"
                     )
                 ) from exc
+
+            record_lineage(
+                event_kind=(
+                    EVENT_CANONICALIZATION_SUCCEEDED
+                ),
+                canonical_protocol_type=(
+                    "CandidatePhaseBTurn"
+                ),
+                canonical_digest=(
+                    candidate_phase_b_turn_digest(
+                        candidate_turn
+                    )
+                ),
+                phase_complete_requested=(
+                    candidate_turn
+                    .phase_complete
+                ),
+            )
 
             return PhaseBAuditorTurnRunResult(
                 state=(

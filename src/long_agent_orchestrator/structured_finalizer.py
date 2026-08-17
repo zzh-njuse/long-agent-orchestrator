@@ -33,6 +33,24 @@ from long_agent_orchestrator.autonomous_state import AutonomousState
 from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedRunResult,
 )
+from long_agent_orchestrator.controller_lineage import (
+    ERROR_FAMILY_CANONICAL_DOCUMENT,
+    ERROR_FAMILY_MISSING_STRUCTURED_OUTPUT,
+    ERROR_FAMILY_PERSISTENCE,
+    ERROR_FAMILY_PROPOSAL_SCHEMA,
+    ERROR_FAMILY_PROPOSAL_SEMANTIC,
+    EVENT_CANONICAL_DOCUMENT_REJECTED,
+    EVENT_PERSISTENCE_FAILED,
+    EVENT_PROPOSAL_REJECTED,
+    EVENT_PROTOCOL_PERSISTED,
+    EVENT_PROVIDER_STRUCTURED_OUTPUT_EXHAUSTED,
+    append_controller_lineage_event,
+    bound_error_detail,
+    build_controller_lineage_event,
+    canonical_protocol_digest,
+    persistence_target_field,
+    run_linkage_fields,
+)
 from long_agent_orchestrator.finalizer_persistence import (
     FinalizerPersistenceError,
     persist_recovery_finalizer_artifacts,
@@ -109,6 +127,62 @@ def protocol_correction_error(
         ]
 
     return text.strip() or None
+
+
+def _finalizer_document_digest(
+    document: FinalizerResultDocument,
+) -> str:
+    """Deterministic digest of the canonical finalizer document.
+
+    The rendered HANDOFF/STAGE_RESULT artifacts persist the document
+    content but not this exact in-memory representation, so a compact
+    digest proves which canonical document the Controller generated.
+    The accepted semantic proposal itself stays in the existing run
+    log; lineage never duplicates it.
+    """
+
+    payload: dict[str, object] = {
+        "schema_version": document.schema_version,
+        "summary": document.summary,
+        "sections": [
+            {
+                "target": section.target,
+                "title": section.title,
+                "markdown": section.markdown,
+            }
+            for section in document.sections
+        ],
+        "current_stage_acceptance_incomplete": (
+            document
+            .current_stage_acceptance_incomplete
+        ),
+        "acceptance_gap_reason": (
+            document.acceptance_gap_reason
+        ),
+        "human_request": (
+            None
+            if document.human_request is None
+            else {
+                "question": (
+                    document
+                    .human_request
+                    .question
+                ),
+                "recommendation": (
+                    document
+                    .human_request
+                    .recommendation
+                ),
+                "fallback": (
+                    document
+                    .human_request
+                    .fallback
+                ),
+            }
+        ),
+    }
+
+    return canonical_protocol_digest(payload)
 
 
 @dataclass(frozen=True)
@@ -481,6 +555,40 @@ class StructuredFinalizerService:
 
         finalizer_document: FinalizerResultDocument | None = None
 
+        def _lineage_base_fields(
+            outcome: BudgetedRunResult,
+        ) -> dict[str, object]:
+            """Common lineage spine for one finalizer protocol boundary.
+
+            Reuses the existing identifiers only: ``task_id``, the
+            ``run_id`` parsed back out of the existing run-log filename
+            (plus pointers to the run JSON and, when present, the raw
+            events NDJSON), the invocation accounting fields, and the
+            plan stage. ``source_status`` is the status the Controller
+            held while processing the model result (``running``).
+            """
+
+            return {
+                "task_id": state.task_id,
+                **run_linkage_fields(
+                    outcome.log_path
+                ),
+                "node_name": "structured_finalizer",
+                "call_kind": "finalizer",
+                "active_call_sequence": (
+                    state.active_call_sequence
+                ),
+                "stage_id": plan_stage.stage_id,
+                "proposal_type": (
+                    "FinalizerSemanticProposal"
+                ),
+                "source_status": state.status,
+            }
+
+        pending_lineage_fields: (
+            dict[str, object] | None
+        ) = None
+
         def resolve_outcome(
             outcome: BudgetedRunResult,
         ) -> tuple[
@@ -490,6 +598,24 @@ class StructuredFinalizerService:
             str | None,
         ]:
             nonlocal finalizer_document
+
+            def record_lineage(
+                **event_fields: object,
+            ) -> None:
+                """Stage the Controller-side lineage event for this run.
+
+                Diagnostic only: the event is appended after the stage
+                state transition so it can carry the truthful
+                source/target status, and an append failure can never
+                alter the returned StageResult.
+                """
+
+                nonlocal pending_lineage_fields
+
+                pending_lineage_fields = {
+                    **_lineage_base_fields(outcome),
+                    **event_fields,
+                }
 
             if not outcome.success:
                 if (
@@ -510,6 +636,21 @@ class StructuredFinalizerService:
                     detail = (
                         outcome.result.error_text
                         or "no additional error text"
+                    )
+
+                    record_lineage(
+                        event_kind=(
+                            EVENT_PROVIDER_STRUCTURED_OUTPUT_EXHAUSTED
+                        ),
+                        provider_terminal_reason=(
+                            STRUCTURED_OUTPUT_RETRY_EXHAUSTED_TERMINAL_REASON
+                        ),
+                        error_detail=bound_error_detail(
+                            detail
+                        ),
+                        api_attempt_count=(
+                            outcome.attempt_count
+                        ),
                     )
 
                     return (
@@ -547,6 +688,17 @@ class StructuredFinalizerService:
             )
 
             if structured_output is None:
+                record_lineage(
+                    event_kind=EVENT_PROPOSAL_REJECTED,
+                    error_family=(
+                        ERROR_FAMILY_MISSING_STRUCTURED_OUTPUT
+                    ),
+                    error_detail=(
+                        "structured finalizer returned no "
+                        "structured_output"
+                    ),
+                )
+
                 return (
                     STAGE_RESULT_INVALID,
                     None,
@@ -573,6 +725,16 @@ class StructuredFinalizerService:
                     )
                 )
             except FinalizerProposalSchemaError as exc:
+                record_lineage(
+                    event_kind=EVENT_PROPOSAL_REJECTED,
+                    error_family=(
+                        ERROR_FAMILY_PROPOSAL_SCHEMA
+                    ),
+                    error_detail=bound_error_detail(
+                        f"{exc}"
+                    ),
+                )
+
                 return (
                     STAGE_RESULT_INVALID,
                     None,
@@ -596,6 +758,16 @@ class StructuredFinalizerService:
             except (
                 FinalizerProposalCanonicalizationError
             ) as exc:
+                record_lineage(
+                    event_kind=EVENT_PROPOSAL_REJECTED,
+                    error_family=(
+                        ERROR_FAMILY_PROPOSAL_SEMANTIC
+                    ),
+                    error_detail=bound_error_detail(
+                        f"{exc}"
+                    ),
+                )
+
                 return (
                     STAGE_RESULT_INVALID,
                     None,
@@ -610,6 +782,18 @@ class StructuredFinalizerService:
                 # The strict internal validator rejected the compiled
                 # canonical document: a canonicalizer defect, reported
                 # separately from a model-side proposal rejection.
+                record_lineage(
+                    event_kind=(
+                        EVENT_CANONICAL_DOCUMENT_REJECTED
+                    ),
+                    error_family=(
+                        ERROR_FAMILY_CANONICAL_DOCUMENT
+                    ),
+                    error_detail=bound_error_detail(
+                        f"{exc}"
+                    ),
+                )
+
                 return (
                     STAGE_RESULT_INVALID,
                     None,
@@ -622,6 +806,10 @@ class StructuredFinalizerService:
                     )[:500],
                     None,
                 )
+
+            canonical_digest = _finalizer_document_digest(
+                finalizer_document
+            )
 
             try:
                 persisted = (
@@ -645,6 +833,20 @@ class StructuredFinalizerService:
                 OSError,
                 ValueError,
             ) as exc:
+                record_lineage(
+                    event_kind=EVENT_PERSISTENCE_FAILED,
+                    error_family=(
+                        ERROR_FAMILY_PERSISTENCE
+                    ),
+                    canonical_protocol_type=(
+                        "FinalizerResultDocument"
+                    ),
+                    canonical_digest=canonical_digest,
+                    error_detail=bound_error_detail(
+                        f"{exc}"
+                    ),
+                )
+
                 return (
                     STAGE_RESULT_INVALID,
                     None,
@@ -656,6 +858,36 @@ class StructuredFinalizerService:
                 )
 
             document = persisted.stage_result
+
+            acceptance_status = (
+                "incomplete"
+                if finalizer_document
+                .current_stage_acceptance_incomplete
+                else "satisfied"
+            )
+
+            record_lineage(
+                event_kind=EVENT_PROTOCOL_PERSISTED,
+                canonical_protocol_type=(
+                    "FinalizerResultDocument"
+                ),
+                canonical_digest=canonical_digest,
+                persistence_targets=[
+                    persistence_target_field(
+                        persisted.handoff_path,
+                        root=(
+                            self.runtime.repository_path
+                        ),
+                    ),
+                    persistence_target_field(
+                        persisted.stage_result_path,
+                        root=(
+                            self.runtime.repository_path
+                        ),
+                    ),
+                ],
+                acceptance_status=acceptance_status,
+            )
 
             if finalizer_document.current_stage_acceptance_incomplete:
                 return (
@@ -699,6 +931,21 @@ class StructuredFinalizerService:
             node_name="structured_finalizer",
             outcome_resolver=resolve_outcome,
         )
+
+        if pending_lineage_fields is not None:
+            # Emitted only after the stage state transition has been
+            # applied so the source/target statuses are the truthful
+            # ones. Fail-open: a lineage failure can never change the
+            # outcome above, which is already fully decided and, on
+            # success, durably persisted.
+            append_controller_lineage_event(
+                self.runtime.task_directory,
+                build_controller_lineage_event(
+                    stage_result=stage_result.kind,
+                    target_status=updated_state.status,
+                    **pending_lineage_fields,
+                ),
+            )
 
         return StructuredFinalizerRunResult(
             state=updated_state,

@@ -25,6 +25,7 @@ from long_agent_orchestrator.audit_plan import (
     AuditPlanDocument,
     AuditPlanSchemaError,
     AuditPlanValidationError,
+    audit_plan_path,
     candidate_audit_plan_json_schema,
     create_audit_plan,
     parse_candidate_audit_plan,
@@ -39,6 +40,20 @@ from long_agent_orchestrator.autonomous_invocation import (
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+)
+from long_agent_orchestrator.controller_lineage import (
+    ERROR_FAMILY_CANONICAL_DOCUMENT,
+    ERROR_FAMILY_MISSING_STRUCTURED_OUTPUT,
+    ERROR_FAMILY_PROPOSAL_SCHEMA,
+    EVENT_CANONICAL_DOCUMENT_REJECTED,
+    EVENT_PROPOSAL_REJECTED,
+    EVENT_PROTOCOL_PERSISTED,
+    append_controller_lineage_event,
+    bound_error_detail,
+    build_controller_lineage_event,
+    canonical_protocol_digest,
+    persistence_target_field,
+    run_linkage_fields,
 )
 from long_agent_orchestrator.phase_a_audit_planning import (
     build_phase_a_audit_prompt,
@@ -393,6 +408,52 @@ class PhaseAPlanningService:
             .result
         )
 
+        def record_lineage(
+            **event_fields: object,
+        ) -> None:
+            """Append the Controller-side lineage event for this run.
+
+            Diagnostic only and fail-open: it never influences the
+            planning outcome.  The immutable audit-plan.json itself
+            carries no model-call provenance, so the event supplies the
+            missing ``run_id`` back-pointer; the candidate plan stays
+            in the existing run log.
+            """
+
+            append_controller_lineage_event(
+                task_directory,
+                build_controller_lineage_event(
+                    task_id=(state.task_id),
+                    # Diagnostic-only access: tolerate result doubles
+                    # without a log_path instead of affecting planning.
+                    **run_linkage_fields(
+                        getattr(
+                            invocation_result.outcome,
+                            "log_path",
+                            None,
+                        )
+                    ),
+                    node_name=(
+                        "task_audit_phase_a"
+                    ),
+                    call_kind=(
+                        "task_audit_phase_a"
+                    ),
+                    active_call_sequence=(
+                        getattr(
+                            state,
+                            "active_call_sequence",
+                            None,
+                        )
+                    ),
+                    audit_cycle=(audit_cycle),
+                    proposal_type=(
+                        "CandidateAuditPlan"
+                    ),
+                    **event_fields,
+                ),
+            )
+
         if not model_result.success:
             reason = (
                 model_result
@@ -414,6 +475,19 @@ class PhaseAPlanningService:
         )
 
         if structured_output is None:
+            record_lineage(
+                event_kind=(
+                    EVENT_PROPOSAL_REJECTED
+                ),
+                error_family=(
+                    ERROR_FAMILY_MISSING_STRUCTURED_OUTPUT
+                ),
+                error_detail=(
+                    "Phase A completed without "
+                    "structured_output"
+                ),
+            )
+
             raise PhaseAPlanningProtocolError(
                 "Phase A completed without "
                 "structured_output"
@@ -426,6 +500,22 @@ class PhaseAPlanningService:
                 )
             )
         except AuditPlanSchemaError as exc:
+            record_lineage(
+                event_kind=(
+                    EVENT_PROPOSAL_REJECTED
+                ),
+                error_family=(
+                    ERROR_FAMILY_PROPOSAL_SCHEMA
+                ),
+                error_detail=(
+                    bound_error_detail(
+                        "Phase A returned an "
+                        "invalid candidate "
+                        f"audit-plan schema: {exc}"
+                    )
+                ),
+            )
+
             raise PhaseAPlanningProtocolError(
                 "Phase A returned an invalid "
                 "candidate audit-plan schema"
@@ -443,11 +533,54 @@ class PhaseAPlanningService:
                 )
             )
         except AuditPlanValidationError as exc:
+            record_lineage(
+                event_kind=(
+                    EVENT_CANONICAL_DOCUMENT_REJECTED
+                ),
+                error_family=(
+                    ERROR_FAMILY_CANONICAL_DOCUMENT
+                ),
+                error_detail=(
+                    bound_error_detail(
+                        "Phase A candidate failed "
+                        "Requirement-aware Controller "
+                        f"validation: {exc}"
+                    )
+                ),
+            )
+
             raise PhaseAPlanningProtocolError(
                 "Phase A candidate failed "
                 "Requirement-aware Controller "
                 "validation"
             ) from exc
+
+        record_lineage(
+            event_kind=(
+                EVENT_PROTOCOL_PERSISTED
+            ),
+            canonical_protocol_type=(
+                "AuditPlanDocument"
+            ),
+            canonical_digest=(
+                canonical_protocol_digest(
+                    audit_plan.model_dump(
+                        mode="json"
+                    )
+                )
+            ),
+            persistence_targets=[
+                persistence_target_field(
+                    audit_plan_path(
+                        task_directory,
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                    ),
+                    root=(task_directory),
+                )
+            ],
+        )
 
         return PhaseAPlanningRunResult(
             state=invocation_result.state,

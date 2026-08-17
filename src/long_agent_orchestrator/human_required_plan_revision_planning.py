@@ -39,6 +39,18 @@ from long_agent_orchestrator.autonomous_plan import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
+from long_agent_orchestrator.controller_lineage import (
+    ERROR_FAMILY_MISSING_STRUCTURED_OUTPUT,
+    ERROR_FAMILY_PROPOSAL_SCHEMA,
+    ERROR_FAMILY_PROPOSAL_SEMANTIC,
+    EVENT_CANONICALIZATION_SUCCEEDED,
+    EVENT_PROPOSAL_REJECTED,
+    append_controller_lineage_event,
+    bound_error_detail,
+    build_controller_lineage_event,
+    canonical_protocol_digest,
+    run_linkage_fields,
+)
 from long_agent_orchestrator.human_input import (
     load_pending_human_input,
 )
@@ -535,6 +547,55 @@ class HumanRequiredPlanRevisionPlanningService:
             .result
         )
 
+        def record_lineage(
+            **event_fields: object,
+        ) -> None:
+            """Append the Controller-side lineage event for this run.
+
+            Diagnostic only and fail-open: it never influences the
+            planning outcome.  The compiled PlanRevisionRequest is not
+            persisted by this boundary, so the event carries the
+            existing ``request_id`` and a digest — the durable
+            PLAN_REVISION_REQUEST.json / revision-history artifacts stay
+            joinable through that identifier without duplicating any
+            model output.
+            """
+
+            append_controller_lineage_event(
+                task_directory,
+                build_controller_lineage_event(
+                    task_id=(state.task_id),
+                    # Diagnostic-only access: tolerate result doubles
+                    # without a log_path instead of affecting planning.
+                    **run_linkage_fields(
+                        getattr(
+                            invocation_result.outcome,
+                            "log_path",
+                            None,
+                        )
+                    ),
+                    node_name=(
+                        "human_required_plan_revision_planning"
+                    ),
+                    call_kind=(
+                        "human_required_plan_revision_planning"
+                    ),
+                    active_call_sequence=(
+                        getattr(
+                            state,
+                            "active_call_sequence",
+                            None,
+                        )
+                    ),
+                    stage_id=(current_stage.stage_id),
+                    plan_revision=(current_plan.revision),
+                    proposal_type=(
+                        "CurrentStagePlanRevisionCandidate"
+                    ),
+                    **event_fields,
+                ),
+            )
+
         if not model_result.success:
             reason = (
                 model_result.terminal_reason
@@ -555,6 +616,19 @@ class HumanRequiredPlanRevisionPlanningService:
         )
 
         if structured_output is None:
+            record_lineage(
+                event_kind=(
+                    EVENT_PROPOSAL_REJECTED
+                ),
+                error_family=(
+                    ERROR_FAMILY_MISSING_STRUCTURED_OUTPUT
+                ),
+                error_detail=(
+                    "PLAN revision planning completed "
+                    "without structured_output"
+                ),
+            )
+
             raise (
                 HumanRequiredPlanRevisionProtocolError(
                     "PLAN revision planning completed "
@@ -570,6 +644,22 @@ class HumanRequiredPlanRevisionPlanningService:
                 )
             )
         except ValidationError as exc:
+            record_lineage(
+                event_kind=(
+                    EVENT_PROPOSAL_REJECTED
+                ),
+                error_family=(
+                    ERROR_FAMILY_PROPOSAL_SCHEMA
+                ),
+                error_detail=(
+                    bound_error_detail(
+                        "planner returned an invalid "
+                        "CurrentStagePlanRevisionCandidate"
+                        f": {exc}"
+                    )
+                ),
+            )
+
             raise (
                 HumanRequiredPlanRevisionProtocolError(
                     "planner returned an invalid "
@@ -596,12 +686,55 @@ class HumanRequiredPlanRevisionPlanningService:
             ValidationError,
             ValueError,
         ) as exc:
+            record_lineage(
+                event_kind=(
+                    EVENT_PROPOSAL_REJECTED
+                ),
+                error_family=(
+                    ERROR_FAMILY_PROPOSAL_SEMANTIC
+                ),
+                error_detail=(
+                    bound_error_detail(
+                        "planner candidate failed "
+                        "Controller PLAN revision "
+                        f"validation: {exc}"
+                    )
+                ),
+            )
+
             raise (
                 HumanRequiredPlanRevisionProtocolError(
                     "planner candidate failed "
                     "Controller PLAN revision validation"
                 )
             ) from exc
+
+        record_lineage(
+            event_kind=(
+                EVENT_CANONICALIZATION_SUCCEEDED
+            ),
+            canonical_protocol_type=(
+                "PlanRevisionRequest"
+            ),
+            request_id=(request.request_id),
+            canonical_digest=(
+                canonical_protocol_digest(
+                    request.model_dump(
+                        mode="json"
+                    )
+                )
+            ),
+            proposed_plan_revision=(
+                request
+                .proposed_plan
+                .revision
+            ),
+            change_types=(
+                list(
+                    request.change_types
+                )
+            ),
+        )
 
         return (
             HumanRequiredPlanRevisionPlanningRunResult(
