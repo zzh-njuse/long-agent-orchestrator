@@ -90,11 +90,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$prompt" == *"只读代码仓库检查"* ]]; then
-    repository_path="$(pwd)"
-    current_branch="$(git branch --show-current)"
-    head_commit="$(git rev-parse HEAD)"
-
-    cat <<JSON
+    cat <<'JSON'
 {
   "is_error": false,
   "terminal_reason": "completed",
@@ -107,14 +103,6 @@ if [[ "$prompt" == *"只读代码仓库检查"* ]]; then
     "output_tokens": 150
   },
   "structured_output": {
-    "is_git_repo": true,
-    "working_directory": "$repository_path",
-    "current_branch": "$current_branch",
-    "head_commit": "$head_commit",
-    "working_tree_clean": true,
-    "top_level_entries": [
-      "README.md"
-    ],
     "detected_languages": [
       "Python"
     ],
@@ -200,12 +188,7 @@ PY
     "output_tokens": 200
   },
   "structured_output": {
-    "summary": "Implemented answer.",
-    "modified_files": [
-      "generated.py"
-    ],
-    "tests_run": [],
-    "notes": []
+    "summary": "Implemented answer."
   }
 }
 JSON
@@ -233,12 +216,7 @@ PY
     "output_tokens": 200
   },
   "structured_output": {
-    "summary": "Added answer verification script.",
-    "modified_files": [
-      "test_generated.py"
-    ],
-    "tests_run": [],
-    "notes": []
+    "summary": "Added answer verification script."
   }
 }
 JSON

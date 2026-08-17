@@ -451,11 +451,69 @@ def semantic_verdict_proposal_json_schema(
     str,
     object,
 ]:
-    """Return the structured-output schema for the semantic proposal."""
-    return (
+    """Return the structured-output schema for the semantic proposal.
+
+    ``schema_version`` is a Controller-known constant, so the
+    provider-facing schema omits it: the Auditor never echoes it, and
+    the strict Pydantic default refills the value locally after
+    parsing.  Fails loudly if the emitted Pydantic layout ever changes
+    so the echo removal would silently stop applying.
+    """
+
+    schema = (
         SemanticVerdictProposal
         .model_json_schema()
     )
+
+    properties = schema.get(
+        "properties"
+    )
+
+    if not isinstance(
+        properties,
+        dict,
+    ):
+        raise RuntimeError(
+            "unexpected "
+            "SemanticVerdictProposal "
+            "provider schema shape at "
+            "properties"
+        )
+
+    if (
+        "schema_version"
+        in schema.get(
+            "required",
+            [],
+        )
+    ):
+        raise RuntimeError(
+            "unexpected "
+            "SemanticVerdictProposal "
+            "provider schema shape: "
+            "schema_version must stay "
+            "optional so the provider "
+            "schema can omit it"
+        )
+
+    if (
+        "schema_version"
+        not in properties
+    ):
+        raise RuntimeError(
+            "unexpected "
+            "SemanticVerdictProposal "
+            "provider schema shape: "
+            "schema_version is expected "
+            "to exist before being "
+            "stripped"
+        )
+
+    del properties[
+        "schema_version"
+    ]
+
+    return schema
 
 
 def parse_semantic_verdict_proposal(

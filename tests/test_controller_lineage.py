@@ -22,6 +22,7 @@ from typing import Any, cast
 
 import pytest
 
+import long_agent_orchestrator.controller_lineage as controller_lineage_module
 import long_agent_orchestrator.phase_b_auditor_turn_service as turn_module
 import long_agent_orchestrator.phase_b_final_verdict_service as verdict_module
 import long_agent_orchestrator.structured_finalizer as finalizer_module
@@ -59,6 +60,7 @@ from long_agent_orchestrator.controller_lineage import (
     EVENT_PROPOSAL_REJECTED,
     EVENT_PROTOCOL_PERSISTED,
     EVENT_PROVIDER_STRUCTURED_OUTPUT_EXHAUSTED,
+    MAX_LINEAGE_WARNING_CHARACTERS,
     append_controller_lineage_event,
     bound_error_detail,
     build_controller_lineage_event,
@@ -475,6 +477,125 @@ def test_no_preexisting_lineage_file_is_required(
 
     assert returned == controller_protocol_events_path(tmp_path)
     assert len(read_controller_lineage_events(tmp_path)) == 1
+
+
+def _blocked_lineage_directory(
+    tmp_path: Path,
+) -> None:
+    """Block the lineage target with a directory: os.open must fail."""
+
+    path = controller_protocol_events_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.mkdir()
+
+
+def test_append_failure_emits_one_bounded_stderr_warning(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _blocked_lineage_directory(tmp_path)
+
+    result = append_controller_lineage_event(
+        tmp_path,
+        build_controller_lineage_event(
+            task_id="task-1",
+            event_kind=EVENT_PROTOCOL_PERSISTED,
+        ),
+    )
+
+    # Still fail-open: no exception escapes, no path is returned.
+    assert result is None
+
+    stderr = capsys.readouterr().err
+
+    warning_lines = [
+        line
+        for line in stderr.splitlines()
+        if "controller lineage append failed"
+        in line
+    ]
+
+    # Exactly one visible, bounded diagnostic line — never a record in
+    # the lineage channel itself.
+    assert len(warning_lines) == 1
+
+    warning = warning_lines[0]
+
+    assert "diagnostic only" in warning
+    assert (
+        len(warning)
+        <= MAX_LINEAGE_WARNING_CHARACTERS
+    )
+
+
+def test_append_failure_warning_never_writes_lineage(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _blocked_lineage_directory(tmp_path)
+
+    append_controller_lineage_event(
+        tmp_path,
+        build_controller_lineage_event(task_id="task-1"),
+    )
+
+    # No recursion: the warning never attempts another lineage write,
+    # so a failing append still leaves the diagnostic channel as the
+    # only output and the lineage reader empty.
+    assert read_controller_lineage_events(tmp_path) == []
+
+    stderr = capsys.readouterr().err
+
+    assert stderr.count(
+        "controller lineage append failed"
+    ) == 1
+
+
+def test_append_failure_warning_is_bounded_for_huge_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _blocked_lineage_directory(tmp_path)
+
+    def exploding_path(
+        task_directory: Path,
+    ) -> Path:
+        raise OSError("x" * 10_000)
+
+    monkeypatch.setattr(
+        controller_lineage_module,
+        "controller_protocol_events_path",
+        exploding_path,
+    )
+
+    result = append_controller_lineage_event(
+        tmp_path,
+        build_controller_lineage_event(task_id="task-1"),
+    )
+
+    assert result is None
+
+    stderr_lines = capsys.readouterr().err.splitlines()
+
+    assert len(stderr_lines) == 1
+    assert (
+        len(stderr_lines[0])
+        <= MAX_LINEAGE_WARNING_CHARACTERS
+    )
+
+
+def test_successful_append_emits_no_warning(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    returned = append_controller_lineage_event(
+        tmp_path,
+        build_controller_lineage_event(task_id="task-1"),
+    )
+
+    assert returned == controller_protocol_events_path(tmp_path)
+    assert capsys.readouterr().err == ""
 
 
 # ══════════════════════════════════════════════════════════════════

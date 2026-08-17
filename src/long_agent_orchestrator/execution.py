@@ -21,14 +21,18 @@ from long_agent_orchestrator.timeouts import (
 
 
 class ExecutionReport(BaseModel):
-    """Claude Code 完成一个计划步骤后的结构化报告。"""
+    """Claude Code 完成一个计划步骤后的结构化报告。
+
+    仅保留真正被消费的语义内容：summary。机械事实不由模型提供：
+
+    - 变更文件由控制器直接从 Git 工作区读取（``_collect_modified_files``），
+      历史 ``modified_files`` / ``tests_run`` / ``notes`` 字段经验证后被
+      丢弃、从未被读取，因此已从模型面 Schema 移除。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     summary: str = Field(min_length=1)
-    modified_files: list[str] = Field(default_factory=list)
-    tests_run: list[str] = Field(default_factory=list)
-    notes: list[str] = Field(default_factory=list)
 
 
 EXECUTION_SCHEMA = ExecutionReport.model_json_schema()

@@ -53,6 +53,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,11 @@ from typing import Any
 CONTROLLER_LINEAGE_SCHEMA_VERSION = 1
 
 CONTROLLER_PROTOCOL_EVENTS_FILENAME = "controller-protocol-events.ndjson"
+
+# Bound for the one-line stderr warning emitted when a lineage append
+# fails.  The warning is an operator symptom, not a log record: it must
+# stay small, never recurse into another lineage write, and never raise.
+MAX_LINEAGE_WARNING_CHARACTERS = 200
 
 # Event vocabulary.  Kept deliberately small: each kind answers a
 # distinct operator question at a model-backed protocol boundary.
@@ -273,6 +279,43 @@ def build_controller_lineage_event(
     return event
 
 
+def _warn_lineage_append_failure(
+    task_directory: Path,
+    error: BaseException,
+) -> None:
+    """Emit one bounded stderr warning for a failed lineage append.
+
+    This is the visible symptom the fail-open contract otherwise lacks:
+    no logging framework exists in this repository, so a single small
+    conventional stderr line is used.  It deliberately writes nothing
+    to the lineage channel itself (no recursion), and its own failure
+    is swallowed — the warning can never change a semantic outcome.
+    """
+
+    try:
+        detail = (
+            repr(error)
+            if not str(error)
+            else str(error)
+        )
+
+        message = (
+            "controller lineage append failed "
+            f"(diagnostic only; outcome unaffected): "
+            f"{detail}"
+        )
+
+        sys.stderr.write(
+            message[
+                :MAX_LINEAGE_WARNING_CHARACTERS
+            ]
+            + "\n"
+        )
+    except Exception:
+        # The warning itself is best-effort and never authoritative.
+        pass
+
+
 def append_controller_lineage_event(
     task_directory: Path,
     event: dict[str, Any],
@@ -283,7 +326,8 @@ def append_controller_lineage_event(
     ``O_APPEND``, so concurrent writers append whole lines and never
     interleave inside one record.  Returns the events path on success
     and ``None`` on any failure — diagnostics are fail-open and never
-    propagate an exception into a protocol boundary.
+    propagate an exception into a protocol boundary.  A failure still
+    emits one bounded stderr warning so it is not completely silent.
     """
 
     try:
@@ -317,10 +361,15 @@ def append_controller_lineage_event(
             os.close(descriptor)
 
         return target_path
-    except Exception:
+    except Exception as exc:
         # Fail-open by contract: a lineage failure must never change a
         # semantic outcome.  The authoritative run log and protocol
         # artifacts are already durably written elsewhere.
+        _warn_lineage_append_failure(
+            task_directory,
+            exc,
+        )
+
         return None
 
 

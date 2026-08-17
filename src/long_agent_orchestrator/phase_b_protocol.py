@@ -25,11 +25,16 @@ Those values remain Controller-owned.
 This module defines strict candidate JSON only. It does not validate candidates
 against the current Audit Cycle, persist runtime artifacts, execute commands, or
 grant Requirement verdicts.
+
+Provider-facing schema construction (cross-provider hardening and the
+removal of Controller-owned constant echoes such as ``schema_version``)
+lives in ``phase_b_provider_schema``; the strict runtime protocol stays
+here.
 """
 
 from __future__ import annotations
 
-from typing import Literal, cast
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -618,367 +623,25 @@ PHASE_B_MAX_EXECUTION_REQUESTS = 4
 PHASE_B_MAX_CHECK_RESULT_PROPOSALS = 10
 
 
-_PROVIDER_NONBLANK_PATTERN = r"\S"
-_PROVIDER_TRIMMED_NONBLANK_PATTERN = (
-    r"^\S(?:[\s\S]*\S)?$"
-)
-_PROVIDER_CHECK_ID_PATTERN = (
-    r"^CHK-[0-9]{6}$"
-)
-_PROVIDER_EXECUTION_ID_PATTERN = (
-    r"^EXEC-[0-9]{6}$"
-)
-_PROVIDER_EVIDENCE_ID_PATTERN = (
-    r"^EVID-[0-9]{6}$"
-)
-
-
-def _provider_schema_mapping(
-    value: object,
-    *,
-    context: str,
-) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise RuntimeError(
-            "unexpected Phase B provider schema "
-            f"shape at {context}"
-        )
-
-    return cast(
-        dict[str, object],
-        value,
-    )
-
-
-def _provider_definition(
-    schema: dict[str, object],
-    model_name: str,
-) -> dict[str, object]:
-    definitions = _provider_schema_mapping(
-        schema.get("$defs"),
-        context="$defs",
-    )
-
-    return _provider_schema_mapping(
-        definitions.get(model_name),
-        context=f"$defs.{model_name}",
-    )
-
-
-def _provider_property(
-    model_schema: dict[str, object],
-    field_name: str,
-    *,
-    context: str,
-) -> dict[str, object]:
-    properties = _provider_schema_mapping(
-        model_schema.get("properties"),
-        context=f"{context}.properties",
-    )
-
-    return _provider_schema_mapping(
-        properties.get(field_name),
-        context=(
-            f"{context}.properties."
-            f"{field_name}"
-        ),
-    )
-
-
-def _provider_string_branch(
-    field_schema: dict[str, object],
-    *,
-    context: str,
-) -> dict[str, object]:
-    if field_schema.get("type") == "string":
-        return field_schema
-
-    for keyword in (
-        "anyOf",
-        "oneOf",
-    ):
-        branches = field_schema.get(
-            keyword
-        )
-
-        if not isinstance(
-            branches,
-            list,
-        ):
-            continue
-
-        for _index, branch in enumerate(
-            branches
-        ):
-            if (
-                isinstance(branch, dict)
-                and branch.get("type")
-                == "string"
-            ):
-                return cast(
-                    dict[str, object],
-                    branch,
-                )
-
-    raise RuntimeError(
-        "unexpected Phase B provider "
-        f"string schema at {context}"
-    )
-
-
-def _harden_provider_string(
-    schema: dict[str, object],
-    *,
-    model_name: str,
-    field_name: str,
-    pattern: str,
-) -> None:
-    model_schema = _provider_definition(
-        schema,
-        model_name,
-    )
-    field_schema = _provider_property(
-        model_schema,
-        field_name,
-        context=(
-            f"$defs.{model_name}"
-        ),
-    )
-    string_schema = (
-        _provider_string_branch(
-            field_schema,
-            context=(
-                f"$defs.{model_name}."
-                f"{field_name}"
-            ),
-        )
-    )
-    string_schema["pattern"] = pattern
-
-
-def _harden_provider_array(
-    schema: dict[str, object],
-    *,
-    model_name: str,
-    field_name: str,
-    item_pattern: str | None = None,
-    unique: bool = False,
-) -> None:
-    model_schema = _provider_definition(
-        schema,
-        model_name,
-    )
-    field_schema = _provider_property(
-        model_schema,
-        field_name,
-        context=(
-            f"$defs.{model_name}"
-        ),
-    )
-
-    if field_schema.get("type") != "array":
-        raise RuntimeError(
-            "unexpected Phase B provider "
-            "array schema at "
-            f"$defs.{model_name}.{field_name}"
-        )
-
-    if unique:
-        field_schema[
-            "uniqueItems"
-        ] = True
-
-    if item_pattern is None:
-        return
-
-    item_schema = _provider_schema_mapping(
-        field_schema.get("items"),
-        context=(
-            f"$defs.{model_name}."
-            f"{field_name}.items"
-        ),
-    )
-
-    if item_schema.get("type") != "string":
-        raise RuntimeError(
-            "unexpected Phase B provider "
-            "array item schema at "
-            f"$defs.{model_name}."
-            f"{field_name}.items"
-        )
-
-    item_schema[
-        "pattern"
-    ] = item_pattern
-
-
 def candidate_phase_b_turn_json_schema(
 ) -> dict[
     str,
     object,
 ]:
-    """Return provider schema aligned with local structural parsing."""
-    schema = (
-        CandidatePhaseBTurn
-        .model_json_schema()
+    """Return the provider-facing schema for one candidate turn.
+
+    Construction, provider hardening, and Controller-owned echo removal
+    live in ``phase_b_provider_schema``; the strict runtime protocol
+    (this module) stays authoritative after parsing.
+    """
+
+    from long_agent_orchestrator.phase_b_provider_schema import (
+        candidate_phase_b_turn_provider_json_schema,
     )
 
-    root_version = _provider_property(
-        schema,
-        "schema_version",
-        context="CandidatePhaseBTurn",
+    return (
+        candidate_phase_b_turn_provider_json_schema()
     )
-    root_version["const"] = SCHEMA_VERSION
-
-    for field_name, max_items in (
-        (
-            "add_check_proposals",
-            PHASE_B_MAX_ADD_CHECK_PROPOSALS,
-        ),
-        (
-            "observations",
-            PHASE_B_MAX_OBSERVATIONS,
-        ),
-        (
-            "execution_requests",
-            PHASE_B_MAX_EXECUTION_REQUESTS,
-        ),
-        (
-            "check_result_proposals",
-            PHASE_B_MAX_CHECK_RESULT_PROPOSALS,
-        ),
-    ):
-        field_schema = _provider_property(
-            schema,
-            field_name,
-            context="CandidatePhaseBTurn",
-        )
-
-        if field_schema.get("type") != "array":
-            raise RuntimeError(
-                "unexpected Phase B provider "
-                "array schema at "
-                f"CandidatePhaseBTurn.{field_name}"
-            )
-
-        field_schema["maxItems"] = max_items
-
-    for (
-        model_name,
-        field_name,
-        pattern,
-    ) in (
-        (
-            "CandidateTaskAuditorObservation",
-            "check_id",
-            _PROVIDER_CHECK_ID_PATTERN,
-        ),
-        (
-            "CandidateTaskAuditorObservation",
-            "source_execution_id",
-            _PROVIDER_EXECUTION_ID_PATTERN,
-        ),
-        (
-            "CandidateTaskAuditorObservation",
-            "summary",
-            _PROVIDER_NONBLANK_PATTERN,
-        ),
-        (
-            "CandidateControlledExecutionRequest",
-            "check_id",
-            _PROVIDER_CHECK_ID_PATTERN,
-        ),
-        (
-            "CandidateControlledExecutionRequest",
-            "request",
-            _PROVIDER_NONBLANK_PATTERN,
-        ),
-        (
-            "CandidateCheckResultProposal",
-            "check_id",
-            _PROVIDER_CHECK_ID_PATTERN,
-        ),
-        (
-            "CandidateCheckResultProposal",
-            "disposition_reason",
-            _PROVIDER_NONBLANK_PATTERN,
-        ),
-        (
-            "CandidateCheckResultProposal",
-            "execution_id",
-            _PROVIDER_EXECUTION_ID_PATTERN,
-        ),
-        (
-            "CandidateCheckSpec",
-            "intent",
-            _PROVIDER_NONBLANK_PATTERN,
-        ),
-    ):
-        _harden_provider_string(
-            schema,
-            model_name=model_name,
-            field_name=field_name,
-            pattern=pattern,
-        )
-
-    for (
-        model_name,
-        field_name,
-        item_pattern,
-        unique,
-    ) in (
-        (
-            "CandidateTaskAuditorObservation",
-            "artifacts",
-            _PROVIDER_TRIMMED_NONBLANK_PATTERN,
-            True,
-        ),
-        (
-            "CandidateControlledExecutionRequest",
-            "argv",
-            _PROVIDER_NONBLANK_PATTERN,
-            False,
-        ),
-        (
-            "CandidateCheckResultProposal",
-            "related_check_ids",
-            _PROVIDER_CHECK_ID_PATTERN,
-            True,
-        ),
-        (
-            "CandidateCheckResultProposal",
-            "evidence_ids",
-            _PROVIDER_EVIDENCE_ID_PATTERN,
-            True,
-        ),
-        (
-            "CandidateCheckSpec",
-            "covers",
-            None,
-            True,
-        ),
-        (
-            "CandidateCheckSpec",
-            "applies_preconditions",
-            None,
-            True,
-        ),
-        (
-            "CandidateCheckSpec",
-            "verification_constraints",
-            None,
-            True,
-        ),
-    ):
-        _harden_provider_array(
-            schema,
-            model_name=model_name,
-            field_name=field_name,
-            item_pattern=item_pattern,
-            unique=unique,
-        )
-
-    return schema
 
 
 def parse_candidate_phase_b_turn(

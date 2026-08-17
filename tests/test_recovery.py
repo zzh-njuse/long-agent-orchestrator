@@ -146,10 +146,7 @@ cat <<'JSON'
     "output_tokens": 120
   },
   "structured_output": {
-    "summary": "Corrected answer to return 42.",
-    "modified_files": ["generated.py"],
-    "tests_run": [],
-    "notes": []
+    "summary": "Corrected answer to return 42."
   }
 }
 JSON
@@ -250,3 +247,88 @@ def test_recover_step_requires_failure_context(
 
     assert result["plan"][0]["attempts"] == 1
     assert result["budget_usage"]["calls"] == 3
+
+
+def test_recovery_report_schema_contains_only_consumed_semantics() -> None:
+    from long_agent_orchestrator.recovery import (
+        RECOVERY_SCHEMA,
+    )
+
+    properties = RECOVERY_SCHEMA[
+        "properties"
+    ]
+
+    # modified_files / tests_run / notes were validated then discarded
+    # and recomputed from Controller/Git facts, so the model-facing
+    # schema no longer offers them.  summary stays available for the
+    # report protocol.
+    assert set(properties) == {
+        "summary",
+    }
+
+    assert (
+        "modified_files"
+        not in properties
+    )
+    assert (
+        "tests_run"
+        not in properties
+    )
+    assert "notes" not in properties
+
+
+def test_recover_step_rejects_removed_report_fields(
+    tmp_path: Path,
+) -> None:
+    _initialize_repository(tmp_path)
+
+    fake_claude = tmp_path.parent / f"{tmp_path.name}-fake-claude-echo.sh"
+
+    fake_claude.write_text(
+        """#!/usr/bin/env bash
+cat <<'JSON'
+{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "recovery-echo-session",
+  "num_turns": 4,
+  "total_cost_usd": 0.12,
+  "usage": {
+    "input_tokens": 800,
+    "output_tokens": 120
+  },
+  "structured_output": {
+    "summary": "Corrected answer to return 42.",
+    "modified_files": ["generated.py"],
+    "tests_run": [],
+    "notes": []
+  }
+}
+JSON
+""",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+
+    runner = BudgetedClaudeRunner(
+        working_directory=tmp_path,
+        run_directory=(tmp_path.parent / f"{tmp_path.name}-runs-echo"),
+        executable=str(fake_claude),
+        limits=BudgetLimits(max_total_tokens=10_000),
+    )
+
+    result = _build_recovery_graph().invoke(
+        _create_recovery_state(tmp_path),
+        context=TaskRuntimeContext(runner=runner),
+    )
+
+    assert result["phase"] == "blocked"
+    assert result["failure_kind"] == "invalid_json"
+
+    last_error = result["last_error"]
+
+    assert isinstance(last_error, str)
+    assert "modified_files" in last_error
+
+    assert result["plan"][0]["attempts"] == 2

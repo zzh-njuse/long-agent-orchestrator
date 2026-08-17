@@ -271,10 +271,19 @@ def test_candidate_schema_exposes_only_candidate_fields(
         properties,
         dict,
     )
+    # schema_version is a Controller-known constant echo: the
+    # provider-facing schema omits it and the strict Pydantic default
+    # refills it after parsing.
     assert set(properties) == {
-        "schema_version",
         "requirements",
     }
+    assert (
+        "schema_version"
+        not in schema.get(
+            "required",
+            [],
+        )
+    )
 
     definitions = schema[
         "$defs"

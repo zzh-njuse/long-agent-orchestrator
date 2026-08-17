@@ -740,12 +740,19 @@ def test_phase_b_prompt_requires_direct_structured_output_root(
         "directly as the tool-input root"
         in prompt
     )
+    # The interaction rules no longer list schema_version as a model-authored
+    # root field; authoritative context JSON may still embed its own
+    # schema_version values elsewhere in the prompt.
     assert (
-        "schema_version"
-        in prompt
+        "schema_version, "
+        "add_check_proposals"
+        not in prompt
     )
     assert (
-        "must be root-level fields"
+        "add_check_proposals, observations, "
+        "execution_requests, check_result_proposals, "
+        "and phase_complete must "
+        "be root-level fields"
         in prompt
     )
     assert (

@@ -427,9 +427,15 @@ def test_phase_a_service_runs_with_hard_isolation_and_persists_plan(
     assert set(
         schema["properties"]
     ) == {
-        "schema_version",
         "requirements",
     }
+    assert (
+        "schema_version"
+        not in schema.get(
+            "required",
+            [],
+        )
+    )
 
     plan = result.audit_plan
 

@@ -646,7 +646,7 @@ def build_phase_b_audit_prompt(
         "- Return only the structure required by the provided JSON Schema.\n"
         "- When invoking StructuredOutput, pass the Phase B candidate object "
         "directly as the tool-input root. The schema fields such as "
-        "schema_version, add_check_proposals, observations, "
+        "add_check_proposals, observations, "
         "execution_requests, check_result_proposals, and phase_complete must "
         "be root-level fields. Never wrap the candidate inside value, input, "
         "output, result, data, payload, or any other container object.\n"

@@ -964,14 +964,19 @@ def test_provider_schema_exposes_local_structural_constraints(
         dict,
     )
 
-    version = root_properties[
+    # schema_version is a Controller-owned constant: the provider-facing
+    # schema omits it entirely instead of pinning it with const.
+    assert (
         "schema_version"
-    ]
-    assert isinstance(
-        version,
-        dict,
+        not in root_properties
     )
-    assert version["const"] == 1
+    assert (
+        "schema_version"
+        not in schema.get(
+            "required",
+            [],
+        )
+    )
 
     assert (
         string_branch(
