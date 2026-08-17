@@ -581,7 +581,6 @@ def build_phase_b_final_verdict_prompt(
         "\n"
         + _json_block(
             {
-                "schema_version": 1,
                 "requirements": {
                     "REQ-EXAMPLE-1": {
                         "automated_verdict": (
