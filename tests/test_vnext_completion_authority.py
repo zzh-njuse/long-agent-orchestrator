@@ -564,12 +564,10 @@ def _structured_finalizer_fake_claude(tmp_path: Path) -> Path:
         },
         "result": "completed",
         "structured_output": {
-            "schema_version": 1,
             "summary": "The stage is complete under the evidence.",
             "sections": [],
-            "current_stage_acceptance_incomplete": False,
-            "acceptance_gap_reason": None,
-            "human_request": None,
+            "acceptance_status": "satisfied",
+            "human_request_needed": False,
         },
     }
 

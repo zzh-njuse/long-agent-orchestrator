@@ -374,9 +374,14 @@ def validate_finalizer_result_document(
 def finalizer_result_json_schema() -> dict[str, object]:
     """Return the strict outer and flexible narrative JSON Schema.
 
+    This is the INTERNAL strict document contract. Since the semantic
+    proposal boundary (``finalizer_proposal``), it is no longer sent to
+    the model — the provider-facing schema is
+    ``finalizer_semantic_proposal_json_schema`` — but it still pins the
+    canonical document shape the Controller compiles toward.
+
     The cross-field semantic contract is expressed as a top-level ``anyOf``
-    of two deterministic branches so the structured-output provider can
-    enforce it where supported:
+    of two deterministic branches:
 
     - Branch A (``current_stage_acceptance_incomplete`` true):
       ``acceptance_gap_reason`` must be a non-empty string and

@@ -84,8 +84,9 @@ def _verification() -> VerificationRunResult:
 
 
 def _valid_output() -> dict[str, object]:
+    """A model-authored semantic proposal (new model-facing contract)."""
+
     return {
-        "schema_version": 1,
         "summary": (
             "The current stage requires another development attempt."
         ),
@@ -98,11 +99,11 @@ def _valid_output() -> dict[str, object]:
                 ),
             }
         ],
-        "current_stage_acceptance_incomplete": True,
+        "acceptance_status": "incomplete",
         "acceptance_gap_reason": (
             "The external verification report failed."
         ),
-        "human_request": None,
+        "human_request_needed": False,
     }
 
 
@@ -489,22 +490,18 @@ def test_prompt_does_not_require_fixed_narrative_categories(
     assert "You may omit categories" in prompt
     assert "You may use the same target more than once" in prompt
     assert (
-        "human_request and current_stage_acceptance_incomplete are "
-        "mutually exclusive"
+        'acceptance_status="incomplete" and '
+        "human_request_needed=true are mutually exclusive"
         in prompt
     )
     assert (
-        "human_request only when authoritative "
+        "human_request_needed=true only for a genuine "
+        "unresolved human decision, and only when authoritative "
         "external verification passed"
         in prompt
     )
     assert (
-        'acceptance_gap_reason must be the JSON value null, '
-        'never the string "null"'
-        in prompt
-    )
-    assert (
-        "current_stage_acceptance_incomplete=true ONLY when"
+        'Set acceptance_status="incomplete" ONLY when'
         in prompt
     )
     assert (
@@ -590,8 +587,9 @@ def test_human_request_is_rejected_when_external_verification_failed(
     ).read_bytes()
 
     output = _valid_output()
-    output["current_stage_acceptance_incomplete"] = False
-    output["acceptance_gap_reason"] = None
+    output["acceptance_status"] = "satisfied"
+    del output["acceptance_gap_reason"]
+    output["human_request_needed"] = True
     output["human_request"] = {
         "question": "Which fallback should be used?",
         "recommendation": "Use the safer fallback.",
@@ -642,7 +640,7 @@ def test_human_request_is_rejected_when_external_verification_failed(
     assert stage_result_path(repository).exists() is False
 
 
-def test_prompt_documents_human_request_json_null_semantics(
+def test_prompt_documents_human_request_semantics_without_json_null(
     tmp_path: Path,
 ) -> None:
     evidence = collect_structured_finalizer_evidence(
@@ -658,28 +656,41 @@ def test_prompt_documents_human_request_json_null_semantics(
         recovery_failure=None,
     )
 
-    # human_request is a required top-level field whose legal
-    # no-decision value is the JSON null literal.
-    assert "required TOP-LEVEL FIELD" in prompt
-    assert '"human_request": null' in prompt
-    assert "JSON null" in prompt
-
-    # Placeholder sentinel objects are forbidden; the validator fails
-    # closed instead of normalizing them.
-    assert "placeholder human_request object" in prompt
-    assert '"None"' in prompt
-    assert '"N/A"' in prompt
-
-    # Branch contract: acceptance incomplete forces human_request null
-    # and a non-empty acceptance_gap_reason.
+    # The semantic proposal contract never demands JSON null: optional
+    # fields are omitted or left empty instead.
     assert (
-        "when current_stage_acceptance_incomplete is true, "
-        "human_request MUST be the JSON null value"
+        "You never need to emit JSON null values in this "
+        "contract"
+        in prompt
+    )
+    assert '"human_request": null' not in prompt
+    assert "required TOP-LEVEL FIELD" not in prompt
+
+    # The no-decision representation is a plain boolean plus omitted
+    # fields, and placeholder sentinel text stays forbidden.
+    assert (
+        "When human_request_needed=false, omit the "
+        "human_request fields entirely"
         in prompt
     )
     assert (
-        "When current_stage_acceptance_incomplete is true, "
-        "acceptance_gap_reason MUST be a non-empty explanation"
+        "placeholder sentinel strings"
+        in prompt
+    )
+    assert '"None"' in prompt
+    assert '"N/A"' in prompt
+
+    # Semantic coupling: an incomplete current stage excludes a human
+    # request, and a satisfied verdict excludes an invented gap.
+    assert (
+        'When acceptance_status="incomplete", '
+        "acceptance_gap_reason "
+        "MUST be a specific non-empty explanation"
+        in prompt
+    )
+    assert (
+        'When acceptance_status="satisfied", omit '
+        "acceptance_gap_reason entirely"
         in prompt
     )
 

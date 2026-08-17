@@ -1,9 +1,13 @@
 """Read-only structured recovery-finalizer invocation.
 
 The finalizer reads the real repository with Read/Glob/Grep only. Git and
-verification evidence are collected by the orchestrator. Claude returns
-flexible technical narrative through ``structured_output``; the orchestrator
-validates it and writes HANDOFF.md and STAGE_RESULT.json deterministically.
+verification evidence are collected by the orchestrator. Claude returns a
+semantic judgment (``FinalizerSemanticProposal``) through
+``structured_output``; the orchestrator canonicalizes it into the strict
+internal ``FinalizerResultDocument`` and writes HANDOFF.md and
+STAGE_RESULT.json deterministically.
+
+MODEL JUDGES. CONTROLLER REPRESENTS. VALIDATOR CHECKS.
 
 Claude invocation lifecycle, budget usage, active-call state, and segment
 accounting are owned by AutonomousInvocationService. Stage-specific session
@@ -33,11 +37,16 @@ from long_agent_orchestrator.finalizer_persistence import (
     FinalizerPersistenceError,
     persist_recovery_finalizer_artifacts,
 )
+from long_agent_orchestrator.finalizer_proposal import (
+    FinalizerProposalCanonicalizationError,
+    FinalizerProposalSchemaError,
+    canonicalize_finalizer_proposal,
+    finalizer_semantic_proposal_json_schema,
+    parse_finalizer_semantic_proposal,
+)
 from long_agent_orchestrator.finalizer_result import (
     FinalizerResultDocument,
     FinalizerResultSchemaError,
-    finalizer_result_json_schema,
-    validate_finalizer_result_document,
 )
 from long_agent_orchestrator.permissions import (
     FINALIZER_ALLOWED_TOOLS,
@@ -293,9 +302,9 @@ def build_structured_finalizer_prompt(
             "This invocation is a protocol correction, not "
             "Development:\n"
             "\n"
-            "- Correct only the structured protocol representation "
-            "of the finalizer result so it satisfies the JSON Schema "
-            "and the cross-field contract described below.\n"
+            "- Correct only the structured representation of your "
+            "semantic finalizer proposal so it satisfies the JSON "
+            "Schema and the semantic contract described below.\n"
             "- Use the authoritative external verification evidence "
             "exactly as-is.\n"
             "- Do not perform Development and do not modify any "
@@ -368,38 +377,47 @@ def build_structured_finalizer_prompt(
         "- You may use the same target more than once.\n"
         "- Preserve useful Markdown in section content.\n"
         "- Use additional sections only for genuinely useful analysis.\n"
-        "- Set current_stage_acceptance_incomplete=true ONLY when the "
-        "technical evidence shows that the CURRENT persistent-plan stage "
-        "objective or one or more of its acceptance criteria are not "
-        "satisfied.\n"
+        "\n"
+        "## Acceptance judgment\n"
+        "\n"
+        "State the verdict directly with the positive vocabulary of the "
+        "JSON Schema: acceptance_status is \"satisfied\" or \"incomplete\".\n"
+        "\n"
+        "- Set acceptance_status=\"incomplete\" ONLY when the technical "
+        "evidence shows that the CURRENT persistent-plan stage objective "
+        "or one or more of its acceptance criteria are not satisfied.\n"
         "- The acceptance gap MUST belong to the current stage. Issues "
         "assigned to future PLAN stages, or facts showing only that the "
-        "overall task is not yet complete, MUST NOT set "
-        "current_stage_acceptance_incomplete=true.\n"
+        "overall task is not yet complete, MUST NOT produce "
+        "acceptance_status=\"incomplete\".\n"
         "- Report future-stage or overall-task issues under known_issues "
         "and/or next_actions instead; they do not block acceptance of the "
         "current stage.\n"
-        "- When current_stage_acceptance_incomplete is false, acceptance_gap_reason must be "
-        "the JSON value null, never the string \"null\".\n"
-        "- When current_stage_acceptance_incomplete is true, "
-        "acceptance_gap_reason must be a specific non-empty explanation "
-        "identifying the unsatisfied CURRENT-stage objective or "
-        "acceptance criterion and its supporting evidence.\n"
-        "- human_request is a required TOP-LEVEL FIELD of the "
-        "structured output; it is not a required object. When no human "
-        "decision is required, emit the JSON null value exactly: "
-        '"human_request": null.\n'
-        "- Never emit a placeholder human_request object whose fields "
-        'contain sentinel strings such as "None", "null", or "N/A". '
-        "If there is no genuine unresolved human decision, the only "
-        "legal value is JSON null.\n"
-        "- human_request and current_stage_acceptance_incomplete are "
-        "mutually exclusive: when current_stage_acceptance_incomplete "
-        "is true, human_request MUST be the JSON null value.\n"
-        "- When current_stage_acceptance_incomplete is true, "
-        "acceptance_gap_reason MUST be a non-empty explanation.\n"
-        "- Use human_request only for a genuine unresolved human decision.\n"
-        "- Use human_request only when authoritative external verification passed.\n"
+        "- When acceptance_status=\"incomplete\", acceptance_gap_reason "
+        "MUST be a specific non-empty explanation identifying the "
+        "unsatisfied CURRENT-stage objective or acceptance criterion and "
+        "its supporting evidence.\n"
+        "- When acceptance_status=\"satisfied\", omit "
+        "acceptance_gap_reason entirely (or leave it empty); never invent "
+        "a gap.\n"
+        "\n"
+        "## Human decision request\n"
+        "\n"
+        "- You never need to emit JSON null values in this contract: "
+        "optional fields are simply omitted or left empty.\n"
+        "- Set human_request_needed=true only for a genuine unresolved "
+        "human decision, and only when authoritative external "
+        "verification passed.\n"
+        "- When human_request_needed=true, provide "
+        "human_request.question, human_request.recommendation, and "
+        "human_request.fallback as specific non-empty text. Never fill "
+        "them with placeholder sentinel strings such as \"None\", "
+        "\"null\", or \"N/A\".\n"
+        "- When human_request_needed=false, omit the human_request "
+        "fields entirely.\n"
+        "- acceptance_status=\"incomplete\" and "
+        "human_request_needed=true are mutually exclusive: an incomplete "
+        "current stage needs development, not a human decision.\n"
         "\n"
         "## Authority restrictions\n"
         "\n"
@@ -485,6 +503,10 @@ class StructuredFinalizerService:
                     # outer recovery policy — not the generic blocked
                     # macro-state — governs continuation. Propagating
                     # failure_kind here would map "unknown" to blocked.
+                    # The Controller never saw a rejected proposal — no
+                    # structured_output crossed the process boundary —
+                    # so this diagnostic stays honestly aggregate and
+                    # only points at the raw run log.
                     detail = (
                         outcome.result.error_text
                         or "no additional error text"
@@ -500,6 +522,8 @@ class StructuredFinalizerService:
                             + STRUCTURED_OUTPUT_RETRY_EXHAUSTED_TERMINAL_REASON
                             + "): "
                             + detail
+                            + " (finalizer run log: "
+                            + f"{outcome.log_path})"
                         )[:500],
                         None,
                     )
@@ -533,35 +557,69 @@ class StructuredFinalizerService:
                     None,
                 )
 
+            # The run log already persists the raw structured_output
+            # (the semantic proposal) under outcome.log_path; surface
+            # that existing pointer in every rejection diagnostic so the
+            # raw model output stays one hop away from the failure.
+            run_log_suffix = (
+                " (finalizer run log: "
+                f"{outcome.log_path})"
+            )
+
             try:
-                finalizer_document = (
-                    validate_finalizer_result_document(
+                proposal = (
+                    parse_finalizer_semantic_proposal(
                         structured_output
                     )
                 )
-            except FinalizerResultSchemaError as exc:
+            except FinalizerProposalSchemaError as exc:
                 return (
                     STAGE_RESULT_INVALID,
                     None,
                     (
                         INVALID_FINALIZER_OUTPUT_PREFIX
                         + f"{exc}"
+                        + run_log_suffix
                     )[:500],
                     None,
                 )
 
-            if (
-                finalizer_document.human_request
-                is not None
-                and not verification.passed
-            ):
+            try:
+                finalizer_document = (
+                    canonicalize_finalizer_proposal(
+                        proposal=proposal,
+                        verification_passed=(
+                            verification.passed
+                        ),
+                    )
+                )
+            except (
+                FinalizerProposalCanonicalizationError
+            ) as exc:
                 return (
                     STAGE_RESULT_INVALID,
                     None,
                     (
-                        "structured finalizer human_request "
-                        "requires passed external verification"
-                    ),
+                        INVALID_FINALIZER_OUTPUT_PREFIX
+                        + f"{exc}"
+                        + run_log_suffix
+                    )[:500],
+                    None,
+                )
+            except FinalizerResultSchemaError as exc:
+                # The strict internal validator rejected the compiled
+                # canonical document: a canonicalizer defect, reported
+                # separately from a model-side proposal rejection.
+                return (
+                    STAGE_RESULT_INVALID,
+                    None,
+                    (
+                        INVALID_FINALIZER_OUTPUT_PREFIX
+                        + "canonical finalizer document "
+                        "rejected: "
+                        + f"{exc}"
+                        + run_log_suffix
+                    )[:500],
                     None,
                 )
 
@@ -632,7 +690,9 @@ class StructuredFinalizerService:
             is_new_session=True,
             call_kind="finalizer",
             require_stage_result_update=False,
-            json_schema=finalizer_result_json_schema(),
+            json_schema=(
+                finalizer_semantic_proposal_json_schema()
+            ),
             permission_mode=FINALIZER_PERMISSION_MODE,
             allowed_tools=FINALIZER_ALLOWED_TOOLS,
             append_stage_result_contract=False,

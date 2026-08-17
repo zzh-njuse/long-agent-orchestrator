@@ -431,7 +431,6 @@ if behavior == "finalizer_acceptance_incomplete":
         "usage": {{"input_tokens": 100, "output_tokens": 20}},
         "result": "completed",
         "structured_output": {{
-            "schema_version": 1,
             "summary": "The current stage requires another development attempt.",
             "sections": [
                 {{
@@ -440,9 +439,9 @@ if behavior == "finalizer_acceptance_incomplete":
                     "markdown": "Authoritative verification did not pass.",
                 }}
             ],
-            "current_stage_acceptance_incomplete": True,
+            "acceptance_status": "incomplete",
             "acceptance_gap_reason": "The external verification report failed.",
-            "human_request": None,
+            "human_request_needed": False,
         }},
     }}))
     raise SystemExit(0)

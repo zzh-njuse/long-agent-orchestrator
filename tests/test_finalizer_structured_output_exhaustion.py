@@ -269,7 +269,6 @@ def _write_corrected_claude(
     """Emulate a successful protocol-correction finalizer call."""
 
     structured_output: dict[str, object] = {
-        "schema_version": 1,
         "summary": (
             "The current stage requires another development attempt."
         ),
@@ -282,11 +281,11 @@ def _write_corrected_claude(
                 ),
             }
         ],
-        "current_stage_acceptance_incomplete": True,
+        "acceptance_status": "incomplete",
         "acceptance_gap_reason": (
             "The external verification report failed."
         ),
-        "human_request": None,
+        "human_request_needed": False,
     }
 
     payload: dict[str, object] = {
