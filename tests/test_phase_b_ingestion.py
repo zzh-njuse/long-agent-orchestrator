@@ -8,6 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 import long_agent_orchestrator.phase_b_ingestion as ingestion
+from long_agent_orchestrator.evidence_store import (
+    persist_evidence,
+)
 from long_agent_orchestrator.phase_b_ingestion import (
     PhaseBPreflightValidationError,
     preflight_phase_b_turn,
@@ -956,24 +959,33 @@ def test_executed_result_accepts_matching_execution_backed_evidence(
         ),
     )
 
-    monkeypatch.setattr(
-        ingestion,
-        "load_evidence",
-        lambda **kwargs: (
-            SimpleNamespace(
-                requirement_id=(
-                    "REQ-001"
-                ),
-                requirement_revision_id=(
-                    "REQREV-000001"
-                ),
-                project_snapshot_id=(
-                    "SNAP-000001"
-                ),
-                source_execution_id=(
-                    "EXEC-000001"
-                ),
-            )
+    # The Controller, not the model, accounts the Evidence for an
+    # execution-bound Result: a real current-cycle Evidence record bound
+    # to the EXEC is committed before the turn is proposed.
+    persist_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        requirement_id="REQ-001",
+        requirement_revision_id=(
+            "REQREV-000001"
+        ),
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        producer="task_auditor",
+        evidence_type=(
+            "runtime_interaction"
+        ),
+        result="supports",
+        created_at=(
+            "2026-08-03T10:31:00+00:00"
+        ),
+        summary=(
+            "Observed controlled "
+            "runtime behavior."
+        ),
+        source_execution_id=(
+            "EXEC-000001"
         ),
     )
 
@@ -994,9 +1006,6 @@ def test_executed_result_accepts_matching_execution_backed_evidence(
                         "EXEC-000001"
                     ),
                     "outcome": "supports",
-                    "evidence_ids": [
-                        "EVID-000001"
-                    ],
                 }
             ],
             "phase_complete": False,
@@ -1022,7 +1031,7 @@ def test_executed_result_accepts_matching_execution_backed_evidence(
     )
 
 
-def test_executed_result_rejects_evidence_from_other_execution(
+def test_executed_result_fails_closed_when_current_evidence_belongs_to_other_execution(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1061,24 +1070,34 @@ def test_executed_result_rejects_evidence_from_other_execution(
         ),
     )
 
-    monkeypatch.setattr(
-        ingestion,
-        "load_evidence",
-        lambda **kwargs: (
-            SimpleNamespace(
-                requirement_id=(
-                    "REQ-001"
-                ),
-                requirement_revision_id=(
-                    "REQREV-000001"
-                ),
-                project_snapshot_id=(
-                    "SNAP-000001"
-                ),
-                source_execution_id=(
-                    "EXEC-000002"
-                ),
-            )
+    # Current-cycle Evidence exists, but it is bound to a different
+    # EXEC. Evidence from another execution can never support this
+    # Result, and the Controller never falls back to model-echoed
+    # evidence_ids to bypass that binding.
+    persist_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        requirement_id="REQ-001",
+        requirement_revision_id=(
+            "REQREV-000001"
+        ),
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        producer="task_auditor",
+        evidence_type=(
+            "runtime_interaction"
+        ),
+        result="supports",
+        created_at=(
+            "2026-08-03T10:31:00+00:00"
+        ),
+        summary=(
+            "Observed controlled "
+            "runtime behavior."
+        ),
+        source_execution_id=(
+            "EXEC-000002"
         ),
     )
 
@@ -1099,9 +1118,6 @@ def test_executed_result_rejects_evidence_from_other_execution(
                         "EXEC-000001"
                     ),
                     "outcome": "supports",
-                    "evidence_ids": [
-                        "EVID-000001"
-                    ],
                 }
             ],
             "phase_complete": False,
@@ -1120,7 +1136,7 @@ def test_executed_result_rejects_evidence_from_other_execution(
         )
 
     assert (
-        "evidence_execution_mismatch"
+        "executed_result_no_bound_evidence"
         in {
             issue.type
             for issue in (

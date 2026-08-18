@@ -410,6 +410,14 @@ class CandidateCheckResultProposal(
     - execution-backed Result -> execution_id names the immutable Controller
       EXEC identity that produced the supporting Evidence.
 
+    Evidence ownership follows the project ownership rule. For an
+    execution-backed Result the Auditor owns only the judgment fields; the
+    Controller accounts the authoritative Evidence identities mechanically
+    from the current Audit Cycle store (``phase_b_execution_evidence``), so
+    ``evidence_ids`` is ignored for those proposals and need not be emitted.
+    For a static-inspection-only Result, ``evidence_ids`` remains the
+    Auditor's semantic selection among Controller-committed static Evidence.
+
     The Controller remains responsible for mechanically validating all
     Evidence / EXEC provenance before persistence.
     """
@@ -451,7 +459,16 @@ class CandidateCheckResultProposal(
     evidence_ids: tuple[
         str,
         ...
-    ] = ()
+    ] = Field(
+        default=(),
+        description=(
+            "Semantic Evidence selection for a static-inspection-only "
+            "executed Result (execution_id absent). Ignored for "
+            "execution-bound Results: the Controller resolves their "
+            "authoritative Evidence from the current Audit Cycle, so "
+            "execution-bound Results omit this field."
+        ),
+    )
 
     @field_validator(
         "check_id",

@@ -332,7 +332,13 @@ def test_prompt_preserves_semantic_separation(
         in prompt
     )
     assert (
-        "do not combine Evidence from different EXEC identities"
+        "Evidence from different EXEC identities can never "
+        "support one execution-bound Result"
+        in prompt
+    )
+    assert (
+        "the Controller accounts that EXEC's committed "
+        "Evidence identities itself"
         in prompt
     )
     assert (
@@ -797,8 +803,14 @@ def test_phase_b_prompt_splits_incompatible_verification_provenance(
         in prompt
     )
     assert (
-        "do not mix static-inspection Evidence "
-        "into an execution-bound Result"
+        "static-inspection Evidence "
+        "cannot be mixed into it"
+        in prompt
+    )
+    assert (
+        "Never echo a concrete "
+        "EVID identity inside an "
+        "execution-bound Result"
         in prompt
     )
     assert (

@@ -26,6 +26,13 @@ Controlled execution is split across Controller boundaries. Therefore:
 - execution-backed observations and executed Check Result proposals must name
   immutable controlled-execution provenance already persisted by Controller.
 
+Evidence ownership at this boundary follows the project ownership rule. An
+execution-bound Check Result proposal carries only Auditor semantics; the
+supporting Evidence identities are Controller-accounted from the current
+Audit Cycle store (see ``phase_b_execution_evidence``), and a proposal whose
+bound EXEC has no eligible current-cycle Evidence fails closed. Static-only
+Results keep the Auditor's semantic Evidence selection.
+
 A later persistence layer may consume only a successfully returned preflight
 result.
 """
@@ -62,6 +69,10 @@ from long_agent_orchestrator.evidence_store import (
 from long_agent_orchestrator.phase_b_check_registry import (
     PhaseBAddedCheckDocument,
     list_phase_b_added_checks,
+)
+from long_agent_orchestrator.phase_b_execution_evidence import (
+    authority_tuple_detail,
+    resolve_execution_bound_evidence_ids,
 )
 from long_agent_orchestrator.phase_b_protocol import (
     PHASE_B_MAX_ADD_CHECK_PROPOSALS,
@@ -113,6 +124,7 @@ PhaseBPreflightIssueType = Literal[
     "result_self_reference",
     "executed_result_missing_outcome",
     "executed_result_missing_evidence",
+    "executed_result_no_bound_evidence",
     "non_executed_result_missing_reason",
     "non_executed_result_has_execution",
     "non_executed_result_has_outcome",
@@ -1656,7 +1668,18 @@ def preflight_phase_b_turn(
                     )
                 )
 
-            if not result_proposal.evidence_ids:
+            # A static-only executed Result still carries the Auditor's
+            # semantic Evidence selection. An execution-bound Result does
+            # not: the Controller resolves its Evidence below, so the
+            # model is never required to echo concrete EVID identities.
+            if (
+                result_proposal.execution_id
+                is None
+                and not (
+                    result_proposal
+                    .evidence_ids
+                )
+            ):
                 issues.append(
                     PhaseBPreflightIssue(
                         action_kind=(
@@ -1671,7 +1694,8 @@ def preflight_phase_b_turn(
                         ),
                         requirement_id=requirement_id,
                         detail=(
-                            "executed Check Result requires "
+                            "a static-only executed "
+                            "Check Result requires "
                             "at least one already-authoritative "
                             "Controller Evidence ID"
                         ),
@@ -1859,44 +1883,121 @@ def preflight_phase_b_turn(
                     )
                 )
 
-            issues.extend(
-                _preflight_existing_evidence(
-                    task_directory=(
-                        task_directory
-                    ),
-                    audit_cycle=(
-                        audit_cycle
-                    ),
-                    check_id=(
-                        result_proposal.check_id
-                    ),
-                    requirement_id=(
-                        requirement_id
-                    ),
-                    requirement_revision_id=(
-                        context
-                        .requirement_revision_id
-                    ),
-                    project_snapshot_id=(
-                        context
-                        .project_snapshot_id
-                    ),
-                    expected_execution_id=(
-                        result_proposal
-                        .execution_id
-                    ),
-                    require_static_only=(
-                        result_proposal
-                        .execution_id
-                        is None
-                    ),
-                    evidence_ids=(
-                        result_proposal
-                        .evidence_ids
-                    ),
-                    action_index=index,
+                # Controller-owned Evidence accounting: the authoritative
+                # identities for an execution-bound Result are resolved
+                # from the current Audit Cycle store by the authority
+                # tuple. Model-echoed evidence_ids are deliberately
+                # neither trusted nor validated here, so a stale or
+                # fabricated echo cannot become authoritative and cannot
+                # mask a genuinely missing binding.
+                if not (
+                    resolve_execution_bound_evidence_ids(
+                        task_directory=(
+                            task_directory
+                        ),
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                        requirement_id=(
+                            requirement_id
+                        ),
+                        requirement_revision_id=(
+                            context
+                            .requirement_revision_id
+                        ),
+                        project_snapshot_id=(
+                            context
+                            .project_snapshot_id
+                        ),
+                        execution_id=(
+                            result_proposal
+                            .execution_id
+                        ),
+                    )
+                ):
+                    issues.append(
+                        PhaseBPreflightIssue(
+                            action_kind=(
+                                "check_result_proposal"
+                            ),
+                            action_index=(
+                                index
+                            ),
+                            type=(
+                                "executed_result_no_bound_evidence"
+                            ),
+                            check_id=(
+                                result_proposal
+                                .check_id
+                            ),
+                            requirement_id=(
+                                requirement_id
+                            ),
+                            detail=(
+                                authority_tuple_detail(
+                                    check_id=(
+                                        result_proposal
+                                        .check_id
+                                    ),
+                                    execution_id=(
+                                        result_proposal
+                                        .execution_id
+                                    ),
+                                    audit_cycle=(
+                                        audit_cycle
+                                    ),
+                                    requirement_id=(
+                                        requirement_id
+                                    ),
+                                    requirement_revision_id=(
+                                        context
+                                        .requirement_revision_id
+                                    ),
+                                    project_snapshot_id=(
+                                        context
+                                        .project_snapshot_id
+                                    ),
+                                )
+                            ),
+                        )
+                    )
+
+            else:
+                issues.extend(
+                    _preflight_existing_evidence(
+                        task_directory=(
+                            task_directory
+                        ),
+                        audit_cycle=(
+                            audit_cycle
+                        ),
+                        check_id=(
+                            result_proposal.check_id
+                        ),
+                        requirement_id=(
+                            requirement_id
+                        ),
+                        requirement_revision_id=(
+                            context
+                            .requirement_revision_id
+                        ),
+                        project_snapshot_id=(
+                            context
+                            .project_snapshot_id
+                        ),
+                        expected_execution_id=(
+                            None
+                        ),
+                        require_static_only=(
+                            True
+                        ),
+                        evidence_ids=(
+                            result_proposal
+                            .evidence_ids
+                        ),
+                        action_index=index,
+                    )
                 )
-            )
         else:
             issues.extend(
                 _preflight_existing_evidence(

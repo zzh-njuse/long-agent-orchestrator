@@ -5,7 +5,11 @@ Phase B keeps its established ownership split:
     MODEL OWNS SEMANTICS
         observations / check results / execution requests, plus
         selection of existing Controller-provided CHK/EVID/EXEC
-        identities.
+        identities — except that the concrete Evidence identities of
+        an execution-bound Check Result are Controller-accounted
+        (``phase_b_execution_evidence``); the model's semantic
+        ``evidence_ids`` selection applies only to static-only
+        Results.
 
     CONTROLLER OWNS PROTOCOL REPRESENTATION AND RUNTIME AUTHORITY
         CHK/EVID/EXEC/PBTXN identity minting, preflight, transaction

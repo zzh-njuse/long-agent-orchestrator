@@ -9,6 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 import long_agent_orchestrator.phase_b_transaction as transaction
+from long_agent_orchestrator.evidence_store import (
+    persist_evidence,
+)
 from long_agent_orchestrator.phase_b_ingestion import (
     PhaseBPreflightResult,
     ResolvedPhaseBCheckResultProposal,
@@ -2739,6 +2742,35 @@ def test_executed_result_persistence_derives_check_execution_from_exec(
         )
     )
 
+    # Controller-committed current-cycle Evidence bound to the EXEC:
+    # the authoritative Result identities are resolved from this store,
+    # not from the model's echo.
+    persist_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        requirement_id="REQ-001",
+        requirement_revision_id=(
+            "REQREV-000001"
+        ),
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        producer="task_auditor",
+        evidence_type=(
+            "runtime_interaction"
+        ),
+        result="supports",
+        created_at=(
+            "2026-08-04T10:00:00+00:00"
+        ),
+        summary=(
+            "Observed controlled behavior."
+        ),
+        source_execution_id=(
+            "EXEC-000001"
+        ),
+    )
+
     turn = parse_candidate_phase_b_turn(
         {
             "schema_version": 1,
@@ -2756,9 +2788,6 @@ def test_executed_result_persistence_derives_check_execution_from_exec(
                         "EXEC-000001"
                     ),
                     "outcome": "supports",
-                    "evidence_ids": [
-                        "EVID-000001"
-                    ],
                 }
             ],
             "phase_complete": False,
@@ -2887,6 +2916,15 @@ def test_executed_result_persistence_derives_check_execution_from_exec(
         == "2026-08-04T10:01:00+00:00"
     )
 
+    assert (
+        captured[
+            "evidence_ids"
+        ]
+        == (
+            "EVID-000001",
+        )
+    )
+
 
 def test_executed_result_semantic_recovery_requires_same_exec_identity(
     monkeypatch: pytest.MonkeyPatch,
@@ -2897,6 +2935,32 @@ def test_executed_result_semantic_recovery_requires_same_exec_identity(
             monkeypatch,
             tmp_path,
         )
+    )
+
+    persist_evidence(
+        task_directory=task,
+        audit_cycle=1,
+        requirement_id="REQ-001",
+        requirement_revision_id=(
+            "REQREV-000001"
+        ),
+        project_snapshot_id=(
+            "SNAP-000001"
+        ),
+        producer="task_auditor",
+        evidence_type=(
+            "runtime_interaction"
+        ),
+        result="supports",
+        created_at=(
+            "2026-08-04T10:00:00+00:00"
+        ),
+        summary=(
+            "Observed controlled behavior."
+        ),
+        source_execution_id=(
+            "EXEC-000001"
+        ),
     )
 
     turn = parse_candidate_phase_b_turn(
@@ -2916,9 +2980,6 @@ def test_executed_result_semantic_recovery_requires_same_exec_identity(
                         "EXEC-000001"
                     ),
                     "outcome": "supports",
-                    "evidence_ids": [
-                        "EVID-000001"
-                    ],
                 }
             ],
             "phase_complete": False,

@@ -89,6 +89,11 @@ from long_agent_orchestrator.phase_b_check_registry import (
     persist_reserved_phase_b_added_check,
     phase_b_added_check_path,
 )
+from long_agent_orchestrator.phase_b_execution_evidence import (
+    PhaseBExecutionEvidenceResolutionError,
+    authoritative_result_evidence_ids,
+    canonical_result_candidate_payload,
+)
 from long_agent_orchestrator.phase_b_ingestion import (
     PhaseBPreflightResult,
 )
@@ -1533,6 +1538,8 @@ def _build_planned_writes(
     plan: AuditPlanDocument,
     audit_cycle: int,
     expected_task_id: str,
+    requirement_revision_id: str,
+    project_snapshot_id: str,
     turn: CandidatePhaseBTurn,
     preflight: PhaseBPreflightResult,
 ) -> tuple[
@@ -1704,6 +1711,47 @@ def _build_planned_writes(
             resolved_result.candidate
         )
 
+        # The digest binds the semantic payload the Controller will
+        # persist, not the raw model echo: an execution-bound Result's
+        # evidence_ids are Controller-accounted here, so a stale or
+        # fabricated model echo can never be frozen into durable intent.
+        try:
+            result_payload = (
+                canonical_result_candidate_payload(
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    proposal=(
+                        result_proposal
+                    ),
+                    requirement_id=(
+                        resolved_result
+                        .requirement_id
+                    ),
+                    requirement_revision_id=(
+                        requirement_revision_id
+                    ),
+                    project_snapshot_id=(
+                        project_snapshot_id
+                    ),
+                )
+            )
+        except (
+            PhaseBExecutionEvidenceResolutionError
+        ) as exc:
+            raise (
+                PhaseBTransactionIntegrityError(
+                    "cannot reserve an "
+                    "execution-bound Check Result "
+                    "write with no eligible "
+                    "current-cycle Evidence: "
+                    f"{exc}"
+                )
+            ) from exc
+
         writes.append(
             PhaseBPlannedWrite(
                 operation_index=(
@@ -1729,9 +1777,7 @@ def _build_planned_writes(
                 ),
                 candidate_payload_digest=(
                     _canonical_digest(
-                        result_proposal.model_dump(
-                            mode="json"
-                        )
+                        result_payload
                     )
                 ),
             )
@@ -1980,6 +2026,14 @@ def create_phase_b_transaction_intent(
                     ),
                     expected_task_id=(
                         expected_task_id
+                    ),
+                    requirement_revision_id=(
+                        context
+                        .requirement_revision_id
+                    ),
+                    project_snapshot_id=(
+                        context
+                        .project_snapshot_id
                     ),
                     turn=turn,
                     preflight=preflight,
@@ -2710,6 +2764,7 @@ def _assert_execution_workspace_recoverable(
 
 def _validate_planned_write_candidate_binding(
     *,
+    task_directory: Path,
     intent: PhaseBTransactionIntent,
     write: PhaseBPlannedWrite,
 ) -> None:
@@ -2758,7 +2813,10 @@ def _validate_planned_write_candidate_binding(
                 "does not match candidate action"
             )
 
-        payload = (
+        payload: dict[
+            str,
+            object,
+        ] = (
             added_proposal.model_dump(
                 mode="json"
             )
@@ -2837,11 +2895,45 @@ def _validate_planned_write_candidate_binding(
                 "does not match candidate action"
             )
 
-        payload = (
-            result_proposal.model_dump(
-                mode="json"
+        # Same Controller accounting the intent was built with: an
+        # execution-bound Result's evidence_ids resolve from current
+        # Controller-owned state, never from the stored model echo.
+        try:
+            payload = (
+                canonical_result_candidate_payload(
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        intent.audit_cycle
+                    ),
+                    proposal=(
+                        result_proposal
+                    ),
+                    requirement_id=(
+                        write.requirement_id
+                    ),
+                    requirement_revision_id=(
+                        intent
+                        .requirement_revision_id
+                    ),
+                    project_snapshot_id=(
+                        intent
+                        .project_snapshot_id
+                    ),
+                )
             )
-        )
+        except (
+            PhaseBExecutionEvidenceResolutionError
+        ) as exc:
+            raise (
+                PhaseBTransactionIntegrityError(
+                    "cannot reconcile an "
+                    "execution-bound Check Result "
+                    "with no eligible current-cycle "
+                    f"Evidence: {exc}"
+                )
+            ) from exc
 
     actual_digest = (
         _canonical_digest(
@@ -3043,6 +3135,47 @@ def _persist_missing_planned_write(
         ]
     )
 
+    # Controller-owned Evidence accounting: an execution-bound Result
+    # persists the identities resolved from current Controller state, so
+    # the stored model echo (legacy or stale) never becomes authoritative.
+    # Static-only Results keep the Auditor's semantic selection verbatim.
+    try:
+        authoritative_evidence_ids = (
+            authoritative_result_evidence_ids(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=(
+                    audit_cycle
+                ),
+                proposal=(
+                    result_proposal
+                ),
+                requirement_id=(
+                    write.requirement_id
+                ),
+                requirement_revision_id=(
+                    intent
+                    .requirement_revision_id
+                ),
+                project_snapshot_id=(
+                    intent
+                    .project_snapshot_id
+                ),
+            )
+        )
+    except (
+        PhaseBExecutionEvidenceResolutionError
+    ) as exc:
+        raise (
+            PhaseBTransactionIntegrityError(
+                "cannot persist an "
+                "execution-bound Check Result "
+                "with no eligible current-cycle "
+                f"Evidence: {exc}"
+            )
+        ) from exc
+
     check_execution: (
         CheckExecution | None
     ) = None
@@ -3153,7 +3286,7 @@ def _persist_missing_planned_write(
             result_proposal.outcome
         ),
         evidence_ids=(
-            result_proposal.evidence_ids
+            authoritative_evidence_ids
         ),
     )
 
@@ -3217,6 +3350,9 @@ def reconcile_phase_b_transaction(
         intent.planned_writes
     ):
         _validate_planned_write_candidate_binding(
+            task_directory=(
+                task_directory
+            ),
             intent=intent,
             write=write,
         )
