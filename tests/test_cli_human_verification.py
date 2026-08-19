@@ -204,7 +204,7 @@ def test_autonomous_verify_persists_exact_hvrq_response(
     )
 
 
-def test_autonomous_verify_requires_exact_requirement_set(
+def test_autonomous_verify_rejects_unknown_requirement(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -248,13 +248,16 @@ def test_autonomous_verify_requires_exact_requirement_set(
 
     with pytest.raises(
         ValueError,
-        match="cover exactly",
+        match="unknown",
     ):
         cli._run_autonomous_verify(
             _arguments(
                 tmp_path,
                 decisions=[
-                    "REQ-001=verified",
+                    "REQ-NOPE=verified",
+                ],
+                summaries=[
+                    "REQ-NOPE=Accepted",
                 ],
             )
         )

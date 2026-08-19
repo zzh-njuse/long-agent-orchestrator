@@ -4,15 +4,21 @@ Durable ordering:
 
     immutable HVRQ
         ->
-    immutable response.json
+    cumulative response.json
         ->
     Human Evidence
         ->
     mutable Requirement State
         ->
-    immutable commit.json
+    cumulative commit.json
 
-The immutable response is the transaction intent.
+The cumulative response is the transaction intent. Human Verification is
+incremental: each application processes the decided subset so far and is
+idempotent for already-applied decisions.
+
+Deferred decisions create neither Human Evidence nor Requirement State
+mutation: the durable deferral record lives in the response/submission
+ledger, and the Requirement remains unresolved (pending).
 
 If the process crashes after some Evidence is persisted, replay discovers and
 strictly reuses the Evidence already bound to that HVRQ. Requirement State is
@@ -252,7 +258,10 @@ class HumanVerificationApplicationResult:
 
     requirement_state: RequirementStateDocument
 
-    commit: HumanVerificationApplicationDocument
+    commit: (
+        HumanVerificationApplicationDocument
+        | None
+    )
 
     requirement_state_changed: bool
 
@@ -354,7 +363,15 @@ def _expected_result(
     if status == "verified":
         return "supports"
 
-    return "contradicts"
+    if status == "rejected":
+        return "contradicts"
+
+    raise (
+        HumanVerificationApplicationContextError(
+            "deferred decisions must "
+            "not create Human Evidence"
+        )
+    )
 
 
 def _evidence_details(
@@ -480,6 +497,15 @@ def _ensure_human_evidence(
     for item in (
         response.responses
     ):
+        if (
+            item.status
+            == "deferred"
+        ):
+            # Deferred decisions are durable records of an intentional
+            # postponement. They create neither positive nor negative
+            # Human Evidence.
+            continue
+
         existing = (
             _matching_human_evidence(
                 task_directory=(
@@ -587,6 +613,15 @@ def _apply_requirement_state(
     for item in (
         response.responses
     ):
+        if (
+            item.status
+            == "deferred"
+        ):
+            # A deferral intentionally leaves the Requirement
+            # unresolved: human_status stays pending, so the Verified
+            # Gate stays pending and no Repair is triggered.
+            continue
+
         entry = (
             current.requirements.get(
                 item.requirement_id
@@ -700,48 +735,62 @@ def _build_commit(
     ],
     applied_at: str,
 ) -> HumanVerificationApplicationDocument:
-    evidence_by_requirement = {
-        item.requirement_id: item
-        for item in evidence
+    status_by_requirement = {
+        item.requirement_id: (
+            item.status
+        )
+        for item in (
+            response.responses
+        )
     }
 
     requirements: list[
         HumanVerificationAppliedRequirement
     ] = []
 
-    for response_item in (
-        response.responses
-    ):
-        evidence_item = (
-            evidence_by_requirement.get(
-                response_item
+    for evidence_item in evidence:
+        status = (
+            status_by_requirement.get(
+                evidence_item
                 .requirement_id
             )
         )
 
-        if evidence_item is None:
+        if (
+            status is None
+            or status == "deferred"
+        ):
             raise (
                 HumanVerificationApplicationContextError(
-                    "missing Human Evidence for "
-                    f"{response_item.requirement_id}"
+                    "Human Evidence is not "
+                    "backed by a verified/"
+                    "rejected response "
+                    "decision: "
+                    f"{evidence_item.requirement_id}"
                 )
             )
 
         requirements.append(
             HumanVerificationAppliedRequirement(
                 requirement_id=(
-                    response_item
+                    evidence_item
                     .requirement_id
                 ),
-                status=(
-                    response_item.status
-                ),
+                status=status,
                 evidence_id=(
                     evidence_item
                     .evidence_id
                 ),
             )
         )
+
+    requirements.sort(
+        key=(
+            lambda item: (
+                item.requirement_id
+            )
+        )
+    )
 
     try:
         return (
@@ -820,40 +869,48 @@ def _validate_commit_against_runtime(
         for item in evidence
     }
 
-    expected_requirements = tuple(
-        (
-            item.requirement_id,
-            item.status,
-            evidence_by_requirement[
-                item.requirement_id
-            ],
+    status_by_requirement = {
+        item.requirement_id: (
+            item.status
         )
         for item in (
             response.responses
         )
-    )
+        if item.status != "deferred"
+    }
 
-    actual_requirements = tuple(
-        (
-            item.requirement_id,
-            item.status,
-            item.evidence_id,
-        )
-        for item in (
-            commit.requirements
-        )
-    )
-
-    if (
-        actual_requirements
-        != expected_requirements
-    ):
-        raise (
-            HumanVerificationApplicationConflictError(
-                "Human Verification commit "
-                "does not match response/Evidence"
+    # Every committed entry must still be backed by exactly the current
+    # Evidence and a matching non-deferred response decision. The commit
+    # may lag behind newer incremental decisions; it must never diverge.
+    for item in commit.requirements:
+        expected_evidence_id = (
+            evidence_by_requirement.get(
+                item.requirement_id
             )
         )
+
+        expected_status = (
+            status_by_requirement.get(
+                item.requirement_id
+            )
+        )
+
+        if (
+            expected_evidence_id
+            is None
+            or expected_status
+            is None
+            or item.status
+            != expected_status
+            or item.evidence_id
+            != expected_evidence_id
+        ):
+            raise (
+                HumanVerificationApplicationConflictError(
+                    "Human Verification commit "
+                    "does not match response/Evidence"
+                )
+            )
 
 
 def apply_human_verification_response(
@@ -935,6 +992,28 @@ def apply_human_verification_response(
         )
     )
 
+    desired: (
+        HumanVerificationApplicationDocument
+        | None
+    ) = None
+
+    if evidence:
+        applied_at = (
+            now_fn()
+            if now_fn is not None
+            else datetime.now(
+                UTC
+            ).isoformat()
+        )
+
+        desired = _build_commit(
+            response=response,
+            evidence=evidence,
+            applied_at=(
+                applied_at
+            ),
+        )
+
     if target.exists():
         commit = (
             load_human_verification_application(
@@ -956,6 +1035,65 @@ def apply_human_verification_response(
             evidence=evidence,
         )
 
+        if (
+            desired is not None
+            and (
+                commit.requirements
+                != (
+                    desired
+                    .requirements
+                )
+            )
+        ):
+            # Extend the cumulative commit with decisions applied by
+            # newer incremental submissions. Existing committed entries
+            # were just strictly revalidated above.
+            atomic_write_json(
+                target,
+                desired.model_dump(
+                    mode="json"
+                ),
+            )
+
+            persisted = (
+                load_human_verification_application(
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        audit_cycle
+                    ),
+                    expected_task_id=(
+                        expected_task_id
+                    ),
+                )
+            )
+
+            _validate_commit_against_runtime(
+                commit=(
+                    persisted
+                ),
+                response=response,
+                evidence=evidence,
+            )
+
+            return (
+                HumanVerificationApplicationResult(
+                    response=response,
+                    evidence=evidence,
+                    requirement_state=(
+                        requirement_state
+                    ),
+                    commit=(
+                        persisted
+                    ),
+                    requirement_state_changed=(
+                        state_changed
+                    ),
+                    commit_created=True,
+                )
+            )
+
         return (
             HumanVerificationApplicationResult(
                 response=response,
@@ -971,25 +1109,27 @@ def apply_human_verification_response(
             )
         )
 
-    applied_at = (
-        now_fn()
-        if now_fn is not None
-        else datetime.now(
-            UTC
-        ).isoformat()
-    )
-
-    commit = _build_commit(
-        response=response,
-        evidence=evidence,
-        applied_at=(
-            applied_at
-        ),
-    )
+    if desired is None:
+        # Deferred-only decisions create no Human Evidence, so there is
+        # nothing evidential to commit yet.
+        return (
+            HumanVerificationApplicationResult(
+                response=response,
+                evidence=evidence,
+                requirement_state=(
+                    requirement_state
+                ),
+                commit=None,
+                requirement_state_changed=(
+                    state_changed
+                ),
+                commit_created=False,
+            )
+        )
 
     atomic_write_json(
         target,
-        commit.model_dump(
+        desired.model_dump(
             mode="json"
         ),
     )

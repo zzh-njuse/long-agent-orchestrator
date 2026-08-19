@@ -73,13 +73,20 @@ class RequirementVerificationResolution:
     ``action`` semantics:
 
     ``waiting``
-        A legal Requirement Verification wait with no Human Verification
-        Response yet. The state stays ``waiting_input``; it is never
+        A legal Requirement Verification wait that cannot conclude yet:
+        either no Human Verification decision exists, or incremental
+        partial submissions (verified/deferred) leave Requirements
+        unresolved without any rejection. Partial progress is durably
+        applied by the waiting handler, and the state stays
+        ``waiting_input`` on the same exact Audit Cycle; it is never
         corrupted, blocked, auto-answered, or skipped.
 
     ``resolved``
-        An immutable Human Verification Response existed and was applied
-        (Human Evidence persisted, Requirement State updated). The state is
+        The Human Verification Response concluded the HVRQ — either one
+        real rejection (the human is never forced to answer sibling
+        Requirements) or every requested Requirement verified across one
+        or more incremental submissions. The response was applied (Human
+        Evidence persisted, Requirement State updated). The state is
         transitioned back to the re-audit seam (``paused`` +
         ``plan_exhausted``), exactly like the continuous graph.
 
@@ -155,9 +162,11 @@ def resolve_requirement_verification_waiting(
         )
 
     if not human_result.should_continue:
-        # No Human Verification Response yet. Keep the legal waiting state
-        # exactly as it is: no corrupted verdict, no blocked verdict, no
-        # fabricated human answer, no automatic Development continuation.
+        # The HVRQ is not concluded yet (no decision, or only partial
+        # verified/deferred progress with unresolved Requirements and no
+        # rejection). Keep the legal waiting state exactly as it is: no
+        # corrupted verdict, no blocked verdict, no fabricated human
+        # answer, no automatic Development continuation.
         return RequirementVerificationResolution(
             action="waiting",
             state=working,

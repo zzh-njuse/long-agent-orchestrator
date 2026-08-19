@@ -136,6 +136,8 @@ from long_agent_orchestrator.human_verification_response import (
     HumanVerificationResponseStatus,
     human_verification_response_path,
     load_human_verification_response,
+    load_human_verification_submissions,
+    merged_submission_entries,
     persist_human_verification_response,
 )
 from long_agent_orchestrator.human_verification_runtime import (
@@ -733,6 +735,133 @@ def _recovery_attempts_display(
     return 0
 
 
+def _human_verification_progress(
+    task_directory: Path,
+    *,
+    cycle: int,
+    task_id: str,
+) -> dict[str, object] | None:
+    """Best-effort incremental Human Verification progress.
+
+    Pure observability: strictly read-only (no self-healing writes), and
+    any artifact problem returns None instead of failing the status
+    command.
+    """
+
+    try:
+        request = (
+            load_human_verification_request(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=(
+                    cycle
+                ),
+                expected_task_id=(
+                    task_id
+                ),
+            )
+        )
+
+        submissions = (
+            load_human_verification_submissions(
+                task_directory=(
+                    task_directory
+                ),
+                audit_cycle=(
+                    cycle
+                ),
+                expected_task_id=(
+                    task_id
+                ),
+            )
+        )
+
+        if submissions:
+            entries = (
+                merged_submission_entries(
+                    submissions
+                )
+            )
+        elif (
+            human_verification_response_path(
+                task_directory,
+                audit_cycle=(
+                    cycle
+                ),
+            ).is_file()
+        ):
+            entries = (
+                load_human_verification_response(
+                    task_directory=(
+                        task_directory
+                    ),
+                    audit_cycle=(
+                        cycle
+                    ),
+                    expected_task_id=(
+                        task_id
+                    ),
+                ).responses
+            )
+        else:
+            entries = ()
+    except (
+        RuntimeError,
+        ValueError,
+        OSError,
+    ):
+        return None
+
+    decided: dict[
+        str,
+        str,
+    ] = {
+        item.requirement_id: (
+            item.status
+        )
+        for item in entries
+    }
+
+    expected_ids = frozenset(
+        item.requirement_id
+        for item in (
+            request.requirements
+        )
+    )
+
+    return {
+        "request_id": (
+            request.request_id
+        ),
+        "verified": sum(
+            1
+            for status in (
+                decided.values()
+            )
+            if status == "verified"
+        ),
+        "rejected": sum(
+            1
+            for status in (
+                decided.values()
+            )
+            if status == "rejected"
+        ),
+        "deferred": sum(
+            1
+            for status in (
+                decided.values()
+            )
+            if status == "deferred"
+        ),
+        "pending": len(
+            expected_ids
+            - decided.keys()
+        ),
+    }
+
+
 def _print_autonomous_outcome(
     state: AutonomousState,
     *,
@@ -745,6 +874,7 @@ def _print_autonomous_outcome(
     额外显示人工决策等待信息。
     当状态为 waiting_input 时也显示决策等待信息。
     当状态为 human_required 时显示结构化 reason（权威）与 detail。
+    当等待 requirement_verification 时显示增量 Human Verification 进度。
     """
     # 读取 pending 信息
     pending = None
@@ -756,6 +886,30 @@ def _print_autonomous_outcome(
         task_directory,
     )
 
+    human_verification = None
+    if (
+        task_directory is not None
+        and state.status
+        == "waiting_input"
+        and state.pending_input_type
+        == "requirement_verification"
+        and state
+        .pending_human_verification_cycle
+        is not None
+    ):
+        human_verification = (
+            _human_verification_progress(
+                task_directory,
+                cycle=(
+                    state
+                    .pending_human_verification_cycle
+                ),
+                task_id=(
+                    state.task_id
+                ),
+            )
+        )
+
     if json_output:
         payload = state.model_dump(mode="json")
         payload["health"] = _autonomous_health(state)
@@ -763,6 +917,10 @@ def _print_autonomous_outcome(
         payload["active_runtime_seconds"] = _active_call_runtime_seconds(state)
         if repair_round_used is not None:
             payload["current_repair_round"] = repair_round_used
+        if human_verification is not None:
+            payload["human_verification"] = (
+                human_verification
+            )
         if pending is not None:
             payload["waiting_for_input"] = True
             payload["waiting_input_type"] = pending.input_type
@@ -893,6 +1051,30 @@ def _print_autonomous_outcome(
         print(f"Fallback: {pending.fallback}")
         print(f"Deadline: {pending.deadline or '-'}")
         print(f"Request ID: {pending.request_id}")
+
+    # 增量 Human Verification 进度
+    if human_verification is not None:
+        print("Human Verification:")
+        print(
+            "Request: "
+            f"{human_verification['request_id']}"
+        )
+        print(
+            "Verified: "
+            f"{human_verification['verified']}"
+        )
+        print(
+            "Rejected: "
+            f"{human_verification['rejected']}"
+        )
+        print(
+            "Deferred: "
+            f"{human_verification['deferred']}"
+        )
+        print(
+            "Pending: "
+            f"{human_verification['pending']}"
+        )
 
     # 决策来源
     if state.last_decision_source is not None:
@@ -4363,16 +4545,91 @@ def _parse_requirement_assignments(
     return result
 
 
+def _print_human_verification_progress(
+    response: HumanVerificationResponseDocument,
+    *,
+    expected_ids: frozenset[str],
+) -> None:
+    """Print incremental Human Verification progress for one HVRQ."""
+
+    decided: dict[
+        str,
+        str,
+    ] = {
+        item.requirement_id: (
+            item.status
+        )
+        for item in (
+            response.responses
+        )
+    }
+
+    verified = sum(
+        1
+        for status in (
+            decided.values()
+        )
+        if status == "verified"
+    )
+
+    rejected = sum(
+        1
+        for status in (
+            decided.values()
+        )
+        if status == "rejected"
+    )
+
+    deferred = sum(
+        1
+        for status in (
+            decided.values()
+        )
+        if status == "deferred"
+    )
+
+    pending = len(
+        expected_ids
+        - decided.keys()
+    )
+
+    print(
+        f"Request: "
+        f"{response.request_id}"
+    )
+
+    print(
+        f"Verified: {verified}"
+    )
+
+    print(
+        f"Rejected: {rejected}"
+    )
+
+    print(
+        f"Deferred: {deferred}"
+    )
+
+    print(
+        f"Pending: {pending}"
+    )
+
+
 def _run_autonomous_verify(
     arguments: argparse.Namespace,
 ) -> int:
-    """Submit one immutable final Human Requirement verification response.
+    """Submit one incremental Human Requirement verification response.
 
     This command is deliberately separate from autonomous-answer.
 
     It does not use pending-human-input.json, HumanResolution, DECISIONS.md,
-    or HANDOFF.md. It only creates the immutable audit-bound Human
-    Verification Response.
+    or HANDOFF.md. It only records the audit-bound Human Verification
+    submission for the active HVRQ.
+
+    The submission may decide any non-empty subset of the HVRQ
+    Requirements; omitted Requirements remain unresolved. Each submitted
+    Requirement must carry a matching --summary; summaries are never
+    required for omitted Requirements.
 
     The task-level autonomous lock serializes this write against
     autonomous-resume.
@@ -4421,6 +4678,7 @@ def _run_autonomous_verify(
     ] = {
         "verified": "verified",
         "rejected": "rejected",
+        "deferred": "deferred",
     }
 
     decisions: dict[
@@ -4441,7 +4699,8 @@ def _run_autonomous_verify(
         if status is None:
             raise ValueError(
                 "--decision status must be "
-                "'verified' or 'rejected' for "
+                "'verified', 'rejected', or "
+                f"'deferred' for "
                 f"{requirement_id}; "
                 f"got {raw_status!r}"
             )
@@ -4508,41 +4767,58 @@ def _run_autonomous_verify(
             )
         )
 
-        expected_ids = tuple(
-            sorted(
-                item.requirement_id
-                for item in (
-                    request.requirements
-                )
+        expected_ids = frozenset(
+            item.requirement_id
+            for item in (
+                request.requirements
             )
         )
 
-        decision_ids = tuple(
-            sorted(
-                decisions
-            )
+        decision_ids = frozenset(
+            decisions
         )
 
-        summary_ids = tuple(
-            sorted(
-                summaries
-            )
+        summary_ids = frozenset(
+            summaries
         )
 
-        if decision_ids != expected_ids:
+        unknown_ids = (
+            decision_ids
+            - expected_ids
+        )
+
+        if unknown_ids:
             raise ValueError(
-                "--decision must cover exactly "
-                "the HVRQ Requirement IDs; "
-                f"expected {expected_ids}, "
-                f"got {decision_ids}"
+                "--decision contains unknown "
+                "HVRQ Requirement IDs; request "
+                f"has {sorted(expected_ids)}, "
+                f"got {sorted(unknown_ids)}"
             )
 
-        if summary_ids != expected_ids:
+        missing_summaries = (
+            decision_ids
+            - summary_ids
+        )
+
+        if missing_summaries:
             raise ValueError(
-                "--summary must cover exactly "
-                "the HVRQ Requirement IDs; "
-                f"expected {expected_ids}, "
-                f"got {summary_ids}"
+                "--summary must be provided "
+                "for every submitted "
+                "Requirement; missing "
+                f"{sorted(missing_summaries)}"
+            )
+
+        extra_summaries = (
+            summary_ids
+            - decision_ids
+        )
+
+        if extra_summaries:
+            raise ValueError(
+                "--summary must not contain "
+                "Requirements without a "
+                "--decision; got "
+                f"{sorted(extra_summaries)}"
             )
 
         entries = tuple(
@@ -4562,7 +4838,9 @@ def _run_autonomous_verify(
                 ),
             )
             for requirement_id in (
-                expected_ids
+                sorted(
+                    decision_ids
+                )
             )
         )
 
@@ -4574,6 +4852,8 @@ def _run_autonomous_verify(
                 ),
             )
         )
+
+        existing = None
 
         if response_path.is_file():
             existing = (
@@ -4590,25 +4870,61 @@ def _run_autonomous_verify(
                 )
             )
 
-            if (
-                existing.request_id
-                != request.request_id
-                or existing.responses
-                != entries
-            ):
-                raise ValueError(
-                    "Human Verification Response "
-                    "is immutable and an existing "
-                    "response conflicts with this "
-                    "submission"
+        if existing is not None:
+            already_recorded = {
+                item.requirement_id: item
+                for item in (
+                    existing.responses
+                )
+            }
+
+            for entry in entries:
+                recorded = (
+                    already_recorded.get(
+                        entry
+                        .requirement_id
+                    )
                 )
 
-            print(
-                "Human verification already "
-                "submitted."
-            )
+                if recorded is None:
+                    continue
 
-            return 0
+                if (
+                    recorded.status
+                    != entry.status
+                    or recorded.summary
+                    != entry.summary
+                ):
+                    raise ValueError(
+                        "Requirement "
+                        f"{entry.requirement_id} "
+                        "already has the recorded "
+                        f"human decision "
+                        f"'{recorded.status}' "
+                        "and cannot be silently "
+                        "rewritten to "
+                        f"'{entry.status}'"
+                    )
+
+            if all(
+                entry.requirement_id
+                in already_recorded
+                for entry in entries
+            ):
+                print(
+                    "Human verification "
+                    "submission already "
+                    "recorded."
+                )
+
+                _print_human_verification_progress(
+                    existing,
+                    expected_ids=(
+                        expected_ids
+                    ),
+                )
+
+                return 0
 
         document = (
             HumanVerificationResponseDocument(
@@ -4636,15 +4952,25 @@ def _run_autonomous_verify(
             )
         )
 
-        persist_human_verification_response(
-            task_directory=(
-                task_directory
-            ),
-            document=document,
+        cumulative = (
+            persist_human_verification_response(
+                task_directory=(
+                    task_directory
+                ),
+                document=document,
+            )
         )
 
         print(
-            "Human verification submitted."
+            "Human verification submission "
+            "recorded."
+        )
+
+        _print_human_verification_progress(
+            cumulative,
+            expected_ids=(
+                expected_ids
+            ),
         )
 
         print(
@@ -5358,8 +5684,9 @@ def build_parser() -> argparse.ArgumentParser:
     autonomous_verify_parser = commands.add_parser(
         "autonomous-verify",
         help=(
-            "Submit final Human Requirement "
-            "verification for the active HVRQ"
+            "Submit Human Requirement "
+            "verification decisions for the "
+            "active HVRQ"
         ),
     )
     autonomous_verify_parser.add_argument(
@@ -5383,9 +5710,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="REQUIREMENT_ID=STATUS",
         help=(
             "Human verdict for one HVRQ "
-            "Requirement; STATUS is verified "
-            "or rejected. Repeat for every "
-            "Requirement."
+            "Requirement; STATUS is verified, "
+            "rejected, or deferred. May be "
+            "repeated for one or more "
+            "Requirements; the submission "
+            "does not have to cover the "
+            "whole HVRQ, and omitted "
+            "Requirements remain unresolved."
         ),
     )
     autonomous_verify_parser.add_argument(
@@ -5395,8 +5726,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="REQUIREMENT_ID=TEXT",
         help=(
             "Human verification summary for "
-            "one HVRQ Requirement. Repeat for "
-            "every Requirement."
+            "one Requirement included in this "
+            "submission; each submitted "
+            "--decision must have exactly one "
+            "matching --summary. Summaries "
+            "are not required for omitted "
+            "Requirements."
         ),
     )
 

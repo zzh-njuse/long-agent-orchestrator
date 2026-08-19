@@ -197,7 +197,7 @@ def test_response_persists_only_for_exact_request(
     )
 
 
-def test_response_requires_exact_requirement_set(
+def test_response_accepts_partial_subset(
     tmp_path: Path,
 ) -> None:
     task = _setup(
@@ -215,9 +215,52 @@ def test_response_requires_exact_requirement_set(
         )
     )
 
+    persisted = (
+        persist_human_verification_response(
+            task_directory=task,
+            document=document,
+        )
+    )
+
+    assert tuple(
+        item.requirement_id
+        for item in (
+            persisted.responses
+        )
+    ) == (
+        "REQ-HYBRID",
+    )
+
+
+def test_response_rejects_unknown_requirement(
+    tmp_path: Path,
+) -> None:
+    task = _setup(
+        tmp_path
+    )
+
+    document = (
+        _response().model_copy(
+            update={
+                "responses": (
+                    HumanVerificationResponseEntry(
+                        requirement_id=(
+                            "REQ-UNKNOWN"
+                        ),
+                        status="verified",
+                        summary=(
+                            "Not part of "
+                            "this HVRQ."
+                        ),
+                    ),
+                )
+            }
+        )
+    )
+
     with pytest.raises(
         HumanVerificationResponseContextError,
-        match="exactly",
+        match="unknown",
     ):
         persist_human_verification_response(
             task_directory=task,
@@ -225,7 +268,41 @@ def test_response_requires_exact_requirement_set(
         )
 
 
-def test_response_is_immutable(
+def test_response_identical_retry_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    task = _setup(
+        tmp_path
+    )
+
+    first = (
+        persist_human_verification_response(
+            task_directory=task,
+            document=_response(),
+        )
+    )
+
+    retry = (
+        _response().model_copy(
+            update={
+                "created_at": (
+                    "2026-08-05T10:00:00+00:00"
+                )
+            }
+        )
+    )
+
+    second = (
+        persist_human_verification_response(
+            task_directory=task,
+            document=retry,
+        )
+    )
+
+    assert second == first
+
+
+def test_response_conflicting_decision_fails_closed(
     tmp_path: Path,
 ) -> None:
     task = _setup(
@@ -237,11 +314,21 @@ def test_response_is_immutable(
         document=_response(),
     )
 
-    changed = (
+    conflict = (
         _response().model_copy(
             update={
-                "created_at": (
-                    "2026-08-05T10:00:00+00:00"
+                "responses": (
+                    HumanVerificationResponseEntry(
+                        requirement_id=(
+                            "REQ-MANUAL"
+                        ),
+                        status="rejected",
+                        summary=(
+                            "Attempted "
+                            "silent authority "
+                            "rewrite."
+                        ),
+                    ),
                 )
             }
         )
@@ -249,11 +336,14 @@ def test_response_is_immutable(
 
     with pytest.raises(
         HumanVerificationResponseConflictError,
-        match="conflicts",
+        match=(
+            "cannot be "
+            "silently rewritten"
+        ),
     ):
         persist_human_verification_response(
             task_directory=task,
-            document=changed,
+            document=conflict,
         )
 
 

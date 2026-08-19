@@ -4905,12 +4905,39 @@ It is bound to the exact:
 - Project Snapshot;
 - requested Requirement set.
 
-Every requested Requirement receives exactly one explicit human status:
+Human Verification is incremental. One submission may decide any non-empty
+subset of the requested Requirements; omitted Requirements remain unresolved
+(pending). Later submissions may decide further Requirements for the same
+HVRQ until it is concluded by:
+
+- one real rejection (the human is never forced to answer sibling
+  Requirements before the Repair path may proceed); or
+- every requested Requirement being verified across one or more
+  submissions.
+
+Every decided Requirement receives exactly one explicit human status:
 
     verified
     rejected
+    deferred
 
-The response is immutable and exact retries are idempotent.
+`deferred` records an intentional postponement. It creates no Human
+Evidence, never mutates `human_status` (the Requirement stays pending), does
+not satisfy the Verified Gate, and never triggers Repair by itself.
+
+History is append-only under the Audit Cycle:
+
+    audit/cycle-NNN/human-verification/submissions/submission-000001.json
+    ...
+
+Each ledger file records exactly one human submission.
+`response.json` is the cumulative materialized view of the decided subset;
+it only ever grows by adding new Requirement decisions.
+
+An already-decided Requirement can never be silently rewritten: identical
+re-submissions are idempotent, conflicting re-submissions
+(verified -> rejected, rejected -> verified, deferred -> verified,
+verified -> deferred, ...) fail closed.
 
 Human Evidence reuses the existing Evidence Store instead of introducing a
 parallel evidence system.
@@ -4935,15 +4962,26 @@ verification status.
 
 Application ordering is:
 
-    response.json
+    response.json (cumulative decided subset)
         ↓
-    Human Evidence
+    Human Evidence (verified/rejected only)
         ↓
-    Requirement State
+    Requirement State (verified/rejected only)
         ↓
-    commit.json
+    commit.json (cumulative evidenced applications)
 
 This ordering is crash-recoverable.
+
+The ledger is written before response.json, so a crash between the two
+writes is repaired by re-materializing response.json from the ledger.
+
+Because application is incremental and idempotent, a partial
+verified/deferred submission applies its Human Evidence and Requirement
+State updates durably while the task legally remains
+
+    status = waiting_input
+    pending_input_type = requirement_verification
+    pending_human_verification_cycle = same exact cycle
 
 If the process crashes after one or more Human Evidence records are written,
 replay discovers and strictly reuses the existing Evidence associated with the
@@ -4963,7 +5001,11 @@ Therefore:
     rejected
         → final_status = blocked
 
-The application commit records the exact Requirement-to-Evidence mapping.
+The application commit records the exact Requirement-to-Evidence mapping
+for every verified/rejected decision applied so far; deferred decisions
+never appear in it because they create no Evidence. Like response.json,
+the cumulative commit only ever grows: existing entries are strictly
+revalidated and never rewritten.
 
 The Human Verification response layer does not:
 
