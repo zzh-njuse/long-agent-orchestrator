@@ -14,7 +14,8 @@ Instead, this module mechanically constrains candidate verdicts against:
 - Preconditions used by considered Checks;
 - Verification Constraints;
 - the executed challenge obligation;
-- contradictory Evidence;
+- contradictory Evidence inside the automatic audit
+  authority window;
 - material uncertainty.
 
 This phase constructs an authoritative ``AuditResultDocument`` in memory only.
@@ -44,6 +45,9 @@ from pydantic import (
 
 from long_agent_orchestrator.audit_plan import (
     _allowed_clause_sets as _audit_plan_allowed_clause_sets,
+)
+from long_agent_orchestrator.evidence_store import (
+    EvidenceDocument,
 )
 from long_agent_orchestrator.phase_b_audit_context import (
     PhaseBAuditContext,
@@ -933,6 +937,35 @@ def _authoritative_clause_sets(
     )
 
 
+def _within_automatic_audit_authority(
+    item: EvidenceDocument,
+) -> bool:
+    """Whether one Evidence item is the automatic Audit Result's to resolve.
+
+    The ``unresolved_contradictory_evidence`` invariant holds a verified
+    verdict responsible only for contradictory Evidence that existed inside
+    the automatic audit authority window: Evidence produced by the automated
+    audit itself (Development Agent, external verifier, or Task Auditor).
+
+    Human Verification Evidence (``producer == "human"``) is created only by
+    the Human Verification application seam, which runs strictly after the
+    HVRQ was issued — that is, after the automatic Audit Result for the same
+    Audit Cycle was already finalized. A finalized Audit Result can never
+    have excluded or resolved it, so requiring that would misclassify an
+    expected post-audit authority transition as an Auditor protocol failure.
+
+    Rejected Human Evidence belongs to the Human Verification -> Requirement
+    State -> Repair seam instead: Requirement State records the rejection as
+    blocking, the Verified Gate turns that into ``repair_required``, and the
+    existing Repair authority (bounded by the durable repair budget) handles
+    it. Every other producer remains inside the fail-closed invariant.
+    """
+    return (
+        item.producer
+        != "human"
+    )
+
+
 def validate_candidate_audit_result(
     *,
     context: PhaseBAuditContext,
@@ -1685,6 +1718,11 @@ def validate_candidate_audit_result(
                     exclusion.evidence_id
                 )
 
+        # Authority window of the unresolved-contradiction invariant: only
+        # Evidence produced inside the automatic audit. Post-audit Human
+        # Verification Evidence is excluded here and judged by Requirement
+        # State / the Verified Gate instead (see
+        # ``_within_automatic_audit_authority``).
         current_requirement_evidence = tuple(
             item
             for item in evidence.values()
@@ -1697,6 +1735,9 @@ def validate_candidate_audit_result(
                 == expected_snapshot
                 and item.audit_cycle
                 == expected_cycle
+                and _within_automatic_audit_authority(
+                    item
+                )
             )
         )
 
