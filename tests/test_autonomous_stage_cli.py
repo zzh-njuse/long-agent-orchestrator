@@ -29,6 +29,7 @@ from long_agent_orchestrator.handoff_docs import (
     load_stage_snapshot,
 )
 from long_agent_orchestrator.verification import (
+    load_verification_preflight_failure,
     load_verification_result,
 )
 from long_agent_orchestrator.verification import (
@@ -3866,10 +3867,6 @@ JSON
             "setup_error",
             "definitely-missing-verification-command",
         ),
-        (
-            "rejected",
-            "git reset --hard",
-        ),
     ],
 )
 def test_verification_infrastructure_failure_does_not_auto_retry(
@@ -4032,6 +4029,168 @@ JSON
     stage = persisted_plan["stages"][0]
     assert stage["status"] == "pending"
     assert stage["attempts"] == 1
+
+
+def test_verification_preflight_rejection_blocks_execution(
+    tmp_path: Path,
+) -> None:
+    """预检拒绝的验证命令绝不能进入执行，也不能变成产品验证失败。
+
+    命令策略违规（例如 Shell 管道）在执行开始前是可确定性判定的：
+    预检必须拦截它，不执行任何验证命令，不写 verification-result.json，
+    只留下结构化预检失败记录。
+    """
+
+    repository_path = tmp_path / "repo"
+    _initialize_repository(repository_path)
+
+    state_root = tmp_path / "state"
+    call_count_file = tmp_path / "preflight-calls.txt"
+    verification_command = (
+        "grep -n '^### ' docs/agent/DECISIONS.md | tail -1"
+    )
+
+    plan = {
+        "schema_version": 1,
+        "task_id": "verification-preflight",
+        "objective": "Reject invalid verification definitions pre-execution.",
+        "revision": 1,
+        "stages": [
+            {
+                "stage_id": "stage-001",
+                "title": "Preflight rejection",
+                "objective": "Stop before executing a policy-violating command.",
+                "dependencies": [],
+                "acceptance_criteria": [
+                    "Preflight failures stay visible.",
+                ],
+                "verification_commands": [verification_command],
+                "max_attempts": 3,
+            }
+        ],
+    }
+
+    result_writer = stage_result_write_bash(
+        outcome="stage_complete",
+        stage_number="PARSED",
+    )
+
+    script = tmp_path / "fake_preflight.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+if [ ! -f "{call_count_file}" ]; then
+    echo 0 > "{call_count_file}"
+fi
+
+COUNT=$(($(cat "{call_count_file}") + 1))
+echo "$COUNT" > "{call_count_file}"
+
+mkdir -p docs/agent
+
+cat > docs/agent/PLAN.json <<'PLAN'
+{json.dumps(plan)}
+PLAN
+
+cat > docs/agent/HANDOFF.md <<HANDOFF
+# Handoff
+
+## Overall progress
+Preflight rejection attempt $COUNT completed.
+
+## Completed this stage
+Produced a structured stage result.
+
+## Current architecture
+Minimal preflight-rejection fixture.
+
+## Verification
+Blocked by verification preflight before execution.
+
+## Known issues
+The verification command violates command policy.
+
+## Next actions
+Fix the verification definition via PLAN revision.
+
+## Human decision
+Question: None
+Recommendation: None
+Fallback: None
+
+---
+_Updated: 2026-08-20T00:00:00+00:00_
+HANDOFF
+
+{result_writer}
+
+cat <<JSON
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "verification-preflight-$COUNT",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Produced stage result.",
+  "errors": []
+}}
+JSON
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "verification-preflight",
+            "--repository",
+            str(repository_path),
+            "--description",
+            "Test verification preflight rejection",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(script),
+            "--persistent-plan",
+            "--continuous",
+            "--max-stages",
+            "2",
+        ]
+    )
+
+    task_directory = _task_dir(
+        state_root,
+        "verification-preflight",
+    )
+    saved = load_autonomous_state(task_directory)
+
+    # 无执行证据：验证器从未运行。
+    with pytest.raises(FileNotFoundError):
+        load_verification_result(task_directory)
+
+    failure = load_verification_preflight_failure(
+        task_directory,
+    )
+
+    assert failure is not None
+    assert failure.category == "command_policy"
+    assert failure.stage_id == "stage-001"
+    assert failure.command_index == 1
+    assert failure.command == verification_command
+    assert "Shell operators" in failure.reason
+
+    # 不是产品验证失败：没有 verification_rejected / verification_failed。
+    assert saved is not None
+    assert saved.status == "paused"
+    assert saved.handoff_ready is False
+    assert saved.last_stage_result not in {
+        "verification_rejected",
+        "verification_failed",
+    }
+    assert call_count_file.read_text(encoding="utf-8").strip() == "1"
 
 
 def test_manual_resume_after_verification_timeout_starts_fresh_stage(

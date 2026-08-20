@@ -14,6 +14,9 @@ from long_agent_orchestrator.task_state import PlanStep, TaskState
 _COMMAND_TIMEOUT_SECONDS = 900.0
 _MAX_OUTPUT_CHARACTERS = 4000
 _VERIFICATION_RESULT_FILENAME = "verification-result.json"
+_VERIFICATION_PREFLIGHT_FAILURE_FILENAME = (
+    "verification-preflight-failure.json"
+)
 
 VerificationCommandStatus = Literal[
     "passed",
@@ -21,6 +24,12 @@ VerificationCommandStatus = Literal[
     "timeout",
     "setup_error",
     "rejected",
+]
+
+VerificationPreflightFailureCategory = Literal[
+    "command_policy",
+    "verifier_contract",
+    "setup_precondition",
 ]
 
 _SHELL_OPERATORS = {
@@ -399,6 +408,298 @@ def run_verification_commands(
         status=overall_status,
         passed=decisive_failure is None,
         commands=tuple(results),
+    )
+
+
+@dataclass(frozen=True)
+class VerificationPreflightFailure:
+    """执行前预检得到的结构化验证定义失败。
+
+    预检失败描述的是验证器（verification definition）的问题，
+    绝不是产品失败：调用方不得执行任何验证命令，也不得为该定义
+    生成执行报告。``command_index`` 为 1-based；为 None 时表示
+    失败属于整个验证定义而不是某条命令。
+    """
+
+    stage_id: str
+    category: VerificationPreflightFailureCategory
+    reason: str
+    command_index: int | None = None
+    command: str | None = None
+
+    @property
+    def summary(self) -> str:
+        scope = f"stage {self.stage_id}"
+        if self.command_index is not None:
+            scope += f" command {self.command_index}"
+        return f"{scope} preflight {self.category}: {self.reason}"
+
+
+def preflight_verification_commands(
+    *,
+    stage_id: str,
+    commands: Sequence[str],
+    repository_path: str | Path,
+) -> VerificationPreflightFailure | None:
+    """在执行开始前确定性地校验一个 Stage 的验证定义。
+
+    只报告无需执行任何命令即可判定的失败，且与
+    ``run_verification_commands`` 使用同一套机械规则与判定顺序：
+
+    - ``verifier_contract``：验证定义本身不完整或形状非法
+      （stage 标识为空、commands 不是字符串序列、为空、含非字符串
+      或空白条目）；
+    - ``setup_precondition``：执行前即可确定的环境前提缺失
+      （仓库路径不是目录）；
+    - ``command_policy``：与 ``run_verification_command`` 相同的
+      命令策略（shlex 语法、Shell 拼接运算符、被禁止的可执行程序、
+      git 子命令白名单）。
+
+    可执行文件是否存在、命令是否超时等只有执行才能回答的问题
+    故意不在预检范围内：它们仍由执行阶段分类为 setup_error /
+    timeout 并生成正常的执行报告。
+
+    返回 None 表示定义可以进入执行；返回结构化失败表示调用方必须
+    原地停止：不执行验证器、不写 verification-result.json，将本
+    失败交回现有修正机制处理。
+    """
+
+    if not isinstance(stage_id, str) or not stage_id.strip():
+        return VerificationPreflightFailure(
+            stage_id=str(stage_id),
+            category="verifier_contract",
+            reason="stage_id must not be blank",
+        )
+
+    if isinstance(commands, (str, bytes)):
+        return VerificationPreflightFailure(
+            stage_id=stage_id,
+            category="verifier_contract",
+            reason=(
+                "commands must be a sequence of command strings, "
+                "not one string"
+            ),
+        )
+
+    if not commands:
+        return VerificationPreflightFailure(
+            stage_id=stage_id,
+            category="verifier_contract",
+            reason="commands must not be empty",
+        )
+
+    validated_commands: list[str] = []
+
+    for index, command in enumerate(commands, start=1):
+        # 模型生成的定义是不可信输入：尽管类型标注为 str，
+        # 仍必须在运行时逐一确认元素类型。
+        command_text: object = command
+
+        if not isinstance(command_text, str):
+            return VerificationPreflightFailure(
+                stage_id=stage_id,
+                category="verifier_contract",
+                reason=f"commands[{index - 1}] must be a string",
+                command_index=index,
+            )
+
+        if not command_text.strip():
+            return VerificationPreflightFailure(
+                stage_id=stage_id,
+                category="verifier_contract",
+                reason=f"commands[{index - 1}] must not be blank",
+                command_index=index,
+                command=command_text,
+            )
+
+        validated_commands.append(command_text)
+
+    repository = Path(repository_path).expanduser().resolve()
+
+    if not repository.is_dir():
+        return VerificationPreflightFailure(
+            stage_id=stage_id,
+            category="setup_precondition",
+            reason=f"Repository path is not a directory: {repository}",
+        )
+
+    for index, command_text in enumerate(validated_commands, start=1):
+        try:
+            _parse_verification_command(command_text)
+        except ValueError as exc:
+            return VerificationPreflightFailure(
+                stage_id=stage_id,
+                category="command_policy",
+                reason=str(exc),
+                command_index=index,
+                command=command_text,
+            )
+
+    return None
+
+
+class VerificationPreflightJsonError(ValueError):
+    """verification-preflight-failure.json 不是合法 JSON。"""
+
+
+class VerificationPreflightSchemaError(ValueError):
+    """verification-preflight-failure.json 不符合预期结构。"""
+
+
+def verification_preflight_failure_path(
+    task_directory: Path,
+) -> Path:
+    """返回任务状态目录中的验证预检失败记录路径。"""
+
+    return (
+        task_directory
+        / _VERIFICATION_PREFLIGHT_FAILURE_FILENAME
+    )
+
+
+def _preflight_failure_to_dict(
+    failure: VerificationPreflightFailure,
+    *,
+    detected_at: str,
+) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "stage_id": failure.stage_id,
+        "category": failure.category,
+        "reason": failure.reason,
+        "command_index": failure.command_index,
+        "command": failure.command,
+        "detected_at": detected_at,
+    }
+
+
+def save_verification_preflight_failure(
+    task_directory: Path,
+    failure: VerificationPreflightFailure,
+) -> Path:
+    """原子保存结构化验证预检失败记录。
+
+    该文件不是执行证据：预检失败时没有任何命令被执行，也不存在
+    对应的 verification-result.json。文件仅在预检失败时写入，并在
+    验证定义修正后成功进入执行时由调用方清除。
+    """
+
+    target = verification_preflight_failure_path(task_directory)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    encoded = (
+        json.dumps(
+            _preflight_failure_to_dict(
+                failure,
+                detected_at=datetime.now(UTC).isoformat(),
+            ),
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n"
+    )
+
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            handle.write(encoded)
+            temporary_path = Path(handle.name)
+
+        temporary_path.replace(target)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+
+    return target
+
+
+def load_verification_preflight_failure(
+    task_directory: Path,
+) -> VerificationPreflightFailure | None:
+    """加载持久化的验证预检失败记录；文件不存在时返回 None。"""
+
+    path = verification_preflight_failure_path(task_directory)
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as exc:
+        raise VerificationPreflightJsonError(
+            f"Invalid verification preflight failure JSON: {exc}"
+        ) from exc
+
+    if not isinstance(raw, dict):
+        raise VerificationPreflightSchemaError(
+            "verification preflight failure must be a JSON object"
+        )
+
+    if raw.get("schema_version") != 1:
+        raise VerificationPreflightSchemaError(
+            "verification preflight failure schema_version must be 1"
+        )
+
+    stage_id = raw.get("stage_id")
+    if not isinstance(stage_id, str) or not stage_id.strip():
+        raise VerificationPreflightSchemaError(
+            "stage_id must be a non-blank string"
+        )
+
+    category = raw.get("category")
+    valid_categories = {
+        "command_policy",
+        "verifier_contract",
+        "setup_precondition",
+    }
+    if category not in valid_categories:
+        raise VerificationPreflightSchemaError(
+            f"invalid verification preflight category: {category!r}"
+        )
+
+    reason = raw.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise VerificationPreflightSchemaError(
+            "reason must be a non-blank string"
+        )
+
+    command_index = raw.get("command_index")
+    if command_index is not None and (
+        not isinstance(command_index, int)
+        or isinstance(command_index, bool)
+        or command_index < 1
+    ):
+        raise VerificationPreflightSchemaError(
+            "command_index must be a positive integer or null"
+        )
+
+    command = raw.get("command")
+    if command is not None and not isinstance(command, str):
+        raise VerificationPreflightSchemaError(
+            "command must be a string or null"
+        )
+
+    detected_at = raw.get("detected_at")
+    if not isinstance(detected_at, str) or not detected_at.strip():
+        raise VerificationPreflightSchemaError(
+            "detected_at must be a non-blank string"
+        )
+
+    return VerificationPreflightFailure(
+        stage_id=stage_id,
+        category=cast(
+            VerificationPreflightFailureCategory,
+            category,
+        ),
+        reason=reason,
+        command_index=command_index,
+        command=command,
     )
 
 

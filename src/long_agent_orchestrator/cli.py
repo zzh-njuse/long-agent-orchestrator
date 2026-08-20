@@ -223,9 +223,13 @@ from long_agent_orchestrator.task_store import load_task_state
 from long_agent_orchestrator.verification import (
     VerificationResultJsonError,
     VerificationResultSchemaError,
+    load_verification_preflight_failure,
     load_verification_result,
+    preflight_verification_commands,
     run_verification_commands,
+    save_verification_preflight_failure,
     save_verification_result,
+    verification_preflight_failure_path,
 )
 from long_agent_orchestrator.vnext_control_flow import (
     completion_audit_permits_continuation,
@@ -1301,9 +1305,30 @@ def _record_external_stage_verification(
     repository_path: Path,
     plan_stage: AutonomousPlanStage | None,
 ) -> None:
-    """执行并保存当前 Development Stage 的外部验证报告。"""
+    """执行并保存当前 Development Stage 的外部验证报告。
+
+    Verification Preflight 先于执行：验证定义里任何执行前即可确定
+    的问题（命令策略违规、契约错误、确定性环境前提缺失）在执行
+    开始前被结构化拒绝。预检失败时不执行验证器、不写
+    verification-result.json（不产生误导性执行证据，也不把产品
+    标记为验证失败），只保存结构化预检失败记录，交由现有修正机制
+    （重试上下文 / PLAN 修订）重新生成或修正验证定义。
+    """
 
     if plan_stage is None:
+        return
+
+    preflight_failure = preflight_verification_commands(
+        stage_id=plan_stage.stage_id,
+        commands=plan_stage.verification_commands,
+        repository_path=repository_path,
+    )
+
+    if preflight_failure is not None:
+        save_verification_preflight_failure(
+            task_directory,
+            preflight_failure,
+        )
         return
 
     result = run_verification_commands(
@@ -1312,6 +1337,11 @@ def _record_external_stage_verification(
         repository_path=repository_path,
     )
     save_verification_result(task_directory, result)
+
+    # 验证定义已成功进入执行，清理上一次预检失败遗留的过期记录。
+    verification_preflight_failure_path(task_directory).unlink(
+        missing_ok=True,
+    )
 
 
 def _normalize_human_diagnosis(
@@ -1419,6 +1449,7 @@ def _build_retry_failure_context(
             task_directory
         )
     except FileNotFoundError:
+        verification_report_unavailable = True
         parts.extend(
             [
                 "",
@@ -1431,6 +1462,7 @@ def _build_retry_failure_context(
         VerificationResultJsonError,
         VerificationResultSchemaError,
     ) as exc:
+        verification_report_unavailable = True
         parts.extend(
             [
                 "",
@@ -1443,6 +1475,7 @@ def _build_retry_failure_context(
             ]
         )
     else:
+        verification_report_unavailable = False
         parts.extend(
             [
                 "",
@@ -1496,6 +1529,54 @@ def _build_retry_failure_context(
                         ),
                     ]
                 )
+
+    if verification_report_unavailable:
+        preflight_failure = (
+            load_verification_preflight_failure(
+                task_directory
+            )
+        )
+
+        if preflight_failure is not None:
+            command_line = (
+                f"Command {preflight_failure.command_index}: "
+                f"{preflight_failure.command}"
+                if preflight_failure.command is not None
+                else "Command: (whole verification definition)"
+            )
+
+            parts.extend(
+                [
+                    "",
+                    (
+                        "## Verification Preflight Failure "
+                        "(verifier problem, not a product failure)"
+                    ),
+                    "",
+                    (
+                        "The stage's verification definition was "
+                        "rejected BEFORE execution by deterministic "
+                        "preflight. No verification command ran, so "
+                        "the missing report above is expected."
+                    ),
+                    f"Stage: {preflight_failure.stage_id}",
+                    (
+                        "Category: "
+                        f"{preflight_failure.category}"
+                    ),
+                    command_line,
+                    f"Reason: {preflight_failure.reason}",
+                    "",
+                    (
+                        "The verification definition itself must be "
+                        "corrected (for example, request a PLAN "
+                        "revision with fixed verification_commands "
+                        "that avoid shell operators and blocked "
+                        "executables). Do not treat the product as "
+                        "failing verification because of this."
+                    ),
+                ]
+            )
 
     human_section = _human_diagnosis_section(
         human_diagnosis
