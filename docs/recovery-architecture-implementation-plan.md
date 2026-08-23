@@ -100,24 +100,45 @@ stage-attempt compatibility: 73 passed; full regression: 2694 passed.
 
 ## Phase C — recovery policy layer
 
-**CURRENT.** Routing is distributed but authoritative. The existing pure shadow
-policy recommends actions and the comparator records divergence; no router
-consumes it.
+**CURRENT.** The legacy `autonomous_routing` function owned a complete and
+working precedence table, while the uncommitted Unified Event / ControlContext /
+shadow candidate was observation-only and could not represent all no-event
+lifecycle branches. Promoting that candidate would also have duplicated budget
+eligibility and crossed into later Phase D-H behavior.
 
-**TARGET.** A typed Controller-owned policy projection maps trusted signals and
-authoritative context to the six allowed routes. Equivalent, high-confidence
-branches may become authoritative only after shadow equivalence is proven.
+**TARGET.** One typed, Controller-owned policy projection preserves the complete
+legacy precedence and names only the six frozen semantic Recovery Routes. A
+route projection must not itself grant an attempt; existing budget and validator
+seams remain authoritative.
 
-**CHANGE.** Harden the typed projection, publish an explicit compatibility
-adapter, and migrate one deterministic branch at a time. Ambiguous paths remain
-legacy/fail-closed until Phase B facts exist.
+**CHANGE.** Added a narrow frozen `RecoveryPolicyContext` copied only from the
+current `AutonomousState` and loop arguments, plus a frozen validated
+`RecoveryPolicyDecision`. `recovery_policy.py` now holds the single routing
+precedence implementation and `autonomous_routing.py` is a compatibility adapter
+that returns `decision.next_action`. The existing `verification_failed`, two
+finalizer same-stage results, `max_turns`, and `api_retry_exhausted` branches are
+projected as `RETRY_CURRENT_EXECUTION`. Marker-only routing, `no_marker`, invalid
+structured-finalizer output, and unhandled states retain their exact legacy
+action with `LEGACY_COMPATIBILITY` and no invented semantic route. The broader
+Unified Event / ControlContext / shadow / comparator candidate remains preserved
+but uncommitted to this authority path.
 
-**INVARIANTS.** Model diagnoses; Controller accounts/routes; validators check.
-Event history is not a budget. Old durable state yields the same action unless a
-later phase explicitly authorizes behavior change.
+**INVARIANTS.** No classifier, model output, event history, operator prose, or
+caller-supplied route can select the next action. Event counts are not budgets.
+The route owner field is descriptive ownership, not capacity. Stage-attempt,
+recovery, audit, epoch, and global-resource guards are unchanged and continue to
+validate eligibility at their existing seams. Old durable state yields the same
+next action.
 
-**TEST.** Table-driven old-state -> old-action equivalence, budget-edge cases,
-shadow divergence, invalid proposal rejection, and full regression.
+**TEST.** An independent frozen copy of the old precedence is compared across
+1,152 state combinations and all seven next actions. Focused tests cover the
+exact six-route registry, deterministic projections, ambiguous compatibility,
+legacy loading, Phase B provenance non-interference, invalid decision shapes,
+purity, immutability, no I/O, dependency isolation, and adapter compatibility.
+Focused policy/routing/provenance: 50 passed; architecture-sensitive routing,
+recovery, stage-attempt, checkpoint, and shadow-observation suite: 219 passed.
+Full regression: 2716 passed. `ruff check .`, `mypy src` (147 source
+files), and `git diff --check` passed.
 
 ## Phase D — bounded Verification Infrastructure recovery
 
@@ -233,7 +254,8 @@ observability artifacts, no-side-effect checks, and full regression.
 | 0 | Repository/docs/history audit completed; frozen documents reconciled and required records created. | Normative Markdown files; registry/section inspection; `git diff --check`. | Existing candidate code remains outside this docs phase until phase-specific validation. |
 | A | Pure seven-class classifier and explicit read-only status projection completed. | `failure_classification.py`, CLI status collector/rendering, focused classifier/status tests; 28 focused, 572 architecture-sensitive, 2651 full tests; Ruff/mypy/diff checks pass. | Legacy absent metadata remains valid; ambiguous values are UNKNOWN. Candidate Unified Event detector remains outside this phase until its semantics are reconciled. |
 | B | Additive producer/cause provenance, durable invocation cause, unhandled-stop raw facts, and retry-set semantic audit completed without changing authority. | `failure_provenance.py`, optional state fields, five trusted vNext producer families, invocation/graph integration; 198 focused and 2694 full tests; Ruff/mypy/diff checks pass. | Legacy records default to no provenance and remain conservative. Classic `TaskState` review/git/recovery `process_error` producers and ambiguous verification timeouts remain later migration seams. |
-| C-H | Pending. | — | Update immediately after each validation gate. |
+| C | Typed Controller recovery projection and compatibility adapter centralize the old precedence without changing behavior. | `recovery_policy.py`, adapter, and equivalence tests; 22 policy, 50 focused, 219 architecture-sensitive, and 2716 full tests; Ruff/mypy/diff checks pass. | Only proven same-stage/finalizer recovery branches expose `RETRY_CURRENT_EXECUTION`; ambiguous branches retain the old action with no route. Broad Unified Event/shadow candidate remains unstaged. |
+| D-H | Pending. | — | Update immediately after each validation gate. |
 
 ## Known legacy ambiguity
 

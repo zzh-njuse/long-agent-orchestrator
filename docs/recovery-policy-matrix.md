@@ -20,6 +20,26 @@ durable state, route preconditions, and validators remain authoritative.
 No model-authored string is a route. A model may produce structured diagnosis
 or a proposal; the Controller validates it and chooses only an allowed route.
 
+## Phase C activation boundary
+
+The typed Controller projection is now authoritative for the legacy
+`next_action` precedence, with an independently tested compatibility adapter.
+Semantic route activation remains deliberately narrower than action routing:
+
+- `verification_failed`, `finalizer_stage_acceptance_incomplete`, legacy
+  `finalizer_development_required`, `max_turns`, and `api_retry_exhausted`
+  project to Retry Current Execution while preserving their prior action;
+- marker-only re-entry, `no_marker`, invalid structured-finalizer output, and
+  unhandled states preserve the prior action as legacy compatibility and expose
+  no semantic route;
+- the other five route names remain the frozen registry and target vocabulary,
+  not newly activated automatic behavior.
+
+A projected route records Controller ownership only. It does not establish
+budget capacity, bypass a validator, count events, or accept a model/operator
+Recovery Anchor. Existing attempt, recovery, Audit, epoch, and global-resource
+guards remain authoritative for execution eligibility.
+
 ## Class policy
 
 | Failure Class | Chinese meaning | Current Signals | Current Runtime Behavior | Target Runtime Behavior | Default Recovery Route | Default Handling | Automatic Budget | Escalation Condition | Human Action | Budget Impact |
