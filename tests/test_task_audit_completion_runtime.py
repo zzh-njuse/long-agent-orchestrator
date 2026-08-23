@@ -14,6 +14,7 @@ from long_agent_orchestrator.autonomous_runtime import (
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+    load_autonomous_state,
 )
 from long_agent_orchestrator.repair_request import (
     RepairRequestDocument,
@@ -989,3 +990,108 @@ def test_complete_routes_through_controller_completion_authority(
     ]
 
     assert repair.calls == []
+
+
+def test_repair_planning_protocol_failure_records_typed_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    task_directory = tmp_path / "task"
+    repository.mkdir()
+    task_directory.mkdir()
+
+    state = _state(repository)
+    gate = object()
+    events: list[str] = []
+
+    runtime_context = AutonomousInvocationContext(
+        task_directory=task_directory,
+        repository_path=repository,
+        claude_executable="fake-claude",
+    )
+    coordinator = _FakeCoordinator(
+        runtime_context=runtime_context,
+        result=_coordinator_result(
+            state=state,
+            legacy=False,
+            gate=gate,
+        ),
+        events=events,
+    )
+
+    class ProtocolInvalidRepairRuntime:
+        def __init__(self) -> None:
+            self.calls: list[int] = []
+
+        def run(
+            self,
+            *,
+            state: AutonomousState,
+            model_max_turns: int,
+        ) -> RepairRuntimeRunResult:
+            assert state is not None
+            events.append("repair_runtime")
+            self.calls.append(model_max_turns)
+            raise runtime.RepairPlanningProtocolError(
+                "candidate schema mismatch"
+            )
+
+    repair = ProtocolInvalidRepairRuntime()
+    service = TaskAuditCompletionRuntimeService(
+        coordinator=cast(
+            TaskAuditCoordinator,
+            coordinator,
+        ),
+        repair_runtime=cast(
+            RepairRuntimeService,
+            repair,
+        ),
+    )
+
+    decision = _decision("repair_required")
+    monkeypatch.setattr(
+        runtime,
+        "decide_task_audit_runtime",
+        lambda observed_gate: (
+            decision
+            if observed_gate is gate
+            else pytest.fail("wrong gate")
+        ),
+    )
+
+    request = _repair_request()
+    monkeypatch.setattr(
+        runtime,
+        "create_repair_request",
+        lambda **_kwargs: request,
+    )
+
+    result = service.run(
+        state=state,
+        model_max_turns=7,
+        phase_b_max_interactions=6,
+    )
+
+    assert result.mode == "human_required"
+    assert result.state.status == "human_required"
+    assert result.state.human_required_reason == "development_blocked"
+    assert "protocol-invalid" in (
+        result.state.human_required_detail or ""
+    )
+    assert "candidate schema mismatch" in (
+        result.state.human_required_detail or ""
+    )
+    assert repair.calls == [7]
+    assert events == ["coordinator", "repair_runtime"]
+
+    provenance = result.state.failure_signal_provenance
+    assert provenance is not None
+    assert provenance.signal == "development_blocked"
+    assert provenance.producer_domain == "repair_planning"
+    assert provenance.cause == "repair_planning_protocol_invalid"
+    assert provenance.stage_id is None
+
+    reloaded = load_autonomous_state(task_directory)
+    assert reloaded is not None
+    assert reloaded.failure_signal_provenance == provenance

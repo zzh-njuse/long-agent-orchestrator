@@ -19,6 +19,9 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedRunResult,
 )
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
+)
 from long_agent_orchestrator.permissions import (
     AUTONOMOUS_ALLOWED_TOOLS,
     AUTONOMOUS_PERMISSION_MODE,
@@ -356,6 +359,7 @@ class StageExecutionService:
             # and runner setup happen before the Stage becomes running.
             state.status = "running"
             state.failure_kind = None
+            state.failure_signal_provenance = None
             state.last_error = None
 
             save_autonomous_state(
@@ -412,6 +416,12 @@ class StageExecutionService:
             else:
                 state.status = "blocked"
                 state.failure_kind = "process_error"
+                state.failure_signal_provenance = FailureSignalProvenance(
+                    signal="process_error",
+                    producer_domain="autonomous_invocation",
+                    cause="invocation_exception",
+                    call_kind=call_kind,
+                )
                 state.last_stage_result = (
                     "error:process_error"
                 )
@@ -495,6 +505,17 @@ class StageExecutionService:
                 else f"outcome resolver failed: {exc}"
             )[:500]
 
+            state.failure_signal_provenance = (
+                None
+                if interrupted
+                else FailureSignalProvenance(
+                    signal="process_error",
+                    producer_domain="stage_outcome_resolver",
+                    cause="outcome_resolution_exception",
+                    call_kind=call_kind,
+                )
+            )
+
             try:
                 update_state_after_stage(
                     state,
@@ -556,6 +577,23 @@ class StageExecutionService:
             last_error=last_error,
             invocation_already_accounted=True,
         )
+
+        if (
+            state.failure_kind == "process_error"
+            and effective_failure_kind == "process_error"
+            and failure_kind == "process_error"
+        ):
+            state.failure_signal_provenance = FailureSignalProvenance(
+                signal="process_error",
+                producer_domain="model_subprocess",
+                cause="runner_reported_process_error",
+                call_kind=call_kind,
+                runner_subtype=getattr(
+                    outcome.result,
+                    "subtype",
+                    None,
+                ),
+            )
 
         _record_stage_session_attribution()
 

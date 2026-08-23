@@ -1,8 +1,13 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
+from long_agent_orchestrator.autonomous_environment_capabilities import (
+    EnvironmentCapabilitySnapshot,
+)
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
@@ -13,6 +18,7 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     load_autonomous_state,
 )
+from long_agent_orchestrator.budget import BudgetUsage
 from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedRunResult,
 )
@@ -292,3 +298,84 @@ def test_custom_outcome_resolver_exception_clears_active_call(
         "error:process_error"
     )
     assert saved.last_call_kind == "finalizer"
+
+    provenance = saved.failure_signal_provenance
+    assert provenance is not None
+    assert provenance.signal == "process_error"
+    assert provenance.producer_domain == "stage_outcome_resolver"
+    assert provenance.cause == "outcome_resolution_exception"
+    assert provenance.call_kind == "finalizer"
+    assert provenance.runner_subtype is None
+
+
+def test_invocation_exception_records_typed_provenance(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    task_directory = tmp_path / "task"
+    repository.mkdir()
+    task_directory.mkdir()
+
+    class RaisingRunner:
+        def run(
+            self,
+            *_args: object,
+            **_kwargs: object,
+        ) -> object:
+            raise RuntimeError("runner boundary exploded")
+
+    runtime = cast(
+        AutonomousInvocationContext,
+        SimpleNamespace(
+            task_directory=task_directory,
+            repository_path=repository,
+            claude_executable="fake-claude",
+            probe_environment_capabilities=lambda: (
+                EnvironmentCapabilitySnapshot(
+                    probe_status="success",
+                )
+            ),
+            create_runner=lambda _state: RaisingRunner(),
+            create_context_monitor=lambda _state: None,
+        ),
+    )
+
+    service = StageExecutionService(
+        runtime=runtime,
+        utc_now_iso=(
+            lambda: "2026-08-24T09:00:00+00:00"
+        ),
+        seconds_since=lambda _value: 0.0,
+        repository_latest_mtime=lambda _path: 0.0,
+        development_completed=None,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="runner boundary exploded",
+    ):
+        service.run(
+            state=_state(repository),
+            max_turns=5,
+            prompt="Run development.",
+            call_kind="development",
+            require_stage_result_update=False,
+        )
+
+    saved = load_autonomous_state(task_directory)
+    assert saved is not None
+    assert saved.status == "blocked"
+    assert saved.failure_kind == "process_error"
+    assert saved.last_stage_result == "error:process_error"
+    assert saved.last_call_kind == "development"
+    assert saved.active_call is False
+
+    provenance = saved.failure_signal_provenance
+    assert provenance is not None
+    assert provenance.signal == "process_error"
+    assert provenance.producer_domain == "autonomous_invocation"
+    assert provenance.cause == "invocation_exception"
+    assert provenance.call_kind == "development"
+    assert provenance.runner_subtype is None
+
+    assert saved.budget_usage == BudgetUsage()

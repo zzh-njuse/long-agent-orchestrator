@@ -110,4 +110,5 @@ It may not be "fixed" by weakening checks.
 | --- | --- | --- |
 | 0 | complete | Existing unified-event, context, hook, shadow-policy, and architecture-document work was preserved and audited as candidate input; frozen normative documents were reconciled. |
 | A | complete | Added a standalone pure seven-class classifier and a fail-soft, read-only status projection over current authoritative artifacts. Ambiguous legacy signals fail closed; completion and real waits remain no-failure. Validation: 28 focused, 572 architecture-sensitive, 2651 full tests; Ruff, mypy, and diff checks pass. |
-| B-H | pending | Begin only after the previous phase's validation gate. |
+| B | complete | Added backward-compatible typed provenance for overloaded vNext failure producers, durable model-result cause/subtype, and raw `stop_unhandled` route facts. Retry registries were merged only where identity already existed; semantically distinct sets remain separate. Routing, recovery eligibility, Development commencement, all epoch windows, and global budgets are unchanged. Validation: 198 focused, 73 stage-attempt compatibility, 2694 full tests; Ruff, mypy, and diff checks pass. |
+| C-H | pending | Begin only after the previous phase's validation gate. |

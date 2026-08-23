@@ -255,6 +255,35 @@ history, so each maps to the class whose escalation it terminates:
 | Protocol/interaction budget exhaustion | AUDIT_PROTOCOL_FAILURE | Explicitly must not be misreported as a Requirement failure. |
 | Evidence result `execution_error` | ENVIRONMENT_FAILURE or VERIFICATION_FAILURE | Follows the underlying execution signal. |
 
+### 3.6 Phase B normalized durable provenance
+
+`AutonomousState` now accepts two optional, immutable observation records while
+retaining schema version 1 and defaulting both to `None` for legacy JSON:
+
+| Record | Trusted writers | Preserved meaning |
+| --- | --- | --- |
+| `FailureSignalProvenance` | stage-attempt Controller; repair-planning boundary; model subprocess; autonomous invocation exception boundary; stage outcome resolver | Identifies `development_blocked` or `process_error` producer domain and cause without replacing the legacy scalar. Stage accounting is an all-or-none snapshot and may faithfully retain historical over-budget evidence. |
+| `UnhandledStopProvenance` | concrete Controller `stop_unhandled` graph node | Retains status, stage result, failure kind, handoff/PLAN/retry facts, and stage-window inputs before returning the unchanged break directive. |
+
+The invocation control plane also persists `last_call_failure_kind` and
+`last_call_subtype` separately from `last_call_terminal_reason`. This preserves,
+for example, a computed `context_limit` even when the provider terminal reason is
+`api_error`; it does not alter transient-retry classification or counts.
+
+These fields are descriptive only. The legacy router, recovery eligibility,
+Development commencement, Operator Intervention epochs, Audit windows, and
+budget accounting do not consume them. Missing provenance therefore remains
+`UNKNOWN_FAILURE + ambiguous`; this phase does not infer facts from error/detail
+text or retroactively rewrite history.
+
+The Phase B retry-set audit found only the existing CLI verification identity
+alias safe to share. Continuous-loop auto-development is intentionally a strict
+subset of same-stage retry records, while terminated Development attempts,
+classic task retry, transient API retry, and finalizer eligibility are separate
+authorities and remain separate sets. Classic `TaskState` review/git/recovery
+`process_error` producers and untyped verification timeouts remain explicit
+future migration seams.
+
 ## 4. Recovery Policy Matrix
 
 Recovery Routes (closed set):

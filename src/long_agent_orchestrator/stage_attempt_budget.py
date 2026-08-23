@@ -109,6 +109,9 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
+)
 from long_agent_orchestrator.human_required_escalation import (
     enter_human_required,
 )
@@ -215,6 +218,15 @@ def escalate_stage_development_blocked(
             max_attempts=max_attempts,
             last_failure=last_failure,
         ),
+    )
+
+    escalated.failure_signal_provenance = FailureSignalProvenance(
+        signal="development_blocked",
+        producer_domain="stage_attempt_budget",
+        cause="stage_attempt_exhausted",
+        stage_id=stage_id,
+        attempts_used=attempts_used,
+        max_attempts=max_attempts,
     )
 
     for field_name in AutonomousState.model_fields:

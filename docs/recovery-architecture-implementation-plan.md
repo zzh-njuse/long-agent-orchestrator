@@ -72,16 +72,31 @@ unknown legacy records still load and classify conservatively. Unhandled-stop
 observability retains the actual signal. Only mechanically identical retry
 registries share an authority.
 
-**CHANGE.** Audit every producer; add optional structured detail at the narrowest
-durable record; populate it at trusted producers; keep old literals; normalize
-constants only when set equality and semantics are proven.
+**CHANGE.** Added frozen `FailureSignalProvenance` and
+`UnhandledStopProvenance` records plus optional `AutonomousState` fields.
+Trusted vNext writers now identify stage-attempt exhaustion, repair-planning
+protocol invalidity, model-subprocess `process_error`, invocation exceptions,
+and outcome-resolver exceptions. Invocation state separately persists the
+runner's computed `failure_kind` and subtype, so `context_limit` is not lost
+behind `terminal_reason=api_error`. The concrete unhandled-stop graph node
+persists the original route facts before returning the same break directive.
+
+Retry registries were audited but not broadly merged. The CLI verification
+registry remains the existing identity alias of `SAME_STAGE_RETRY_RESULTS`.
+The continuous-loop auto-development registry is intentionally a strict subset
+that excludes verification timeout/setup/rejection, and terminated-attempt,
+classic task-retry, transient API, and finalizer-eligibility sets retain their
+separate authority meanings.
 
 **INVARIANTS.** No free-text parsing as authority; no persisted-field rename;
 no routing change; no new retry; no rewritten history.
 
-**TEST.** Producer-domain cases, legacy JSON loading, round-trip persistence,
-stop provenance, retry-set equality/non-equality, focused recovery tests, then
-full regression.
+**TEST.** Producer-domain cases, legacy JSON loading (including historical 4/3
+stage-attempt evidence), round-trip persistence, `context_limit` durability with
+zero transient retry, stop provenance, retry-set equality/non-equality, and
+routing/recovery/commencement equivalence. Focused integration: 198 passed;
+stage-attempt compatibility: 73 passed; full regression: 2694 passed.
+`ruff check .`, `mypy src`, and `git diff --check` passed.
 
 ## Phase C — recovery policy layer
 
@@ -217,16 +232,18 @@ observability artifacts, no-side-effect checks, and full regression.
 | --- | --- | --- | --- |
 | 0 | Repository/docs/history audit completed; frozen documents reconciled and required records created. | Normative Markdown files; registry/section inspection; `git diff --check`. | Existing candidate code remains outside this docs phase until phase-specific validation. |
 | A | Pure seven-class classifier and explicit read-only status projection completed. | `failure_classification.py`, CLI status collector/rendering, focused classifier/status tests; 28 focused, 572 architecture-sensitive, 2651 full tests; Ruff/mypy/diff checks pass. | Legacy absent metadata remains valid; ambiguous values are UNKNOWN. Candidate Unified Event detector remains outside this phase until its semantics are reconciled. |
-| B-H | Pending. | — | Update immediately after each validation gate. |
+| B | Additive producer/cause provenance, durable invocation cause, unhandled-stop raw facts, and retry-set semantic audit completed without changing authority. | `failure_provenance.py`, optional state fields, five trusted vNext producer families, invocation/graph integration; 198 focused and 2694 full tests; Ruff/mypy/diff checks pass. | Legacy records default to no provenance and remain conservative. Classic `TaskState` review/git/recovery `process_error` producers and ambiguous verification timeouts remain later migration seams. |
+| C-H | Pending. | — | Update immediately after each validation gate. |
 
 ## Known legacy ambiguity
 
-- `development_blocked` carries attempt exhaustion, repair-planning failure,
-  possible external blocking, and plan-revision macro semantics.
-- `process_error` lacks producer-domain provenance.
+- Legacy `development_blocked` still carries external-blocker and plan-revision
+  meanings; new stage-attempt and repair-planning writers are distinguished.
+- Legacy and classic `TaskState` `process_error` records still lack provenance;
+  new vNext model/invocation/resolver writers are distinguished.
 - timeout and verification failure/setup signals lack decisive attribution in
   legacy state.
-- `stop_unhandled` can mask the originating unknown signal in status output.
+- Historical `stop_unhandled` records lack raw facts; new stops preserve them.
 - `stage_decision` currently lacks a universal typed proof that every answer is
   objective-preserving.
 

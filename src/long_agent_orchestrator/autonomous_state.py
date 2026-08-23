@@ -19,6 +19,10 @@ from long_agent_orchestrator.effort import (
     DEFAULT_CLAUDE_EFFORT,
     ClaudeEffort,
 )
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
+    UnhandledStopProvenance,
+)
 
 AutonomousStatus = Literal[
     "running",
@@ -83,6 +87,8 @@ class AutonomousState(BaseModel):
     latest_log_path: str | None = None
     last_result: str | None = None
     failure_kind: str | None = None
+    failure_signal_provenance: FailureSignalProvenance | None = None
+    last_unhandled_stop: UnhandledStopProvenance | None = None
     last_error: str | None = None
     created_at: str = Field(
         default_factory=lambda: datetime.now(UTC).isoformat(),
@@ -155,6 +161,8 @@ class AutonomousState(BaseModel):
     last_call_kind: str | None = None
     last_call_duration_seconds: float | None = None
     last_call_terminal_reason: str | None = None
+    last_call_failure_kind: str | None = None
+    last_call_subtype: str | None = None
     last_call_num_turns: int | None = None
     last_call_exit_code: int | None = None
 

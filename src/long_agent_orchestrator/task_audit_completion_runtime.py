@@ -58,6 +58,9 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     HumanRequiredReason,
 )
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
+)
 from long_agent_orchestrator.human_required_escalation import (
     escalate_to_human_required,
     escalate_verification_environment_unavailable,
@@ -237,6 +240,10 @@ class TaskAuditCompletionRuntimeService:
             TaskAuditRuntimeDecision
             | None
         ) = None,
+        failure_signal_provenance: (
+            FailureSignalProvenance
+            | None
+        ) = None,
     ) -> TaskAuditCompletionRuntimeResult:
         """Fail closed into the durable HUMAN_REQUIRED macro state.
 
@@ -245,8 +252,17 @@ class TaskAuditCompletionRuntimeService:
         automatically continue from this state.
         """
 
+        escalation_source = state
+        if failure_signal_provenance is not None:
+            escalation_source = state.model_copy(
+                deep=True
+            )
+            escalation_source.failure_signal_provenance = (
+                failure_signal_provenance
+            )
+
         escalated = escalate_to_human_required(
-            state,
+            escalation_source,
             self.coordinator.runtime.task_directory,
             reason=reason,
             detail=detail,
@@ -621,6 +637,11 @@ class TaskAuditCompletionRuntimeService:
                         coordinator_result
                     ),
                     decision=decision,
+                    failure_signal_provenance=FailureSignalProvenance(
+                        signal="development_blocked",
+                        producer_domain="repair_planning",
+                        cause="repair_planning_protocol_invalid",
+                    ),
                 )
             )
 

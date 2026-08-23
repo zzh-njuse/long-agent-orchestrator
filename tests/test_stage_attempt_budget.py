@@ -1756,6 +1756,22 @@ def test_exhausted_verification_path_escalates_from_apply_progress(
     assert "stage-001" in detail
     assert "3/3" in detail
 
+    provenance = state.failure_signal_provenance
+    assert provenance is not None
+    assert provenance.signal == "development_blocked"
+    assert provenance.producer_domain == "stage_attempt_budget"
+    assert provenance.cause == "stage_attempt_exhausted"
+    assert provenance.stage_id == "stage-001"
+    assert provenance.attempts_used == 3
+    assert provenance.max_attempts == 3
+
+    reloaded_state = load_autonomous_state(task_directory)
+    assert reloaded_state is not None
+    assert (
+        reloaded_state.failure_signal_provenance
+        == provenance
+    )
+
     plan_after = load_autonomous_plan(
         repository,
         expected_task_id=TASK_ID,

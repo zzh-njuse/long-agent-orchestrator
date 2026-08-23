@@ -15,6 +15,9 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
+from long_agent_orchestrator.failure_provenance import (
+    UnhandledStopProvenance,
+)
 from long_agent_orchestrator.human_input_runtime import (
     WaitingInputResult,
     handle_waiting_input,
@@ -287,6 +290,33 @@ def create_autonomous_runtime_action_handlers(
             "loop_directive": "break",
         }
 
+    def stop_unhandled_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        autonomous_state = state["autonomous_state"].model_copy(deep=True)
+        autonomous_state.last_unhandled_stop = UnhandledStopProvenance(
+            action="stop_unhandled",
+            status=autonomous_state.status,
+            last_stage_result=autonomous_state.last_stage_result,
+            failure_kind=autonomous_state.failure_kind,
+            handoff_ready=autonomous_state.handoff_ready,
+            plan_required=autonomous_state.plan_required,
+            stage_attempt_retry_pending=(autonomous_state.stage_attempt_retry_pending),
+            stages_started=state["stages_started"],
+            max_stages=state["max_stages"],
+        )
+
+        save_state_handler(
+            autonomous_state,
+            task_directory,
+        )
+
+        return {
+            "autonomous_state": autonomous_state,
+            "reached_node": "stop_unhandled",
+            "loop_directive": "break",
+        }
+
     completion_audit_action: AutonomousActionNode
 
     if completion_audit_handler is None:
@@ -446,4 +476,5 @@ def create_autonomous_runtime_action_handlers(
         run_completion_audit=completion_audit_action,
         run_development_stage=development_stage_action,
         run_recovery=recovery_action,
+        stop_unhandled=stop_unhandled_node,
     )

@@ -656,6 +656,16 @@ class AutonomousInvocationService:
         state.last_call_terminal_reason = (
             outcome.result.terminal_reason
         )
+        state.last_call_failure_kind = getattr(
+            outcome.result,
+            "failure_kind",
+            None,
+        )
+        state.last_call_subtype = getattr(
+            outcome.result,
+            "subtype",
+            None,
+        )
         state.last_call_num_turns = (
             outcome.result.num_turns
         )

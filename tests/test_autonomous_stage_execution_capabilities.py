@@ -71,6 +71,7 @@ def test_stage_execution_rotates_and_persists_capabilities(
             result = SimpleNamespace(
                 result=None,
                 failure_kind="process_error",
+                subtype="fake_subprocess_error",
                 error_text="fake failure",
                 session_id=None,
                 duration_seconds=0.1,
@@ -182,6 +183,14 @@ def test_stage_execution_rotates_and_persists_capabilities(
         == "2026-07-31T02:30:00+00:00"
     )
 
+    provenance = state.failure_signal_provenance
+    assert provenance is not None
+    assert provenance.signal == "process_error"
+    assert provenance.producer_domain == "model_subprocess"
+    assert provenance.cause == "runner_reported_process_error"
+    assert provenance.call_kind == "development"
+    assert provenance.runner_subtype == "fake_subprocess_error"
+
     restored = load_autonomous_state(task_directory)
 
     assert restored is not None
@@ -190,6 +199,7 @@ def test_stage_execution_rotates_and_persists_capabilities(
         == previous
     )
     assert restored.environment_capabilities == current
+    assert restored.failure_signal_provenance == provenance
 
 
 def test_capability_models_are_available_for_type_checking() -> None:
