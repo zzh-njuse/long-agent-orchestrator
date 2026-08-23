@@ -1,0 +1,225 @@
+# Recovery Architecture Implementation Plan
+
+Status: active implementation ledger
+Master record: `docs/tasks/recovery_architecture_master_implementation.md`
+
+Every behavior phase records CURRENT, TARGET, CHANGE, INVARIANTS, and TEST
+before code changes. Update the completion ledger after validation.
+
+## Phase 0 — audit and normative documents
+
+**CURRENT.** The runtime has mature but distributed string-keyed routing,
+separate stage/repair/recovery/audit budgets, strict verification preflight,
+human hard-stop and pending-input paths, and Operator Intervention epochs.
+Uncommitted candidate work adds an immutable Unified Event model, a pure
+detector, append-only ledger, read-only ControlContext, fail-open observation
+hooks, and a non-authoritative shadow policy/comparator. Existing focused tests
+for that candidate pass. Several candidate documents predate the frozen master
+task and disagree on ambiguous-signal handling.
+
+**TARGET.** One internally consistent normative architecture and an auditable
+phase ledger, with all prior candidate work preserved for validation.
+
+**CHANGE.** Reconcile the Failure Classification Map and Human Autonomy
+Boundary; add the Recovery Policy Matrix, this implementation ledger, and the
+master task record.
+
+**INVARIANTS.** Documentation alone changes no lifecycle, retry, budget,
+verification, audit, or human authority.
+
+**TEST.** Cross-document registry checks, `git diff --check`, and inspection.
+
+## Phase A — observation-only failure classification
+
+**CURRENT.** `unified_event.py` already defines exactly seven classes and
+frozen events. `unified_event_detection.py` is pure and side-effect free; hooks
+run only after authoritative writes and are fail-open. Most high-confidence
+mappings exist, but ambiguous `development_blocked` and `process_error` return
+only deferrals instead of a conservative failure event. Status does not yet
+have a stable read-only classification projection.
+
+**TARGET.** Ambiguous failure signals produce `UNKNOWN_FAILURE` with explicit
+ambiguity while retaining the original signal/deferral; high-confidence cases
+remain deterministic. Classification is observable but cannot route or spend.
+
+**CHANGE.** Reconcile detector/schema semantics and tests; introduce only the
+smallest read-only status projection if a suitable existing status seam exists.
+
+**INVARIANTS.** Pure functions; no I/O or mutation in classification; no route,
+budget, retry, or state-machine consumer; legacy persisted values remain valid.
+
+**TEST.** `audit_protocol_failed`, preflight `command_policy`, clear control
+invalid, completion/wait no-failure, ambiguous `development_blocked`, ambiguous
+`process_error`, purity, schema, hooks, ledger, and legacy load tests.
+
+## Phase B — signal normalization
+
+**CURRENT.** `development_blocked`, `process_error`, and `stop_unhandled` lose
+producer meaning in legacy scalar fields. Retry-kind sets are duplicated across
+the harness, stage runner, recovery, and policy surfaces with different
+purposes.
+
+**TARGET.** Additive typed provenance identifies producer domain and cause;
+unknown legacy records still load and classify conservatively. Unhandled-stop
+observability retains the actual signal. Only mechanically identical retry
+registries share an authority.
+
+**CHANGE.** Audit every producer; add optional structured detail at the narrowest
+durable record; populate it at trusted producers; keep old literals; normalize
+constants only when set equality and semantics are proven.
+
+**INVARIANTS.** No free-text parsing as authority; no persisted-field rename;
+no routing change; no new retry; no rewritten history.
+
+**TEST.** Producer-domain cases, legacy JSON loading, round-trip persistence,
+stop provenance, retry-set equality/non-equality, focused recovery tests, then
+full regression.
+
+## Phase C — recovery policy layer
+
+**CURRENT.** Routing is distributed but authoritative. The existing pure shadow
+policy recommends actions and the comparator records divergence; no router
+consumes it.
+
+**TARGET.** A typed Controller-owned policy projection maps trusted signals and
+authoritative context to the six allowed routes. Equivalent, high-confidence
+branches may become authoritative only after shadow equivalence is proven.
+
+**CHANGE.** Harden the typed projection, publish an explicit compatibility
+adapter, and migrate one deterministic branch at a time. Ambiguous paths remain
+legacy/fail-closed until Phase B facts exist.
+
+**INVARIANTS.** Model diagnoses; Controller accounts/routes; validators check.
+Event history is not a budget. Old durable state yields the same action unless a
+later phase explicitly authorizes behavior change.
+
+**TEST.** Table-driven old-state -> old-action equivalence, budget-edge cases,
+shadow divergence, invalid proposal rejection, and full regression.
+
+## Phase D — bounded Verification Infrastructure recovery
+
+**CURRENT.** Preflight blocks invalid commands and persists a failure. Some
+environment/setup failures escalate or flow through general Development/recovery
+paths; there is no explicit verification-only recovery budget.
+
+**TARGET.** Trusted recoverable verification infrastructure faults use bounded
+verification-only retry/repair and no-progress protection. Product Development
+attempt accounting is unchanged when the product never ran.
+
+**CHANGE.** Define a small persisted verification-recovery record and fixed
+bound; validate any model-proposed verifier change through the existing
+preflight; terminate in Failure Escalation when exhausted/unrepairable.
+
+**INVARIANTS.** No command bypasses preflight. No Requirement is rewritten. No
+verifier/evidence is fabricated. Verification recovery never grants or consumes
+a Development attempt. Operator epochs do not erase cumulative history.
+
+**TEST.** Transient success, setup recovery, invalid-command non-execution,
+attempt bound, no-progress, terminal escalation, Development counter identity,
+intervention-epoch interaction, and full regression.
+
+## Phase E — Verification Failure diagnosis
+
+**CURRENT.** A completed failed/timeout/setup result is recorded, but ambiguous
+attribution is deferred and legacy routing does not have one structured
+diagnosis contract.
+
+**TARGET.** Diagnostic evidence yields a validated typed attribution:
+`PRODUCT_DEFECT`, `VERIFICATION_INFRASTRUCTURE`, or unresolved. The Controller
+maps that output to Development Repair, Verification Repair, or bounded
+diagnosis/escalation.
+
+**CHANGE.** Add a strict diagnosis schema/service and validation gate; persist
+inputs/outcome; connect only Controller-defined mappings.
+
+**INVARIANTS.** The model cannot route, change Requirements, or establish
+product truth. Unresolved diagnosis is a Failure Escalation, never a Human
+Decision.
+
+**TEST.** Product/verifier/unresolved outcomes, malformed output, budget/no-
+progress exhaustion, evidence binding, and full regression.
+
+## Phase F — human request normalization
+
+**CURRENT.** `human_required` is a hard-stop macro state with overloaded
+reasons. `human_decision_required` exists but has no production writer.
+`stage_decision` is timeout-able pending input. PLAN Revision and Human
+Verification are separate durable protocols. Requirement source drift stops as
+`requirement_revision_required`, but no generic in-band Requirement mutation
+authority is established.
+
+**TARGET.** Read-only/runtime semantics explicitly project `NONE`,
+`FAILURE_ESCALATION`, `HUMAN_DECISION_REQUIRED`, or
+`HUMAN_AUTHORIZATION_REQUIRED`. User-owned semantic change requests persist the
+current value, proposed value, reason, and affected authority surface and wait
+without timeout.
+
+**CHANGE.** Add a compatible typed human-request projection; audit every
+`stage_decision` writer for objective/scope leakage; add only a proposal-and-
+approval seam supported by current authorities. Do not activate the dead enum as
+a shortcut.
+
+**INVARIANTS.** Failure hard stops, authorization hard stops, PLAN Revision,
+Human Verification, and Operator Intervention remain distinct. A proposal is
+not approval or mutation.
+
+**TEST.** Projection matrix, stage-decision authority audit, persisted proposal
+round-trip, no-timeout guards, explicit approve/reject where supported, and full
+regression.
+
+## Phase G — decision timeout normalization
+
+**CURRENT.** `stage_decision` defaults to 15 minutes and stores a fallback, but
+objective preservation is not mechanically proven at every writer.
+
+**TARGET.** Only proven ordinary Human Decisions have a configurable default of
+approximately 30 minutes. The exact conservative fallback is persisted before
+waiting and cannot be invented after expiry.
+
+**CHANGE.** After Phase F separates authority-bearing cases, change the default
+and tighten fallback validation/recording at the true-decision seam.
+
+**INVARIANTS.** No timeout for Failure Escalation, Authorization, Human
+Verification, or PLAN Revision; fallback stays inside frozen authority.
+
+**TEST.** Default/config override, fallback persisted before wait, late answer,
+restart, and categorical no-timeout regression.
+
+## Phase H — human status and recovery UX
+
+**CURRENT.** Status exposes legacy state but not one complete semantic recovery
+explanation.
+
+**TARGET.** Read-only status explains why stopped, Failure Class, Human Request
+Semantic, allowed and recommended actions, relevant budgets, and recovery
+authority.
+
+**CHANGE.** Compose existing authoritative records and typed projections into a
+read-only status view; recommendations stay advisory.
+
+**INVARIANTS.** Status performs no writes and grants no lifecycle power. Legal
+actions are derived mechanically from Controller policy and authority guards.
+
+**TEST.** Golden status cases for every stop category, missing/corrupt
+observability artifacts, no-side-effect checks, and full regression.
+
+## Completion ledger
+
+| Phase | Completed work | Files / tests | Compatibility / remaining migration |
+| --- | --- | --- | --- |
+| 0 | Repository/docs/history audit completed; frozen documents reconciled and required records created. | Normative Markdown files; registry/section inspection; `git diff --check`. | Existing candidate code remains outside this docs phase until phase-specific validation. |
+| A-H | Pending. | — | Update immediately after each validation gate. |
+
+## Known legacy ambiguity
+
+- `development_blocked` carries attempt exhaustion, repair-planning failure,
+  possible external blocking, and plan-revision macro semantics.
+- `process_error` lacks producer-domain provenance.
+- timeout and verification failure/setup signals lack decisive attribution in
+  legacy state.
+- `stop_unhandled` can mask the originating unknown signal in status output.
+- `stage_decision` currently lacks a universal typed proof that every answer is
+  objective-preserving.
+
+Until normalized, each ambiguous failure is `UNKNOWN_FAILURE` and must not gain
+automatic recovery authority.

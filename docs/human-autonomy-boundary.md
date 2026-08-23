@@ -1,0 +1,614 @@
+# Human Autonomy Boundary
+
+Version: 1.0
+Status: normative frozen human-authority contract; implementation is phased
+
+Implementation ledger: `docs/recovery-architecture-implementation-plan.md`.
+
+This document defines five distinct human-facing authority systems:
+
+1. **Failure Escalation（失败升级）**
+2. **Human Decision Required（人工决策请求）**
+3. **Human Authorization Required（人工授权请求）**
+4. **Human Verification（人工验证）** — the human acts as verifier of the
+   deliverable; historical documents may call this Product Verification.
+5. **Operator Intervention（操作员干预）** — a separate recovery protocol
+   that records guidance and may open only its defined bounded epochs.
+
+PLAN Revision is another explicit, no-timeout approval/recovery protocol. It is
+not collapsed into Operator Intervention or automatically relabeled Human
+Authorization; a proposal that changes user-owned semantics additionally
+requires Human Authorization.
+
+This document builds on `docs/failure-classification-map.md` and refines its
+separation into semantics, timeout policy, current mapping, authority, and
+migration rules.
+
+At baseline `03dc08f` these categories are semantic projections above legacy
+runtime signals. Candidate observation/shadow code may record projections, but
+the state machine, routing table, budget authorities, Verified Gate, and Audit
+remain authoritative. No projection or recommendation grants a transition.
+
+---
+
+## 1. Core principle
+
+**Failure and Decision are different categories.**
+
+- **Failure（失败）** — *the system cannot complete the current
+  objective.* The system attempted automatic recovery and cannot
+  safely continue. Handled by Failure Classification + Recovery Policy
+  (`docs/failure-classification-map.md` Sections 2–4).
+- **Decision（决策）** — *the system can continue, but a choice
+  requires human input.* Execution is healthy; a legitimate choice is
+  open. Handled by this boundary.
+
+A stop that belongs to one category must never be serviced by the
+mechanisms of the other. Concretely:
+
+- A failure escalation must never be resolved by a decision timeout or
+  a default answer. Silence never repairs a failure.
+- A decision request must never be escalated as though the system were
+  broken. The system is not failing; it is asking.
+- An authorization request must never be answered by anyone other than
+  the human. Neither a failure-recovery protocol, a timeout, nor a
+  model choice may substitute for the human's consent.
+
+Use two axes. First record **why the system stopped**: failure escalation,
+ordinary decision, authorization request, or Human Verification. Then record
+**which explicit human protocol/action may follow**, such as PLAN Revision or
+Operator Intervention. A recovery action does not relabel the originating
+failure as a decision or authorization. Ambiguous request semantics fail closed
+without using a timeout.
+
+---
+
+## 2. Semantic definitions
+
+### 2.1 Failure Escalation（失败升级）
+
+**Meaning.** The system attempted automatic recovery within its
+existing budgets and cannot safely continue. The escalation is the
+*terminal record* of a failure history (see Failure Classification Map
+Section 3.3): it says "automatic handling is exhausted; a human must
+act."
+
+**Examples** (current `human_required_reason` values in parentheses):
+
+- repair-round budget exhausted (`repair_limit_reached`);
+- audit protocol budget/corrections exhausted or structurally invalid
+  auditor output (`audit_protocol_failed`);
+- the verification environment is durably unavailable
+  (`verification_environment_unavailable`);
+- a stage exhausted its lifetime Development attempt budget, or
+  Development-side repair planning failed structurally
+  (`development_blocked` — note: this reason is currently overloaded;
+  see Section 3.3 and Failure Classification Map Section 3.3).
+
+**Timeout policy.** **No timeout continuation. Ever.** The
+`human_required` macro state carries no deadline field. Ordinary
+`autonomous-resume` refuses it; only explicit human entry points
+(operator intervention, `autonomous-fresh-audit`,
+`autonomous-revise-plan`, requirement revision at start) may leave it.
+A deadline that "auto-continues" a failure escalation would convert
+silence into a recovery decision — exactly what Section 5 forbids.
+
+**Human authority.** The human may provide **diagnosis** and
+**constraints**, then invoke an existing explicit recovery protocol. Operator
+Intervention may open only recovery/finalizer, Audit protocol, and Audit repair
+epoch windows. PLAN Revision may replace an exhausted logical-stage
+incarnation; a fresh Audit Cycle uses its own existing authority. None resets
+history or global accounting, and escalation never grants model authority.
+
+### 2.2 Human Decision Required（人工决策请求）
+
+**Meaning.** Multiple valid approaches exist while the objective is
+untouched:
+
+- requirements unchanged;
+- acceptance criteria unchanged;
+- user goals unchanged.
+
+The question is *"which way forward?"*, not *"what went wrong?"*. A
+decision request is **not a failure event**, is never recorded as one,
+and draws on no recovery route (Failure Classification Map Section
+9.1).
+
+**Examples:**
+
+- implementation strategy selection (library vs. hand-rolled; rewrite
+  vs. extend);
+- engineering trade-offs within unchanged acceptance (performance vs.
+  memory; sync vs. async);
+- resource allocation choices that do not change scope.
+
+**Timeout policy.** **Timeout allowed（决策超时）.** Because every
+option preserves the objective, a *predefined default* is a safe
+answer. When the request goes unanswered until its deadline, the
+runtime may continue using the default.
+
+**Fallback restrictions.**
+
+1. The fallback must be **predefined at request creation** — written
+   into the pending record before the wait starts, never invented at
+   deadline time.
+2. The fallback must itself satisfy the Decision precondition: it may
+   not change requirements, acceptance criteria, user goals, safety
+   constraints, or product scope. If no safe default exists, the
+   request is not a Decision — classify it Authorization (Section
+   2.4).
+3. The fallback must be **recorded as a fallback**. The resolution
+   artifact carries `source="fallback"`, and the decision log makes
+   the non-human origin inspectable.
+4. Timeout continuation is the *only* thing a fallback authorizes. It
+   grants no budget, opens no epoch, and resolves no failure.
+
+### 2.3 Human Authorization Required（人工授权请求）
+
+**Meaning.** Continuing requires **changing** any of:
+
+- requirements;
+- objectives;
+- acceptance criteria;
+- safety constraints;
+- product scope.
+
+The human is not being asked for advice among safe options; the system is
+asking permission to alter what the human owns. PLAN Revision remains a
+separate explicit no-timeout approval/recovery protocol. A revision that
+changes any item above additionally requires Human Authorization; a replacement
+stage within frozen semantics does not become an ordinary timeout-able Decision.
+
+**Examples:**
+
+- adding features or removing required behavior;
+- lowering acceptance criteria;
+- changing product direction or user-defined goals;
+- re-activating a changed authoritative requirement set (the human
+  edited the requirement source; the runtime detects drift).
+
+**Why timeout is forbidden.** Silence must never be interpreted as
+consent. An authorization request exists precisely because the runtime
+proposes to modify something only the human may modify; a timeout
+default that "approves" the change would let the system *grant itself
+the human's authority* — self-authorization by deadline. There is no
+safe predefined default for "change what the user asked for,"
+because any default *is* a choice the human never made. Therefore:
+**must pause until explicit human authorization; no automatic
+continuation.** A request that receives no answer simply remains
+pending, indefinitely.
+
+### 2.4 Two-axis classification
+
+First classify the fact that caused the stop:
+
+1. If the system cannot complete the current objective, record **Failure
+   Escalation**. A later recovery proposal does not erase or rename it.
+2. If execution is healthy but continuation proposes changing user-owned
+   semantics, record **Human Authorization Required**.
+3. If execution is healthy and all alternatives plus the pre-recorded fallback
+   preserve the objective, record **Human Decision Required**.
+4. **Human Verification** is orthogonal and comes from requirement verification
+   policy, not this failure/request choice.
+
+Then select an independently authorized human protocol/action. PLAN Revision or
+Operator Intervention may follow a Failure Escalation; that does not transform
+the failure into an authorization or decision. If a recovery proposal itself
+changes user-owned semantics, record a separate Authorization request and keep
+the original failure history. Ambiguous semantics fail closed with no timeout.
+
+---
+
+## 3. Current implementation mapping
+
+The runtime today implements the boundary through three status values
+(`src/long_agent_orchestrator/autonomous_state.py:23-30`):
+`blocked` (fail-closed non-human stop), `waiting_input` +
+`pending_input_type` (waiting for structured human input), and
+`human_required` + `human_required_reason` (escalation/authority
+terminals). The mapping below records, for each mechanism, its current
+behavior and its **future semantic ownership** under this boundary.
+
+| Mechanism | Current surface | Future semantic ownership |
+| --- | --- | --- |
+| `human_required` | Macro stop status, six reasons, exit code 3, no deadline | **Split**: failure escalations + one authority event (see 3.1) |
+| `human_required_reason` | Six-value Literal, uniform "stop" routing | **Split** by category (see 3.2) |
+| `stage_decision` | `waiting_input` pending with 15-min default deadline + fallback | **Candidate Human Decision Required**; objective preservation is not mechanically proven, so Phase G is gated on the Phase F producer audit |
+| `plan_revision` | `waiting_input` pending, `deadline=None`, fallback refused | Independent no-timeout PLAN approval/recovery protocol; additionally Authorization when user-owned semantics change |
+| `requirement_revision_required` | `human_required` reason from requirement-source drift | **Human Authorization Required** (authority event, not a failure) |
+| `requirement_verification` | `waiting_input` + immutable HVRQ, no deadline | **Human Verification** |
+| Operator Intervention | explicit INT record and Controller-derived anchor/epoch | Separate recovery protocol; never a request answer or product verdict |
+
+### 3.1 `human_required`（宏观状态）
+
+**Current behavior.** A dedicated status entered only through
+`escalate_to_human_required` (`src/long_agent_orchestrator/
+human_required_escalation.py`), which validates the reason, preserves
+the pre-escalation continuation facts (first crossing only),
+**terminates the active operator-intervention epoch**, and overwrites
+`last_stage_result = "human_required"`. The routing table stops on it
+unconditionally (`autonomous_routing.py`: no Development, Audit, or
+Repair may automatically continue); `autonomous-resume` refuses it
+("explicit human action is required"); the CLI exits with code 3.
+Leaving the state requires an explicit human entry point: operator
+intervention (which restores the preserved source workflow), a fresh
+audit (`autonomous-fresh-audit`, reason-gated), or the plan-revision
+workflow (`autonomous-revise-plan`, reason-gated to
+`development_blocked`). Historical reason/detail/timestamp are never
+erased by resume.
+
+**Future semantic ownership.** The macro mechanics (fail-closed stop,
+epoch termination, source-state preservation, immutable history) are
+correct for **Failure Escalation** and must be preserved. What must
+*not* persist is the conflation of categories inside one status: today
+`human_required` terminates failure histories (`repair_limit_reached`,
+`audit_protocol_failed`, `verification_environment_unavailable`,
+`development_blocked`) but also carries `requirement_revision_required`,
+which is not a failure at all (Section 3.5), and reserves
+`human_decision_required`, which this boundary re-owns as a decision
+state (Section 3.2). Future evolution keeps `human_required` as the
+Failure Escalation terminal and expresses authorization waits in the
+`waiting_input` family, where an explicit pending human answer — never
+a deadline — resolves them.
+
+### 3.2 `human_required_reason`
+
+**Current behavior.** Closed six-value Literal
+(`src/long_agent_orchestrator/autonomous_state.py:41-53`):
+`repair_limit_reached`, `audit_protocol_failed`,
+`verification_environment_unavailable`,
+`requirement_revision_required`, `human_decision_required`,
+`development_blocked`. Routing is uniform stop; the reason selects
+which human entry point is *legal* (e.g. fresh-audit accepts only
+`audit_protocol_failed`; revise-plan only `development_blocked`).
+
+**Future semantic ownership.**
+
+| Reason | Future category | Note |
+| --- | --- | --- |
+| `repair_limit_reached` | Failure Escalation | Terminal of PRODUCT_DEFECT repair-budget exhaustion. |
+| `audit_protocol_failed` | Failure Escalation | Terminal of AUDIT_PROTOCOL_FAILURE. |
+| `verification_environment_unavailable` | Failure Escalation | Terminal of durable ENVIRONMENT_FAILURE. |
+| `development_blocked` | Failure Escalation — **after split** | Currently overloaded (stage budget exhaustion; repair-planning protocol failure; reserved design-level blocker; the plan-revision workflow macro-state). Must be *separated* into single-meaning reasons (Failure Classification Map Sections 3.3, 7) before it can be classified cleanly. |
+| `requirement_revision_required` | **Human Authorization Required** | Not an execution failure: an authority/consistency event (Section 3.5). |
+| `human_decision_required` | **Human Decision Required** | Reserved Literal with **no runtime setter**. This boundary assigns its meaning (§2.2); any future setter must implement the §2.2 fallback restrictions and must not route through the failure-escalation macro state. |
+
+### 3.3 `stage_decision`
+
+**Current behavior.** The single timeout-eligible human-input surface.
+A Development stage may propose a structured question in
+`STAGE_RESULT.json` (`human_request`); the Controller creates a
+`pending-human-input.json` record (`create_pending_for_stage`) and
+sets `status="waiting_input"`,
+`pending_input_type="stage_decision"`. The pending record carries a
+**predefined `fallback`** and a **deadline**:
+`deadline = created_at + human_wait_minutes`
+(`src/long_agent_orchestrator/human_input_runtime.py:374`), default
+**15 minutes** (Section 4.2). The human answers via
+`autonomous-answer`; `resolve_pending_input` applies a timely answer
+with `source="human"`, and at deadline-without-answer applies the
+fallback with `source="fallback"`; late answers are discarded. The
+resolution is durably recorded (`human-resolution.json`, appended to
+`DECISIONS.md`), and the graph routes back to Development
+(`paused + handoff_ready + stage_complete`). In non-continuous mode an
+unresolved pending is a true operator boundary: the invocation returns
+immediately and no deadline is applied while the operator is away.
+
+**Target semantic ownership.** This surface is only a **candidate Human
+Decision Required** until Phase F audits every producer and mechanically proves
+that the question, all answers, and the persisted fallback preserve
+Requirements, Acceptance Criteria, goals, scope, and safety. The current
+predefined fallback and recorded source are necessary but not sufficient.
+Neither a weak event label nor a shadow-policy match proves that precondition.
+Phase G must not change the timeout default until authority-bearing questions
+are separated into no-timeout protocols.
+
+### 3.4 `plan_revision`
+
+**Current behavior.** A model (Development stage, or the read-only
+planner behind `autonomous-revise-plan` after
+`HUMAN_REQUIRED(development_blocked)`) *proposes* a PLAN revision in
+`PLAN_REVISION_REQUEST.json`; the Controller screens it
+(`screen_plan_revision_request`: `human_review` or `rejected`) and, on
+`human_review`, creates a pending input with **`deadline=None`** and
+the literal fallback text *"No automatic fallback; explicit human
+approval is required."*
+(`src/long_agent_orchestrator/plan_revision_runtime.py`). Resolution
+accepts only an explicit human answer (`autonomous-answer`; decision
+parsed as approve / reject / revise); `apply_plan_revision_resolution`
+**refuses fallback** ("PLAN revisions cannot be resolved by fallback"),
+re-screens, persists an immutable audit, and only then merges: approved
+stages become fresh incarnations (`attempts = 0`, new lifetime budget)
+while unchanged stages keep their runtime state. Reject/revise of a
+request that originated from `HUMAN_REQUIRED(development_blocked)`
+**restores the boundary** rather than continuing
+(`human_required_plan_revision_reentry.py`). The waiting-input handler
+never polls or applies deadlines for this input type.
+
+**Target semantic ownership.** PLAN Revision remains its own explicit,
+no-timeout PLAN-authority protocol and Recovery Route. It may replace an
+exhausted stage with a fresh incarnation while preserving the old stage and
+history. When a revision proposes changes to Requirements, Acceptance Criteria,
+goals, product scope, or safety, the proposal also requires Human Authorization;
+the PLAN protocol alone cannot authorize those semantics. The implemented
+no-deadline, no-fallback, boundary-restoring behavior remains mandatory.
+
+### 3.5 `requirement_revision_required`
+
+**Current behavior.** Raised when the frozen bytes of the active
+authoritative Requirement Revision no longer match the repository —
+i.e. the human changed the requirement source during the task
+(`enforce_requirement_source_authority` →
+`escalate_to_human_required(requirement_revision_required)`,
+`src/long_agent_orchestrator/requirement_source_authority.py:304-311`).
+The guard runs at every Controller continuation seam (after each
+Development invocation, on resume, in the waiting-input node, before
+publishing a plan revision, in front of completion authority). The
+detail text states the contract: *"autonomous continuation is
+prohibited until an explicit human Requirement revision or restart."*
+The only production path that creates and activates a new Requirement
+Revision is the human supplying `--requirement-file` at
+`autonomous-start`. (Malformed authority artifacts are deliberately
+distinct: they fail closed as `blocked` /
+`requirement_revision_invalid`, not as this reason.)
+
+**Future semantic ownership.** **Human Authorization Required** — and
+
+**Known gap.** There is no clean in-band lifecycle that approves and activates
+an arbitrary Requirement mutation while invalidating/rebinding PLAN, Snapshot,
+Audit, and verification authority. In practice the safe exit may require a new
+start/restart. A future protocol must persist current/proposed values and the
+affected authority surface, require explicit approval, and have no timeout.
+specifically the *human-initiated* flavor: the human has already
+exercised their authority; the runtime has only detected it and must
+stop. It is not an execution failure and must not be classified as
+one; Failure Classification Map Section 3.3 already records it as an
+authority/consistency event rather than a failure class. Its current
+treatment (durable stop at every seam, no deadline, only an explicit
+human revision unblocks) matches §2.3 exactly. A future semantic
+refactor may express it as an authorization wait rather than a failure
+terminal, but the enforcement points and the fail-closed posture are
+already correct and must not weaken.
+
+### 3.6 `requirement_verification`
+
+**Current behavior.** When the Verified Gate finds no blocking
+requirement but at least one Required manual/hybrid requirement
+pending its human side, the completion runtime creates an immutable
+**Human Verification Request** (`HVRQ-NNNNNN`, bound to one Requirement
+Revision + Project Snapshot + Audit Cycle) and sets
+`status="waiting_input"`,
+`pending_input_type="requirement_verification"`,
+`last_stage_result="human_verification_pending_input"`. The human
+answers per requirement via
+`autonomous-verify --decision REQ_ID=STATUS` with status `verified` /
+`rejected` / `deferred`; submissions are an append-only ledger and
+already-decided requirements can never be rewritten. `verified`
+produces Human Evidence and derives `final_status="verified"` through
+the deterministic Controller rules; `rejected` derives `blocked`, the
+request itself is concluded (the human is never forced to answer
+siblings), and the state returns to the re-audit seam where the next
+Verified Gate routes the rejection **through repair authority**;
+`deferred` mutates nothing and the wait continues. The wait is handled
+by a dedicated resolver that must never fall into the generic
+stage-decision waiting path.
+
+**Future semantic ownership.** **Human Verification（人工验证）.**
+The human is not deciding among options and not authorizing a change —
+the human is *verifying the deliverable* against the frozen
+requirement source. This is a fourth interaction type (Section 4.3),
+distinct from all three boundary categories; conflating it with either
+Decision or Authorization would be a category error. Its current
+mechanics — immutable request, append-only incremental decisions,
+deterministic final-status derivation, rejection-through-repair —
+already match that ownership and must be preserved.
+
+### 3.7 Operator Intervention
+
+**Current and target ownership.** Operator Intervention is a separate recovery
+protocol, not a Decision answer, Authorization approval, PLAN Revision, or
+Human Verification verdict. The Controller derives the Recovery Anchor from
+durable workflow state; operator/model prose is guidance and constraints only.
+
+An operator **may**:
+
+- provide diagnosis and constraints;
+- explicitly activate the already-defined bounded recovery/finalizer, Audit
+  protocol, or Audit repair epoch windows.
+
+An operator **may not**:
+
+- select or override the Recovery Anchor;
+- replenish a logical stage's Development attempts or reset global accounting;
+- change PLAN/Requirement/Acceptance/scope/safety semantics through guidance;
+- modify evidence or an Audit verdict;
+- answer Human Verification, declare completion, or bypass the Verified Gate.
+
+Every intervention and epoch baseline is durable. Historical counters remain
+cumulative. See `docs/operator-intervention-runtime.md`.
+---
+
+## 4. Timeout policy
+
+### 4.1 Normative table
+
+| Boundary category | Timeout continuation |
+| --- | --- |
+| **Failure Escalation** | **Forbidden — no timeout continuation.** No deadline exists on the `human_required` macro state; ordinary resume refuses it; only explicit human action leaves it. Silence never repairs a failure. |
+| **Human Decision Required** | **Allowed.** Deadline with predefined default fallback, recorded as `source="fallback"`. The only category that may continue on silence. |
+| **Human Authorization Required** | **Forbidden — no timeout.** `requirement_revision_required` prohibits continuation at every seam. PLAN Revision is a separate no-timeout protocol and is not collapsed into this request category. Silence keeps the task paused, indefinitely. |
+| **Human Verification** | **Forbidden — no timeout.** The HVRQ carries no deadline field; `waiting` can persist indefinitely; `deferred` intentionally leaves requirements pending. A timeout default would fabricate human verdicts. |
+| **PLAN Revision** | **Forbidden — no timeout.** The pending record has `deadline=None`; resolution rejects fallback and requires explicit human action. |
+
+The decision-timeout mechanism is **not** a failure-recovery
+mechanism and **not** an approval mechanism. It answers one question
+only: "which of several objective-preserving options shall we take by
+default?"
+
+### 4.2 Current implementation: `stage_decision` default is 15 minutes
+
+The only implemented timeout is the stage-decision deadline:
+
+- CLI flag: `--human-wait-minutes`, `default=15` ("Minutes to wait for
+  human decision before using fallback"; positive integer)
+  (`src/long_agent_orchestrator/cli.py`, parser and the
+  `getattr(..., 15)` default-fallbacks in the resume/start paths; the
+  same default is carried by the graph handler factory).
+- Deadline arithmetic: `deadline = created_at +
+  timedelta(minutes=human_wait_minutes)`
+  (`src/long_agent_orchestrator/human_input_runtime.py:374`).
+- On expiry without a timely answer, the resolution is applied with
+  `source="fallback"`; in continuous mode the runtime polls inline
+  (1.5 s interval) up to the deadline, then falls back; in ordinary
+  mode the invocation returns to the operator and no deadline runs
+  while the operator is away.
+
+**TARGET:** after Phase F proves that each eligible request and fallback is
+objective-preserving, Phase G may make the configurable default approximately
+30 minutes. Until that proof and separation, the implemented **15-minute**
+default remains unchanged. The number never expands eligibility: only a true
+Human Decision may time out.
+
+### 4.3 Non-goals for timeout
+
+No future change may add a deadline to: the `human_required` macro
+state, `plan_revision` pendings, the `requirement_revision_required`
+stop, or any Human Verification Request. "Configurable timeout for
+authorization" is a contradiction in terms — see Section 2.3.
+
+---
+
+## 5. Human authority boundary
+
+This section partitions decision authority between models and humans.
+It refines the Human CAN / CANNOT lists of the Failure Classification
+Map (Section 5) and the operator-intervention authority boundaries
+(`docs/operator-intervention-runtime.md` Section 10); it adds no
+authority and removes none.
+
+### 5.1 What models may decide
+
+Within the frozen requirement set, existing budgets, and protocol
+contracts:
+
+- **Technical means.** How to satisfy an unchanged requirement:
+  implementation strategy, code changes, stage plans, repair plans.
+  This is the Development Agent's entire legitimate discretion.
+- **Proposing, never resolving.** A model may *raise* a structured
+  human request — a stage-decision question, a PLAN-revision request,
+  an audit verdict, a verification definition — and must then stop at
+  the boundary. Proposal is a power; resolution is not.
+- **Owned verdict seams.** The Task Auditor produces automated
+  requirement verdicts and the Development Agent produces supporting
+  claims, each through their controlled interfaces, each validated and
+  persisted by the Controller. Authority here is *procedural*: the
+  model speaks within its seam; the Controller owns the transition.
+- **Objective-preserving choices.** Choices where every option leaves
+  requirements, acceptance, and goals untouched may be taken
+  autonomously; when such a choice is genuinely open and consequential,
+  the correct expression is a **Human Decision Required** request with
+  a predefined default — a question, asked before acting, not a
+  unilateral act.
+
+In all cases the model never chooses lifecycle transitions: routing is
+table-driven Controller authority.
+
+### 5.2 What models must never decide
+
+- **Anything in Section 2.3's list.** No model may change
+  requirements, objectives, acceptance criteria, safety constraints,
+  or product scope — including authorizing itself further Development
+  past an exhausted budget. If a model believes a requirement must
+  change, it requests human authorization; it never edits the source.
+- **Self-answering.** No model may resolve a human request it raised —
+  not by direct answer, not by reinterpreting operator guidance as an
+  answer, not by deadline.
+- **Treating silence as consent.** Silence may select only a
+  predefined Decision fallback (§2.2). Silence over an escalation or
+  an authorization request must leave the task stopped.
+- **Human verification.** No model may set a manual/hybrid
+  requirement's human status, produce Human Evidence, or mark such a
+  requirement `verified`. Product acceptance is human property
+  (§3.6).
+- **Completion and downgrade.** No model may declare TASK_COMPLETE
+  past the Verified Gate, downgrade a `Required` requirement, or
+  override the gate with natural-language justification.
+- **Budgets and history.** No model may raise budgets, reset counters,
+  open or extend autonomy epochs, or rewrite evidence, verdicts,
+  failure history, or requirement semantics (no second model-generated
+  requirement interpretation).
+
+### 5.3 What humans decide — and how they are bounded
+
+Humans decide: diagnosis of ambiguous failures; constraints; explicit
+recovery actions (fresh Audit, PLAN Revision, or Operator Intervention); and
+product outcomes (verify/reject requirements, accept or refuse the deliverable).
+The *how* remains bounded: evidence and recorded verdicts are immutable;
+Operator Intervention may renew only its three defined epoch families; only a
+human-approved PLAN Revision may create a replacement stage with a new local
+Development budget; global accounting never resets. No human path bypasses the
+Verified Gate — human product decisions are recorded within it. Within those
+constraints, human product decisions are final.
+
+---
+
+## 6. Migration principles
+
+Evolution toward this boundary is constrained by five rules. They
+mirror and extend the Phase 0 non-goals (Failure Classification Map
+Section 8) and the operator-intervention compatibility contract.
+
+1. **No state machine rewrite.** The existing status enum, routing
+   table, and lifecycle loop remain the sole control-flow authority.
+   The boundary is expressed as classification above existing
+   signals — derived labels, additive fields, reason-value splits —
+   never as a new engine. Old checkpoints must load and resume with
+   no migration.
+2. **Additive evolution.** New categories, reasons, and pending types
+   are added; existing literals are never re-purposed in place.
+   Overloaded states are **split** into new single-meaning values
+   (`development_blocked` first), with old values still readable as
+   history. Each new human-facing state must define its boundary
+   category, timeout policy, authority, and budget impact *before*
+   introduction (Failure Classification Map Section 7).
+3. **Classification before routing.** No routing decision may consume
+   a human-boundary signal semantically until that signal carries an
+   explicit classification. Concretely: Stage 0 — current behavior
+   unchanged, this document descriptive; Stage 1 — derive and persist
+   the category (Escalation / Decision / Authorization /
+   Verification) for every human-facing stop; Stage 2 — connect
+   routing to the classification only where the mapped behavior is
+   already identical to the current behavior (e.g. refusing deadlines
+   for Authorization is already implemented; §3.3's precondition
+   check is *not*, and must not be enforced until Stage 1 data
+   exists).
+4. **Preserve audit authority.** The Verified Gate, immutable
+   verdicts and evidence, requirement-revision identity, snapshot
+   binding, and rejection-through-repair are untouched by boundary
+   work. Human product decisions remain recorded as verdicts; no
+   category label may create a path around the gate.
+5. **Preserve budget rules.** Classification grants no budget. Operator
+   Intervention may open only its existing recovery/finalizer, Audit protocol,
+   and Audit repair epoch windows with immutable baselines. Logical-stage
+   Development attempts remain non-renewable except through a human-approved
+   replacement stage in PLAN Revision; global calls/tokens/cost/runtime remain
+   cumulative. A Decision fallback consumes only already-authorized
+   continuation and opens no repair window, Audit Cycle, or attempt.
+
+A change that cannot satisfy all five is not ready. The safest path is
+the one already proven by the Phase 0/1.5 line: document the semantics,
+map the existing signals, then tighten routing one seam at a time,
+always fail-closed.
+
+---
+
+## 7. Non-goals
+
+This document confers no runtime authority by itself. It does not activate the
+dead `human_decision_required` reason, certify legacy `stage_decision`
+producers, add a Requirement-mutation protocol, change the 15-minute current
+default, grant a fallback to any no-timeout system, or reclassify history.
+
+Every human-facing state, waiting type, timeout, and recovery action must conform
+to Sections 2–6 and pass the implementation plan's focused and full validation
+gate before it becomes authoritative.

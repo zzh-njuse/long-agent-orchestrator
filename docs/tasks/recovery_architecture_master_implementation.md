@@ -1,0 +1,113 @@
+# Recovery Architecture Master Implementation
+
+Status: active implementation record
+Baseline: `03dc08feb88b712a09c08132336ccab170fba3f0`
+Branch: `refactor/vnext-architecture-compliance-qwen38`
+
+## Purpose
+
+This record is the durable source of truth for the repository-wide Failure,
+Recovery, and Human Autonomy architecture implementation. The work starts from
+the preflight-before-execution baseline, incorporates the existing uncommitted
+architecture work, and proceeds through independently validated phases. It is
+not permission to operate on any live task.
+
+## Frozen decisions
+
+- Failure and Decision are different semantics. A failure means the current
+  objective cannot be completed; a decision means execution can continue but
+  needs a human choice.
+- The Failure Class registry contains exactly:
+  `PRODUCT_DEFECT`, `VERIFICATION_INFRASTRUCTURE`,
+  `VERIFICATION_FAILURE`, `ENVIRONMENT_FAILURE`,
+  `AUDIT_PROTOCOL_FAILURE`, `CONTROL_PLANE_FAILURE`, and
+  `UNKNOWN_FAILURE`.
+- The Recovery Route registry contains exactly: Retry Current Execution,
+  Verification Repair, Development Repair, Audit Recovery, PLAN Revision, and
+  Human Resolution.
+- Classification is descriptive input. The Controller owns accounting and
+  routing; validators own admissibility; models may diagnose or propose but do
+  not acquire lifecycle authority.
+- Failure Escalation, Human Decision Required, Human Authorization Required,
+  Human Verification, PLAN Revision, and Operator Intervention retain distinct
+  authority and timeout semantics.
+- Existing Requirements, Acceptance Criteria, user goals, scope, safety
+  constraints, Audit authority, Human Verification authority, evidence, and
+  historical counters remain authoritative.
+- A logical-stage incarnation has a hard lifetime Development-attempt budget.
+  Ordinary resume, recovery, finalizer retry, and Operator Intervention cannot
+  replenish it. Additional Development authority requires an explicitly human-
+  approved PLAN Revision that creates a replacement stage with a new local
+  budget while preserving the prior stage and its history.
+- Operator Intervention may open only the bounded epoch windows its existing
+  contract defines: recovery/finalizer, Audit protocol correction, and Audit
+  repair. It cannot open a Development-attempt epoch or choose truth.
+- Global model calls, tokens, cost, and runtime remain cumulative across every
+  resume, recovery, PLAN Revision, fresh Audit Cycle, and intervention.
+- Verification preflight remains the single mechanical validation gate before
+  command execution. No second verification-definition parser may be added.
+
+## Forbidden changes
+
+- Never mutate `/home/agent/.local/state/long-agent-orchestrator` or
+  `/home/agent/projects/delta-loot-simulator-vnext-e2e-r2` and never resume or
+  intervene in the real R2 task.
+- Never reset or clean the repository, discard existing work, fabricate
+  evidence, rewrite history/counters, or silently grant attempts.
+- Never let classification, model prose, a timeout, or Operator Intervention
+  change Requirements, Acceptance Criteria, product scope, user goals, safety
+  boundaries, or product truth.
+- Operator/model text cannot select or override a Recovery Anchor. The
+  Controller may derive and record one only from authoritative durable state.
+- Never reclassify a context-limit/prompt-length failure as transient merely to
+  obtain retries.
+
+## Implementation phases
+
+| Phase | Objective | Gate |
+| --- | --- | --- |
+| 0 | Audit current code, documents, history, and uncommitted candidate work; publish normative map, policy matrix, human boundary, and implementation plan. | Documentation consistency and diff inspection. |
+| A | Add a pure seven-class classifier and expose it only through read-only observation/status surfaces. | Pure-function cases, legacy compatibility, architecture-sensitive regressions. |
+| B | Add durable typed provenance for overloaded signals and normalize only mechanically equivalent retry registries. | Legacy states load; routing is unchanged; full regression. |
+| C | Introduce a typed Controller-owned Recovery Policy projection and migrate only equivalent branches first. | Old durable state maps to the same next action. |
+| D | Add bounded Verification Infrastructure recovery without creating Development authority. | Dedicated budget/no-progress/escalation tests and full regression. |
+| E | Add structured Verification Failure diagnosis whose output is validated and mapped by the Controller. | Product/verifier/ambiguous cases and no model routing authority. |
+| F | Normalize human request semantics and add a persisted authorization proposal seam where safely supported. | Timeout categories and authority surfaces are mechanically separated. |
+| G | Normalize timeout-able Human Decision handling only after Phase F proves objective preservation. | Pre-recorded fallback; no timeout for every hard-stop category. |
+| H | Expose failure, request, budget, recommended action, and recovery authority in read-only status UX. | Advice cannot grant actions; status regressions. |
+
+## Validation gates
+
+For every behavior-affecting phase:
+
+1. run focused tests for the changed surfaces;
+2. run architecture-sensitive recovery, verification, audit, human-boundary,
+   budget, history, and legacy-state tests;
+3. inspect `git diff` and run `git diff --check`;
+4. run full `uv run pytest -q`, `uv run ruff check .`, and
+   `uv run mypy src`;
+5. commit only a coherent phase whose required validation passes.
+
+A known pre-existing tool/type-check debt must be reported rather than hidden.
+It may not be "fixed" by weakening checks.
+
+## Completion criteria
+
+- Normative documents and the implementation ledger agree with frozen
+  semantics.
+- Each safely implementable phase is committed independently with its tests.
+- Ambiguous legacy inputs fail closed until typed facts disambiguate them.
+- Verification infrastructure recovery cannot consume or grant product
+  Development attempts.
+- No timeout accepts authorization, resolves failure, verifies a product, or
+  revises a PLAN.
+- Full regression results and any human-authority design block are recorded in
+  `docs/recovery-architecture-implementation-plan.md`.
+
+## Live ledger
+
+| Phase | State | Notes |
+| --- | --- | --- |
+| 0 | complete | Existing unified-event, context, hook, shadow-policy, and architecture-document work was preserved and audited as candidate input; frozen normative documents were reconciled. |
+| A | candidate exists; reconciliation required | The existing detector is pure and observation-only, but `development_blocked` and `process_error` currently defer instead of emitting the required ambiguous `UNKNOWN_FAILURE`. |
+| B-H | pending | Begin only after the previous phase's validation gate. |

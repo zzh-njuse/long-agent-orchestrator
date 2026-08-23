@@ -192,18 +192,16 @@ No accepted work is rerun; append-only histories are never rewritten.
 
 Control returns to the operator exactly for:
 
-1. HUMAN DECISION REQUIRED — the `human_required` macro state (all six
-   structured reasons: `repair_limit_reached`, `audit_protocol_failed`,
-   `verification_environment_unavailable`,
-   `requirement_revision_required`, `human_decision_required`,
-   `development_blocked`); an unresolved human input when the invocation
-   is not in inline-wait mode (`--continuous`); PLAN-revision requests
-   (only an explicit human answer resolves them — never a deadline
-   fallback); routing shapes classified `stop_unhandled` (e.g.
-   `handoff_invalid`, verification-infrastructure failures
-   `verification_timeout` / `verification_setup_error` /
-   `verification_rejected`, which pause for explicit human resume or
-   re-verification by the Phase 3C decision);
+1. HUMAN-FACING OR EXPLICIT RECOVERY BOUNDARY — the legacy
+   `human_required` macro state may represent Failure Escalation or a
+   Requirement authorization stop; it is not uniformly a Human Decision.
+   Unresolved pending input may represent a candidate stage Decision, PLAN
+   Revision, or Human Verification, each with the timeout contract in
+   `docs/human-autonomy-boundary.md`. Routing shapes classified
+   `stop_unhandled` (for example `handoff_invalid`,
+   `verification_timeout`, `verification_setup_error`, or
+   `verification_rejected`) are failure/operator stops, not ordinary
+   Decisions;
 2. HARD BUDGET — `pause_max_stages` (distinct
    logical stages per invocation, default 20, same-stage retries
    excluded); stage-local attempt budget exhaustion
