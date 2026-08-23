@@ -237,7 +237,7 @@ history, so each maps to the class whose escalation it terminates:
 | --- | --- | --- |
 | `passed` | — (not a failure) | |
 | `failed` | VERIFICATION_FAILURE | Candidate evidence of PRODUCT_DEFECT. |
-| `timeout` | VERIFICATION_FAILURE | **AMBIGUOUS** — see 3.2. |
+| `timeout` | UNKNOWN_FAILURE | **AMBIGUOUS** — see 3.2. |
 | `setup_error` | UNKNOWN_FAILURE | **AMBIGUOUS** until typed facts distinguish verifier contract/launcher from external environment. |
 | `rejected` | VERIFICATION_INFRASTRUCTURE | Command-policy refusal by the verification layer. |
 | Preflight failures (`command_policy`, `verifier_contract`, `setup_precondition`) | VERIFICATION_INFRASTRUCTURE | Describes the verifier, never the product; no execution occurs. |

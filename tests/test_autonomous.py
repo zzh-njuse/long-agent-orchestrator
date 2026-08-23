@@ -727,6 +727,11 @@ def test_autonomous_status_does_not_invoke_claude(
         max_turns=40,
     )
     save_autonomous_state(state, task_dir)
+    before_files = {
+        path.relative_to(task_dir): path.read_bytes()
+        for path in task_dir.rglob("*")
+        if path.is_file()
+    }
 
     # 调用 autonomous-status
     exit_code = main(
@@ -748,6 +753,15 @@ def test_autonomous_status_does_not_invoke_claude(
     assert payload["active_process_alive"] is False
     assert payload["claude_session_id"] == "status-session"
     assert payload["segment_count"] == 3
+    assert payload["failure_classification"] is None
+
+    after_files = {
+        path.relative_to(task_dir): path.read_bytes()
+        for path in task_dir.rglob("*")
+        if path.is_file()
+    }
+    assert after_files == before_files
+    assert not (task_dir / "events").exists()
 
     # 不存在 Claude 进程 —— 如果 fake_claude 被调用，说明有 bug
     # (这里通过不提供 --claude-executable 来验证不会尝试调用)
@@ -984,6 +998,7 @@ def test_autonomous_status_text_output(
     captured = capsys.readouterr()
     assert exit_code == 0
     assert "Status: completed" in captured.out
+    assert "Failure class: -" in captured.out
     assert "Health: completed" in captured.out
     assert "Session: text-session" in captured.out
     assert "Segments: 5" in captured.out
@@ -992,6 +1007,252 @@ def test_autonomous_status_text_output(
     assert "API retries: 3" in captured.out
     assert "Retry exhausted: True" in captured.out
     assert "Retry delays: 5, 15, 45" in captured.out
+
+
+def test_autonomous_status_classifies_development_blocked(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from long_agent_orchestrator.cli import _task_directory
+
+    state_root = tmp_path / "state"
+    task_dir = _task_directory(state_root, "development-blocked-status")
+    task_dir.mkdir(parents=True, exist_ok=True)
+    save_autonomous_state(
+        AutonomousState(
+            task_id="development-blocked-status",
+            repository_path="/tmp/repo",
+            task_description="Ambiguous development blocker",
+            base_commit="abc123",
+            status="human_required",
+            human_required_reason="development_blocked",
+        ),
+        task_dir,
+    )
+
+    exit_code = main(
+        [
+            "autonomous-status",
+            "--task-id",
+            "development-blocked-status",
+            "--state-root",
+            str(state_root),
+            "--json",
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    classification = payload["failure_classification"]
+    assert exit_code == 0
+    assert classification["failure_class"] == "UNKNOWN_FAILURE"
+    assert classification["confidence"] == "weak"
+    assert classification["ambiguous"] is True
+    assert classification["reason"] == "development_blocked"
+
+
+def test_autonomous_status_preflight_supersedes_stale_verification_result(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from long_agent_orchestrator.cli import _task_directory
+    from long_agent_orchestrator.verification import (
+        VerificationPreflightFailure,
+        VerificationRunResult,
+        save_verification_preflight_failure,
+        save_verification_result,
+    )
+
+    state_root = tmp_path / "state"
+    task_dir = _task_directory(state_root, "preflight-status")
+    task_dir.mkdir(parents=True, exist_ok=True)
+    save_autonomous_state(
+        AutonomousState(
+            task_id="preflight-status",
+            repository_path="/tmp/repo",
+            task_description="Preflight status",
+            base_commit="abc123",
+            status="paused",
+        ),
+        task_dir,
+    )
+    save_verification_result(
+        task_dir,
+        VerificationRunResult(
+            schema_version=1,
+            stage_id="stage-001",
+            repository_path="/tmp/repo",
+            started_at="2026-01-01T00:00:00+00:00",
+            completed_at="2026-01-01T00:00:01+00:00",
+            status="failed",
+            passed=False,
+            commands=(),
+            error="stale result",
+        ),
+    )
+    save_verification_preflight_failure(
+        task_dir,
+        VerificationPreflightFailure(
+            stage_id="stage-001",
+            category="command_policy",
+            reason="shell pipe is forbidden",
+            command_index=1,
+            command="grep marker file | tail -1",
+        ),
+    )
+
+    exit_code = main(
+        [
+            "autonomous-status",
+            "--task-id",
+            "preflight-status",
+            "--state-root",
+            str(state_root),
+            "--json",
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    classification = payload["failure_classification"]
+    assert exit_code == 0
+    assert classification["failure_class"] == "VERIFICATION_INFRASTRUCTURE"
+    assert classification["reason"] == "command_policy"
+    assert classification["signals"] == [
+        {
+            "name": "preflight_failure_category",
+            "value": "command_policy",
+        }
+    ]
+
+
+def test_autonomous_status_uses_current_requirement_state(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from long_agent_orchestrator.cli import _task_directory
+    from long_agent_orchestrator.requirement_state import (
+        RequirementStateDocument,
+        RequirementStateEntry,
+        save_requirement_state,
+    )
+
+    state_root = tmp_path / "state"
+    task_dir = _task_directory(state_root, "requirement-status")
+    task_dir.mkdir(parents=True, exist_ok=True)
+    save_autonomous_state(
+        AutonomousState(
+            task_id="requirement-status",
+            repository_path="/tmp/repo",
+            task_description="Requirement status",
+            base_commit="abc123",
+            status="paused",
+        ),
+        task_dir,
+    )
+    save_requirement_state(
+        task_directory=task_dir,
+        state=RequirementStateDocument(
+            schema_version=1,
+            requirement_revision_id="REQREV-000001",
+            project_snapshot_id="SNAP-000001",
+            audit_cycle=1,
+            requirements={
+                "REQ-001": RequirementStateEntry(
+                    requirement_id="REQ-001",
+                    required=True,
+                    verification="auto",
+                    automated_status="confirmed_gap",
+                    human_status="not_required",
+                    final_status="blocked",
+                )
+            },
+        ),
+    )
+
+    exit_code = main(
+        [
+            "autonomous-status",
+            "--task-id",
+            "requirement-status",
+            "--state-root",
+            str(state_root),
+            "--json",
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    classification = payload["failure_classification"]
+    assert exit_code == 0
+    assert classification["failure_class"] == "PRODUCT_DEFECT"
+    assert classification["confidence"] == "deterministic"
+    assert classification["ambiguous"] is False
+    assert classification["reason"] == "confirmed_gap"
+
+
+@pytest.mark.parametrize(
+    ("artifact", "expected_class", "expected_reason"),
+    [
+        (
+            "preflight",
+            "VERIFICATION_INFRASTRUCTURE",
+            "preflight_artifact_invalid",
+        ),
+        (
+            "requirement",
+            "CONTROL_PLANE_FAILURE",
+            "requirement_state_invalid",
+        ),
+    ],
+)
+def test_autonomous_status_fails_soft_for_corrupt_observability_artifact(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    artifact: str,
+    expected_class: str,
+    expected_reason: str,
+) -> None:
+    from long_agent_orchestrator.cli import _task_directory
+    from long_agent_orchestrator.requirement_state import requirement_state_path
+    from long_agent_orchestrator.verification import (
+        verification_preflight_failure_path,
+    )
+
+    state_root = tmp_path / "state"
+    task_dir = _task_directory(state_root, f"corrupt-{artifact}-status")
+    task_dir.mkdir(parents=True, exist_ok=True)
+    save_autonomous_state(
+        AutonomousState(
+            task_id=f"corrupt-{artifact}-status",
+            repository_path="/tmp/repo",
+            task_description="Corrupt status artifact",
+            base_commit="abc123",
+            status="paused",
+        ),
+        task_dir,
+    )
+
+    if artifact == "preflight":
+        corrupt_path = verification_preflight_failure_path(task_dir)
+    else:
+        corrupt_path = requirement_state_path(task_dir)
+        corrupt_path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_path.write_text("{not-json\n", encoding="utf-8")
+
+    exit_code = main(
+        [
+            "autonomous-status",
+            "--task-id",
+            f"corrupt-{artifact}-status",
+            "--state-root",
+            str(state_root),
+            "--json",
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    classification = payload["failure_classification"]
+    assert exit_code == 0
+    assert classification["failure_class"] == expected_class
+    assert classification["reason"] == expected_reason
 
 
 # ── 额外测试: 重复 autonomous-start 被拒绝 ──

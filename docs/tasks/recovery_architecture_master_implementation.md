@@ -109,5 +109,5 @@ It may not be "fixed" by weakening checks.
 | Phase | State | Notes |
 | --- | --- | --- |
 | 0 | complete | Existing unified-event, context, hook, shadow-policy, and architecture-document work was preserved and audited as candidate input; frozen normative documents were reconciled. |
-| A | candidate exists; reconciliation required | The existing detector is pure and observation-only, but `development_blocked` and `process_error` currently defer instead of emitting the required ambiguous `UNKNOWN_FAILURE`. |
+| A | complete | Added a standalone pure seven-class classifier and a fail-soft, read-only status projection over current authoritative artifacts. Ambiguous legacy signals fail closed; completion and real waits remain no-failure. Validation: 28 focused, 572 architecture-sensitive, 2651 full tests; Ruff, mypy, and diff checks pass. |
 | B-H | pending | Begin only after the previous phase's validation gate. |

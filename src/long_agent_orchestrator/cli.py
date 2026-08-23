@@ -93,6 +93,10 @@ from long_agent_orchestrator.effort import (
     DEFAULT_CLAUDE_EFFORT,
     ClaudeEffort,
 )
+from long_agent_orchestrator.failure_classification import (
+    FailureSignalSnapshot,
+    classify_failure,
+)
 from long_agent_orchestrator.handoff_docs import (
     DevDocsSnapshot,
     HandoffValidationError,
@@ -186,6 +190,11 @@ from long_agent_orchestrator.requirement_bootstrap import (
 from long_agent_orchestrator.requirement_source_authority import (
     enforce_requirement_source_authority,
 )
+from long_agent_orchestrator.requirement_state import (
+    RequirementStateSchemaError,
+    load_requirement_state,
+    requirement_state_path,
+)
 from long_agent_orchestrator.stage_attempt_budget import (
     SAME_STAGE_RETRY_RESULTS,
     current_stage_attempt_context,
@@ -221,6 +230,8 @@ from long_agent_orchestrator.task_launcher import (
 from long_agent_orchestrator.task_runtime import TaskRuntimeContext
 from long_agent_orchestrator.task_store import load_task_state
 from long_agent_orchestrator.verification import (
+    VerificationPreflightJsonError,
+    VerificationPreflightSchemaError,
     VerificationResultJsonError,
     VerificationResultSchemaError,
     load_verification_preflight_failure,
@@ -230,6 +241,7 @@ from long_agent_orchestrator.verification import (
     save_verification_preflight_failure,
     save_verification_result,
     verification_preflight_failure_path,
+    verification_result_path,
 )
 from long_agent_orchestrator.vnext_control_flow import (
     completion_audit_permits_continuation,
@@ -866,11 +878,108 @@ def _human_verification_progress(
     }
 
 
+def _status_failure_snapshot(
+    state: AutonomousState,
+    *,
+    task_directory: Path | None,
+) -> FailureSignalSnapshot:
+    """Collect explicit current facts for the read-only status projection."""
+
+    preflight_failure_category = None
+    verification_status = None
+    verification_artifact_error = None
+    audit_verdict = None
+    human_verification_status = None
+    requirement_state_artifact_error = None
+
+    if task_directory is not None:
+        preflight_path = verification_preflight_failure_path(task_directory)
+        if preflight_path.is_file():
+            try:
+                preflight_failure = load_verification_preflight_failure(
+                    task_directory
+                )
+            except (
+                VerificationPreflightJsonError,
+                VerificationPreflightSchemaError,
+                OSError,
+            ):
+                verification_artifact_error = "preflight_artifact_invalid"
+            else:
+                if preflight_failure is not None:
+                    preflight_failure_category = preflight_failure.category
+        else:
+            result_path = verification_result_path(task_directory)
+            if result_path.is_file():
+                try:
+                    verification_result = load_verification_result(
+                        task_directory
+                    )
+                except FileNotFoundError:
+                    pass
+                except (
+                    VerificationResultJsonError,
+                    VerificationResultSchemaError,
+                    OSError,
+                ):
+                    verification_artifact_error = (
+                        "verification_result_artifact_invalid"
+                    )
+                else:
+                    verification_status = verification_result.status
+
+        current_requirement_state_path = requirement_state_path(
+            task_directory
+        )
+        if current_requirement_state_path.is_file():
+            try:
+                requirement_state = load_requirement_state(
+                    task_directory=task_directory
+                )
+            except (
+                RequirementStateSchemaError,
+                OSError,
+            ):
+                requirement_state_artifact_error = (
+                    "requirement_state_invalid"
+                )
+            else:
+                automated_statuses = {
+                    entry.automated_status
+                    for entry in requirement_state.requirements.values()
+                }
+                human_statuses = {
+                    entry.human_status
+                    for entry in requirement_state.requirements.values()
+                }
+                if "confirmed_gap" in automated_statuses:
+                    audit_verdict = "confirmed_gap"
+                elif "insufficient_evidence" in automated_statuses:
+                    audit_verdict = "insufficient_evidence"
+                if "rejected" in human_statuses:
+                    human_verification_status = "rejected"
+
+    return FailureSignalSnapshot(
+        failure_kind=state.failure_kind,
+        last_stage_result=state.last_stage_result,
+        human_required_reason=state.human_required_reason,
+        status=state.status,
+        pending_input_type=state.pending_input_type,
+        preflight_failure_category=preflight_failure_category,
+        verification_status=verification_status,
+        audit_verdict=audit_verdict,
+        human_verification_status=human_verification_status,
+        verification_artifact_error=verification_artifact_error,
+        requirement_state_artifact_error=requirement_state_artifact_error,
+    )
+
+
 def _print_autonomous_outcome(
     state: AutonomousState,
     *,
     json_output: bool,
     task_directory: Path | None = None,
+    include_failure_classification: bool = False,
 ) -> None:
     """打印自主任务结果。
 
@@ -880,6 +989,17 @@ def _print_autonomous_outcome(
     当状态为 human_required 时显示结构化 reason（权威）与 detail。
     当等待 requirement_verification 时显示增量 Human Verification 进度。
     """
+    failure_classification = None
+    if include_failure_classification:
+        # Phase A observation only: current authoritative facts are projected
+        # for rendering and never passed to routing or budget accounting.
+        failure_classification = classify_failure(
+            _status_failure_snapshot(
+                state,
+                task_directory=task_directory,
+            )
+        )
+
     # 读取 pending 信息
     pending = None
     if task_directory is not None:
@@ -916,6 +1036,34 @@ def _print_autonomous_outcome(
 
     if json_output:
         payload = state.model_dump(mode="json")
+        if include_failure_classification:
+            payload["failure_classification"] = (
+                None
+                if failure_classification is None
+                else {
+                    "failure_class": (
+                        failure_classification.failure_class
+                    ),
+                    "confidence": (
+                        failure_classification.confidence
+                    ),
+                    "ambiguous": (
+                        failure_classification.ambiguous
+                    ),
+                    "reason": (
+                        failure_classification.reason
+                    ),
+                    "signals": [
+                        {
+                            "name": signal.name,
+                            "value": signal.value,
+                        }
+                        for signal in (
+                            failure_classification.signals
+                        )
+                    ],
+                }
+            )
         payload["health"] = _autonomous_health(state)
         payload["active_process_alive"] = _pid_is_alive(state.active_call_pid)
         payload["active_runtime_seconds"] = _active_call_runtime_seconds(state)
@@ -946,6 +1094,26 @@ def _print_autonomous_outcome(
 
     print(f"Task: {state.task_id}")
     print(f"Status: {state.status}")
+    if include_failure_classification:
+        if failure_classification is None:
+            print("Failure class: -")
+        else:
+            print(
+                "Failure class: "
+                f"{failure_classification.failure_class}"
+            )
+            print(
+                "Failure classification confidence: "
+                f"{failure_classification.confidence}"
+            )
+            print(
+                "Failure classification ambiguous: "
+                f"{failure_classification.ambiguous}"
+            )
+            print(
+                "Failure classification reason: "
+                f"{failure_classification.reason}"
+            )
     if state.status == "human_required":
         print(
             "Human required reason: "
@@ -4529,6 +4697,7 @@ def _run_autonomous_status(
         existing,
         json_output=arguments.json_output,
         task_directory=task_directory,
+        include_failure_classification=True,
     )
 
     return 0

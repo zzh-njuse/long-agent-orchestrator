@@ -42,15 +42,23 @@ have a stable read-only classification projection.
 ambiguity while retaining the original signal/deferral; high-confidence cases
 remain deterministic. Classification is observable but cannot route or spend.
 
-**CHANGE.** Reconcile detector/schema semantics and tests; introduce only the
-smallest read-only status projection if a suitable existing status seam exists.
+**CHANGE.** Add a standalone dependency-safe classifier and an explicit,
+fail-soft status fact collector over current state, Verification Preflight,
+Verification Result, and current Requirement State. Keep the pre-existing
+untracked Unified Event detector as candidate work: it is not used as the Phase
+A authority because its ambiguous-signal and budget-boundary semantics still
+require later reconciliation.
 
 **INVARIANTS.** Pure functions; no I/O or mutation in classification; no route,
 budget, retry, or state-machine consumer; legacy persisted values remain valid.
 
 **TEST.** `audit_protocol_failed`, preflight `command_policy`, clear control
 invalid, completion/wait no-failure, ambiguous `development_blocked`, ambiguous
-`process_error`, purity, schema, hooks, ledger, and legacy load tests.
+`process_error`, purity, conflict handling, artifact precedence/corruption,
+byte-for-byte status read-only behavior, schema, hooks, ledger, and legacy load
+tests. Focused status/classifier tests: 28 passed. Full `test_autonomous.py`: 42
+passed. Architecture-sensitive suite: 572 passed. Full regression: 2651 passed.
+`ruff check .`, `mypy src`, and `git diff --check` passed.
 
 ## Phase B — signal normalization
 
@@ -208,7 +216,8 @@ observability artifacts, no-side-effect checks, and full regression.
 | Phase | Completed work | Files / tests | Compatibility / remaining migration |
 | --- | --- | --- | --- |
 | 0 | Repository/docs/history audit completed; frozen documents reconciled and required records created. | Normative Markdown files; registry/section inspection; `git diff --check`. | Existing candidate code remains outside this docs phase until phase-specific validation. |
-| A-H | Pending. | — | Update immediately after each validation gate. |
+| A | Pure seven-class classifier and explicit read-only status projection completed. | `failure_classification.py`, CLI status collector/rendering, focused classifier/status tests; 28 focused, 572 architecture-sensitive, 2651 full tests; Ruff/mypy/diff checks pass. | Legacy absent metadata remains valid; ambiguous values are UNKNOWN. Candidate Unified Event detector remains outside this phase until its semantics are reconciled. |
+| B-H | Pending. | — | Update immediately after each validation gate. |
 
 ## Known legacy ambiguity
 
