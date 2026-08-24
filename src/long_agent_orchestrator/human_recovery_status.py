@@ -1,0 +1,191 @@
+"""Read-only human recovery status assembled from authoritative projections.
+
+The view is explanatory only. It does not write artifacts, resolve requests,
+select Recovery Anchors, authorize routes, or change lifecycle state.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from long_agent_orchestrator.autonomous_state import AutonomousState
+from long_agent_orchestrator.failure_classification import (
+    FailureClass,
+    FailureClassification,
+)
+from long_agent_orchestrator.human_request_semantics import (
+    HumanRequestProjection,
+)
+
+RecoveryAuthority = Literal[
+    "NONE",
+    "CONTROLLER_DERIVED_ONLY",
+    "EXPLICIT_HUMAN_RESPONSE",
+    "EXPLICIT_HUMAN_AUTHORIZATION",
+    "HUMAN_VERIFICATION_PROTOCOL",
+]
+
+
+class RelevantBudgetState(BaseModel):
+    """Bounded counters relevant to a human-facing recovery decision."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    stage_development_attempts: int | None = None
+    stage_development_limit: int | None = None
+    audit_repair_round: int | None = None
+    audit_repair_limit: int
+    local_recovery_attempts: int
+    local_recovery_limit: int = 2
+    verification_recovery_required: bool
+    verification_recovery_episode_id: str | None = None
+    global_calls: int
+    global_total_tokens: int
+    global_cost_usd: float
+
+
+class HumanRecoveryStatus(BaseModel):
+    """Complete advisory explanation for status and recovery UX."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    why_stopped: str
+    failure_class: FailureClass | None
+    human_request_semantic: str
+    human_protocol: str
+    allowed_human_actions: tuple[str, ...]
+    recommended_action: str
+    relevant_budget_state: RelevantBudgetState
+    recovery_authority: RecoveryAuthority
+    advisory_only: Literal[True] = True
+    observability_warnings: tuple[str, ...] = ()
+
+
+def _why_stopped(state: AutonomousState, request: HumanRequestProjection) -> str:
+    if state.status == "human_required":
+        detail = state.human_required_detail
+        reason = state.human_required_reason or "unknown"
+        return detail or f"Autonomous continuation stopped: {reason}."
+    if state.status == "waiting_input":
+        return request.reason
+    if state.status == "blocked":
+        return state.last_error or "The task is blocked."
+    if state.status == "paused":
+        return state.last_error or "The task is paused at a Controller boundary."
+    if state.status == "completed":
+        return "The task is complete; no human recovery action is required."
+    return "The task is running; no human recovery action is currently required."
+
+
+def _failure_escalation_guidance(
+    state: AutonomousState,
+) -> tuple[tuple[str, ...], str, RecoveryAuthority]:
+    reason = state.human_required_reason
+    if reason == "development_blocked":
+        return (
+            ("REQUEST_PLAN_REVISION", "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION"),
+            "Review the exhausted stage and request an explicit PLAN revision.",
+            "CONTROLLER_DERIVED_ONLY",
+        )
+    if reason == "verification_recovery_state_invalid":
+        return (
+            ("INSPECT_AUTHORITATIVE_RECOVERY_STATE",),
+            "Inspect and repair the invalid Controller-owned recovery state.",
+            "CONTROLLER_DERIVED_ONLY",
+        )
+    if reason == "human_decision_required":
+        return (
+            ("INSPECT_AUTHORITATIVE_STATE",),
+            "Inspect the invalid legacy hard stop; it is not a timeout decision.",
+            "CONTROLLER_DERIVED_ONLY",
+        )
+    return (
+        ("AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",),
+        "Inspect the durable failure evidence before authorizing bounded recovery.",
+        "CONTROLLER_DERIVED_ONLY",
+    )
+
+
+def _request_guidance(
+    state: AutonomousState,
+    request: HumanRequestProjection,
+) -> tuple[tuple[str, ...], str, RecoveryAuthority]:
+    if request.protocol == "HUMAN_VERIFICATION":
+        return (
+            ("SUBMIT_HUMAN_VERIFICATION",),
+            "Submit explicit Requirement verification decisions.",
+            "HUMAN_VERIFICATION_PROTOCOL",
+        )
+    if request.protocol == "PLAN_REVISION":
+        return (
+            ("REVIEW_PLAN_REVISION", "SUBMIT_EXPLICIT_RESPONSE"),
+            "Review the PLAN revision and submit an explicit response.",
+            "EXPLICIT_HUMAN_RESPONSE",
+        )
+    if request.protocol == "REQUIREMENT_REVISION":
+        return (
+            ("RESTORE_REQUIREMENT_SOURCE", "RESTART_WITH_EXPLICIT_REQUIREMENTS"),
+            "Restore the frozen source or start an explicit Requirement revision.",
+            "EXPLICIT_HUMAN_AUTHORIZATION",
+        )
+    if request.semantic == "HUMAN_DECISION_REQUIRED":
+        return (
+            ("ANSWER_PENDING_DECISION",),
+            "Answer before the recorded deadline if a human preference is desired.",
+            "EXPLICIT_HUMAN_RESPONSE",
+        )
+    if request.semantic == "FAILURE_ESCALATION":
+        return _failure_escalation_guidance(state)
+    if state.status in {"blocked", "paused"}:
+        return (
+            ("INSPECT_AUTHORITATIVE_STATE",),
+            "Inspect the authoritative state and its durable evidence.",
+            "CONTROLLER_DERIVED_ONLY",
+        )
+    return ((), "No human action is currently recommended.", "NONE")
+
+
+def build_human_recovery_status(
+    state: AutonomousState,
+    *,
+    failure: FailureClassification | None,
+    request: HumanRequestProjection,
+    audit_repair_round: int | None = None,
+    stage_development_attempts: int | None = None,
+    stage_development_limit: int | None = None,
+    observability_warnings: tuple[str, ...] = (),
+) -> HumanRecoveryStatus:
+    """Build an immutable view without mutating or retaining input objects."""
+
+    allowed, recommended, authority = _request_guidance(state, request)
+    return HumanRecoveryStatus(
+        why_stopped=_why_stopped(state, request),
+        failure_class=None if failure is None else failure.failure_class,
+        human_request_semantic=request.semantic,
+        human_protocol=request.protocol,
+        allowed_human_actions=allowed,
+        recommended_action=recommended,
+        relevant_budget_state=RelevantBudgetState(
+            stage_development_attempts=stage_development_attempts,
+            stage_development_limit=stage_development_limit,
+            audit_repair_round=audit_repair_round,
+            audit_repair_limit=state.max_audit_repair_rounds,
+            local_recovery_attempts=state.recovery_attempt_count,
+            verification_recovery_required=state.verification_recovery_required,
+            verification_recovery_episode_id=state.verification_recovery_episode_id,
+            global_calls=state.budget_usage.calls,
+            global_total_tokens=state.budget_usage.total_tokens,
+            global_cost_usd=state.budget_usage.cost_usd,
+        ),
+        recovery_authority=authority,
+        observability_warnings=observability_warnings,
+    )
+
+
+__all__ = [
+    "HumanRecoveryStatus",
+    "RelevantBudgetState",
+    "build_human_recovery_status",
+]

@@ -551,6 +551,22 @@ Development budget; global accounting never resets. No human path bypasses the
 Verified Gate — human product decisions are recorded within it. Within those
 constraints, human product decisions are final.
 
+### 5.4 Read-only recovery explanation
+
+`autonomous-status` exposes one advisory `human_recovery` projection in JSON and
+equivalent text fields. It reports the stop reason, Failure Class, request
+semantic/protocol, allowed human actions, recommendation, relevant budgets, and
+recovery authority.
+
+This projection is not a command and carries `advisory_only=true`. Allowed action
+labels identify the protocol a human may invoke; they do not prove that a later
+request is valid. The Controller still validates every PLAN revision, Operator
+Intervention Recovery Anchor, Human Verification submission, and Requirement
+authority boundary at its authoritative seam.
+
+Optional corrupt observability records are reported as warnings without writes.
+They never become evidence, approval, a recovery route, or a budget grant.
+
 ---
 
 ## 6. Migration principles

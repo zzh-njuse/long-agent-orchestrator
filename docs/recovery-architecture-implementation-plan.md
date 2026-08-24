@@ -172,8 +172,8 @@ is not renewed by Operator Intervention epochs, and does not reset global usage.
 compatibility, stale-result/preflight precedence, invalid-command non-execution,
 reserve-before-run crash replay, the two-attempt bound, no-progress termination,
 terminal escalation, Development counter identity, intervention-epoch
-interaction, and full regression. These are required tests, not completed
-results.
+interaction, and full regression passed at the Phase D validation gate; the
+subsequent Phase F full suite passed 2749 tests with this behavior intact.
 
 ## Phase E — Verification Failure diagnosis
 
@@ -256,21 +256,28 @@ categorical no-timeout regressions remain unchanged.
 
 ## Phase H — human status and recovery UX
 
-**CURRENT.** Status exposes legacy state but not one complete semantic recovery
-explanation.
+**IMPLEMENTED.** `human_recovery_status.py` composes the existing failure and
+human-request projections into one frozen advisory view. Text and JSON status now
+explain why execution stopped, Failure Class, Human Request Semantic/protocol,
+allowed human actions, recommended action, relevant stage/audit/recovery/global
+budgets, and recovery authority.
 
-**TARGET.** Read-only status explains why stopped, Failure Class, Human Request
-Semantic, allowed and recommended actions, relevant budgets, and recovery
-authority.
+Actions are selected only from typed status/reason/protocol facts. Recovery
+authority remains explicit: Controller-derived recovery, explicit human response,
+explicit Human Authorization, Human Verification protocol, or none. The view
+cannot select a Recovery Anchor or resolve any request.
 
-**CHANGE.** Compose existing authoritative records and typed projections into a
-read-only status view; recommendations stay advisory.
+Status loading of optional pending/authorization observability fails soft with a
+named warning. PLAN-stage budget lookup also fails soft. These paths perform no
+writes; malformed authoritative runtime state remains governed by its existing
+strict loaders outside read-only status.
 
-**INVARIANTS.** Status performs no writes and grants no lifecycle power. Legal
-actions are derived mechanically from Controller policy and authority guards.
+**INVARIANTS.** Recommendations are marked `advisory_only=true`; status grants no
+lifecycle power, changes no counters, and cannot mutate evidence or authority.
 
-**TEST.** Golden status cases for every stop category, missing/corrupt
-observability artifacts, no-side-effect checks, and full regression.
+**TEST.** Golden cases cover failure escalation, Decision, Authorization, PLAN
+Revision, Human Verification, completion, budget display, corrupt optional
+artifacts, and no-side-effect behavior.
 
 ## Completion ledger
 
@@ -280,7 +287,11 @@ observability artifacts, no-side-effect checks, and full regression.
 | A | Pure seven-class classifier and explicit read-only status projection completed. | `failure_classification.py`, CLI status collector/rendering, focused classifier/status tests; 28 focused, 572 architecture-sensitive, 2651 full tests; Ruff/mypy/diff checks pass. | Legacy absent metadata remains valid; ambiguous values are UNKNOWN. Candidate Unified Event detector remains outside this phase until its semantics are reconciled. |
 | B | Additive producer/cause provenance, durable invocation cause, unhandled-stop raw facts, and retry-set semantic audit completed without changing authority. | `failure_provenance.py`, optional state fields, five trusted vNext producer families, invocation/graph integration; 198 focused and 2694 full tests; Ruff/mypy/diff checks pass. | Legacy records default to no provenance and remain conservative. Classic `TaskState` review/git/recovery `process_error` producers and ambiguous verification timeouts remain later migration seams. |
 | C | Typed Controller recovery projection and compatibility adapter centralize the old precedence without changing behavior. | `recovery_policy.py`, adapter, and equivalence tests; 22 policy, 50 focused, 219 architecture-sensitive, and 2716 full tests; Ruff/mypy/diff checks pass. | Only proven same-stage/finalizer recovery branches expose `RETRY_CURRENT_EXECUTION`; ambiguous branches retain the old action with no route. Broad Unified Event/shadow candidate remains unstaged. |
-| D-H | Pending. | — | Update immediately after each validation gate. |
+| D | Fixed two-attempt Verification Infrastructure recovery implemented. | `verification_recovery.py`, runtime wiring, focused and full regression. | Only typed transient launcher failures qualify; legacy ambiguity gains no authority. |
+| E | Exact-result-bound Verification Failure diagnosis implemented. | `verification_failure_diagnosis.py`, runtime wiring; 133 architecture-sensitive tests. | Trusted semantic diagnostician remains a future extension; unresolved results escalate after two occurrences. |
+| F | Human request semantics and no-timeout Requirement proposal implemented. | `human_request_semantics.py`, `human_authorization.py`; 201 architecture-sensitive and 2749 full tests. | Generic in-band Requirement apply/approval remains intentionally unavailable. |
+| G | Authority gate implemented; timeout normalization blocked. | `phase_g_timeout_eligible`; 66 focused/architecture-sensitive tests. | Legacy stage-decision objective preservation is unproven, so the 15-minute default remains unchanged. |
+| H | Complete advisory human recovery status implemented. | `human_recovery_status.py`, text/JSON CLI integration, golden/no-side-effect tests. | Recommendations remain non-authoritative; final validation recorded in the task report. |
 
 ## Known legacy ambiguity
 

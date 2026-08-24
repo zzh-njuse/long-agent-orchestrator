@@ -94,6 +94,7 @@ from long_agent_orchestrator.effort import (
     ClaudeEffort,
 )
 from long_agent_orchestrator.failure_classification import (
+    FailureClassification,
     FailureSignalSnapshot,
     classify_failure,
 )
@@ -108,8 +109,13 @@ from long_agent_orchestrator.handoff_docs import (
     try_repair_handoff_protocol,
     validate_handoff,
 )
+from long_agent_orchestrator.human_authorization import (
+    HumanAuthorizationError,
+    load_human_authorization_request,
+)
 from long_agent_orchestrator.human_input import (
     HumanInputLockAcquireError,
+    PendingHumanInput,
     acquire_human_input_lock,
     load_human_response,
     load_pending_human_input,
@@ -121,6 +127,13 @@ from long_agent_orchestrator.human_input_runtime import (
     create_pending_for_stage,
     handle_waiting_input,
     load_human_resolution,
+)
+from long_agent_orchestrator.human_recovery_status import (
+    HumanRecoveryStatus,
+    build_human_recovery_status,
+)
+from long_agent_orchestrator.human_request_semantics import (
+    project_human_request,
 )
 from long_agent_orchestrator.human_required_plan_revision_planning import (
     HumanRequiredPlanRevisionPlanningService,
@@ -974,6 +987,58 @@ def _status_failure_snapshot(
     )
 
 
+def _status_human_recovery_view(
+    state: AutonomousState,
+    *,
+    task_directory: Path | None,
+    failure: FailureClassification | None,
+    pending: PendingHumanInput | None,
+    audit_repair_round: int | None,
+    warnings: list[str],
+) -> HumanRecoveryStatus:
+    authorization = None
+    stage_attempts = None
+    stage_limit = None
+
+    if task_directory is not None:
+        try:
+            authorization = load_human_authorization_request(task_directory)
+        except HumanAuthorizationError:
+            warnings.append("human_authorization_request_invalid")
+
+    if state.plan_required and state.current_plan_stage_id is not None:
+        try:
+            plan = load_autonomous_plan(
+                Path(state.repository_path).expanduser().resolve(),
+                expected_task_id=state.task_id,
+            )
+            stage = next(
+                item
+                for item in plan.stages
+                if item.stage_id == state.current_plan_stage_id
+            )
+        except (OSError, ValueError, StopIteration):
+            warnings.append("current_plan_stage_budget_unavailable")
+        else:
+            stage_attempts = stage.attempts
+            stage_limit = stage.max_attempts
+
+    request = project_human_request(
+        state,
+        pending=pending,
+        authorization=authorization,
+    )
+    return build_human_recovery_status(
+        state,
+        failure=failure,
+        request=request,
+        audit_repair_round=audit_repair_round,
+        stage_development_attempts=stage_attempts,
+        stage_development_limit=stage_limit,
+        observability_warnings=tuple(warnings),
+    )
+
+
 def _print_autonomous_outcome(
     state: AutonomousState,
     *,
@@ -1000,15 +1065,31 @@ def _print_autonomous_outcome(
             )
         )
 
-    # 读取 pending 信息
+    observability_warnings: list[str] = []
     pending = None
     if task_directory is not None:
-        pending = load_pending_human_input(task_directory)
+        try:
+            pending = load_pending_human_input(task_directory)
+        except (OSError, ValueError):
+            if not include_failure_classification:
+                raise
+            observability_warnings.append("pending_human_input_invalid")
 
     repair_round_used = _safe_current_repair_round(
         state,
         task_directory,
     )
+
+    human_recovery = None
+    if include_failure_classification:
+        human_recovery = _status_human_recovery_view(
+            state,
+            task_directory=task_directory,
+            failure=failure_classification,
+            pending=pending,
+            audit_repair_round=repair_round_used,
+            warnings=observability_warnings,
+        )
 
     human_verification = None
     if (
@@ -1064,6 +1145,8 @@ def _print_autonomous_outcome(
                     ],
                 }
             )
+        if human_recovery is not None:
+            payload["human_recovery"] = human_recovery.model_dump(mode="json")
         payload["health"] = _autonomous_health(state)
         payload["active_process_alive"] = _pid_is_alive(state.active_call_pid)
         payload["active_runtime_seconds"] = _active_call_runtime_seconds(state)
@@ -1114,6 +1197,44 @@ def _print_autonomous_outcome(
                 "Failure classification reason: "
                 f"{failure_classification.reason}"
             )
+    if human_recovery is not None:
+        budgets = human_recovery.relevant_budget_state
+        stage_budget = "-"
+        if budgets.stage_development_attempts is not None:
+            stage_budget = (
+                f"{budgets.stage_development_attempts}/"
+                f"{budgets.stage_development_limit}"
+            )
+        audit_round = (
+            "-"
+            if budgets.audit_repair_round is None
+            else str(budgets.audit_repair_round)
+        )
+        actions = ", ".join(human_recovery.allowed_human_actions) or "-"
+        print(f"Why stopped: {human_recovery.why_stopped}")
+        print(
+            "Human request semantic: "
+            f"{human_recovery.human_request_semantic}"
+        )
+        print(f"Human protocol: {human_recovery.human_protocol}")
+        print(f"Allowed human actions: {actions}")
+        print(f"Recommended action: {human_recovery.recommended_action}")
+        print(f"Recovery authority: {human_recovery.recovery_authority}")
+        print(
+            "Relevant budgets: "
+            f"stage={stage_budget}; "
+            f"audit={audit_round}/{budgets.audit_repair_limit}; "
+            f"recovery={budgets.local_recovery_attempts}/"
+            f"{budgets.local_recovery_limit}; "
+            f"global_calls={budgets.global_calls}"
+        )
+        print("Recovery recommendation advisory only: True")
+        if human_recovery.observability_warnings:
+            print(
+                "Observability warnings: "
+                + ", ".join(human_recovery.observability_warnings)
+            )
+
     if state.status == "human_required":
         print(
             "Human required reason: "
