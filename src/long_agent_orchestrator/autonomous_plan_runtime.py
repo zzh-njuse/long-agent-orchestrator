@@ -22,7 +22,11 @@ from long_agent_orchestrator.autonomous_plan import (
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+    HumanRequiredReason,
     save_autonomous_state,
+)
+from long_agent_orchestrator.human_required_escalation import (
+    enter_human_required,
 )
 from long_agent_orchestrator.stage_attempt_budget import (
     commit_pending_stage_attempt,
@@ -38,9 +42,23 @@ from long_agent_orchestrator.stage_runner import (
     StageResult,
 )
 from long_agent_orchestrator.verification import (
+    VerificationPreflightJsonError,
+    VerificationPreflightSchemaError,
     VerificationResultJsonError,
     VerificationResultSchemaError,
+    load_verification_preflight_failure,
     load_verification_result,
+)
+from long_agent_orchestrator.verification_recovery import (
+    VerificationRecoveryError,
+    VerificationRecoveryStageResultKind,
+    build_verification_recovery_identity,
+    create_verification_recovery_episode,
+    is_recoverable_verification_infrastructure,
+    load_verification_recovery_episode,
+    run_bounded_verification_recovery,
+    verification_definition_digest,
+    verification_result_digest,
 )
 
 
@@ -232,6 +250,53 @@ def prepare_next_plan_stage(
         return None
 
 
+def _escalate_verification_recovery(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    reason: HumanRequiredReason,
+    result_marker: str,
+    detail: str,
+    episode_id: str | None,
+) -> None:
+    """Preserve the PLAN attempt and durably stop at verification."""
+
+    state.status = "paused"
+    state.handoff_ready = False
+    state.failure_kind = (
+        "verification_invalid"
+        if reason == "verification_recovery_state_invalid"
+        else None
+    )
+    state.failure_signal_provenance = None
+    state.last_stage_result = result_marker
+    state.last_plan_error = detail
+    state.last_error = detail
+    state.verification_recovery_required = True
+    state.verification_recovery_episode_id = episode_id
+
+    escalated = enter_human_required(
+        state,
+        reason=reason,
+        detail=detail,
+    )
+    for field_name in AutonomousState.model_fields:
+        setattr(
+            state,
+            field_name,
+            getattr(escalated, field_name),
+        )
+    save_autonomous_state(state, task_directory)
+
+
+def _stage_result_kind(
+    stage_result: StageResult,
+) -> VerificationRecoveryStageResultKind:
+    if stage_result.is_task_complete:
+        return "task_complete"
+    return "stage_complete"
+
+
 def apply_plan_progress(
     *,
     state: AutonomousState,
@@ -255,6 +320,28 @@ def apply_plan_progress(
     stage_id = state.current_plan_stage_id or "stage-001"
 
     try:
+        preflight_failure = load_verification_preflight_failure(
+            task_directory
+        )
+        if (
+            preflight_failure is not None
+            and preflight_failure.stage_id == stage_id
+        ):
+            detail = (
+                f"{stage_id} verification preflight failed "
+                f"({preflight_failure.category}): "
+                f"{preflight_failure.reason}"
+            )
+            _escalate_verification_recovery(
+                state=state,
+                task_directory=task_directory,
+                reason="verification_infrastructure_unresolved",
+                result_marker="verification_preflight_failed",
+                detail=detail,
+                episode_id=state.verification_recovery_episode_id,
+            )
+            return stage_result
+
         try:
             verification_result = load_verification_result(task_directory)
         except FileNotFoundError as exc:
@@ -305,6 +392,132 @@ def apply_plan_progress(
         # An active Operator Intervention epoch is irrelevant here —
         # stage Development attempts are never epoch-renewable.
         current_attempts_used = current.attempts
+
+        recovery_episode = None
+        if state.verification_recovery_required:
+            episode_id = state.verification_recovery_episode_id
+            if episode_id is None:
+                raise VerificationRecoveryError(
+                    "verification recovery pointer has no episode ID"
+                )
+            recovery_episode = load_verification_recovery_episode(
+                task_directory,
+                episode_id,
+            )
+            identity = recovery_episode.identity
+            expected_definition_digest = (
+                verification_definition_digest(
+                    current.verification_commands
+                )
+            )
+            if (
+                identity.task_id != state.task_id
+                or identity.plan_revision != plan.revision
+                or identity.stage_id != stage_id
+                or identity.development_attempt
+                != current_attempts_used
+                or identity.verification_definition_digest
+                != expected_definition_digest
+                or recovery_episode.stage_result_kind
+                != _stage_result_kind(stage_result)
+            ):
+                raise VerificationRecoveryError(
+                    "verification recovery identity does not match "
+                    "the current PLAN attempt"
+                )
+
+            if recovery_episode.status == "resolved":
+                if (
+                    verification_result.status
+                    not in {"passed", "failed"}
+                    or not recovery_episode.attempts
+                    or recovery_episode.attempts[-1].outcome
+                    != "resolved"
+                    or recovery_episode.attempts[-1].result_digest
+                    != verification_result_digest(
+                        verification_result
+                    )
+                ):
+                    raise VerificationRecoveryError(
+                        "resolved verification recovery does not "
+                        "match verification-result.json"
+                    )
+                state.verification_recovery_required = False
+                state.verification_recovery_episode_id = None
+            elif recovery_episode.status in {
+                "no_progress",
+                "exhausted",
+                "unrepairable",
+            }:
+                detail = (
+                    f"{stage_id} verification recovery stopped "
+                    f"(status={recovery_episode.status}, "
+                    f"reason={recovery_episode.terminal_reason})"
+                )
+                _escalate_verification_recovery(
+                    state=state,
+                    task_directory=task_directory,
+                    reason="verification_infrastructure_unresolved",
+                    result_marker="verification_recovery_unresolved",
+                    detail=detail,
+                    episode_id=recovery_episode.episode_id,
+                )
+                return stage_result
+
+        elif is_recoverable_verification_infrastructure(
+            verification_result
+        ):
+            identity = build_verification_recovery_identity(
+                task_id=state.task_id,
+                plan_revision=plan.revision,
+                stage_id=stage_id,
+                development_attempt=current_attempts_used,
+                commands=current.verification_commands,
+                source_result=verification_result,
+            )
+            recovery_episode = create_verification_recovery_episode(
+                task_directory=task_directory,
+                identity=identity,
+                source_result=verification_result,
+                commands=current.verification_commands,
+                stage_result_kind=_stage_result_kind(stage_result),
+            )
+            state.verification_recovery_required = True
+            state.verification_recovery_episode_id = (
+                recovery_episode.episode_id
+            )
+            save_autonomous_state(state, task_directory)
+
+        if (
+            recovery_episode is not None
+            and recovery_episode.status in {"pending", "running"}
+        ):
+            recovery_outcome = run_bounded_verification_recovery(
+                task_directory=task_directory,
+                episode_id=recovery_episode.episode_id,
+                commands=current.verification_commands,
+                repository_path=repository_path,
+            )
+            if recovery_outcome.result is None:
+                terminal = recovery_outcome.episode
+                detail = (
+                    f"{stage_id} verification recovery stopped "
+                    f"(status={terminal.status}, "
+                    f"reason={terminal.terminal_reason})"
+                )
+                _escalate_verification_recovery(
+                    state=state,
+                    task_directory=task_directory,
+                    reason="verification_infrastructure_unresolved",
+                    result_marker="verification_recovery_unresolved",
+                    detail=detail,
+                    episode_id=terminal.episode_id,
+                )
+                return stage_result
+
+            verification_result = recovery_outcome.result
+            state.verification_recovery_required = False
+            state.verification_recovery_episode_id = None
 
         plan = finish_plan_stage(
             plan,
@@ -386,6 +599,37 @@ def apply_plan_progress(
             state.last_error = None
 
         save_autonomous_state(state, task_directory)
+        return stage_result
+    except (
+        VerificationPreflightJsonError,
+        VerificationPreflightSchemaError,
+    ) as exc:
+        detail = (
+            "Verification preflight artifact is invalid: "
+            f"{exc}"
+        )
+        _escalate_verification_recovery(
+            state=state,
+            task_directory=task_directory,
+            reason="verification_recovery_state_invalid",
+            result_marker="verification_recovery_state_invalid",
+            detail=detail,
+            episode_id=state.verification_recovery_episode_id,
+        )
+        return stage_result
+    except VerificationRecoveryError as exc:
+        detail = (
+            "Verification recovery state is invalid: "
+            f"{exc}"
+        )
+        _escalate_verification_recovery(
+            state=state,
+            task_directory=task_directory,
+            reason="verification_recovery_state_invalid",
+            result_marker="verification_recovery_state_invalid",
+            detail=detail,
+            episode_id=state.verification_recovery_episode_id,
+        )
         return stage_result
     except (
         VerificationResultJsonError,

@@ -13,6 +13,7 @@ from long_agent_orchestrator.autonomous_state import (
 )
 from long_agent_orchestrator.operator_intervention_recovery import (
     OperatorRecoveryResolutionError,
+    authorize_operator_recovery_anchor_state,
     resolve_operator_recovery_anchor,
 )
 
@@ -639,3 +640,54 @@ def test_preserved_human_required_waiting_input_is_structured(
         ]
         == 4
     )
+
+
+def test_verification_recovery_anchor_precedes_generic_stage_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    state = _state(repository, status="human_required")
+    state.plan_revision = 3
+    state.current_plan_stage_id = "stage-004"
+    state.recovery_required = True
+    state.verification_recovery_required = True
+    state.verification_recovery_episode_id = "VREC-" + "a" * 64
+    current = _stage("stage-004", "in_progress", attempts=2)
+    _install_plan(monkeypatch, stages=[current], all_completed=False)
+
+    anchor = resolve_operator_recovery_anchor(
+        state=state,
+        repository_path=repository,
+    )
+
+    assert anchor.kind == "verification_recovery"
+    assert anchor.identities["stage_id"] == "stage-004"
+    assert anchor.identities["stage_attempts"] == 2
+    assert (
+        anchor.identities["verification_recovery_episode_id"]
+        == state.verification_recovery_episode_id
+    )
+
+
+def test_authorizing_verification_recovery_does_not_reset_its_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    state = _state(repository, status="human_required")
+    state.current_plan_stage_id = "stage-004"
+    state.verification_recovery_required = True
+    state.verification_recovery_episode_id = "VREC-" + "b" * 64
+    current = _stage("stage-004", "in_progress", attempts=2)
+    _install_plan(monkeypatch, stages=[current], all_completed=False)
+    anchor = resolve_operator_recovery_anchor(
+        state=state,
+        repository_path=repository,
+    )
+
+    assert authorize_operator_recovery_anchor_state(state=state, anchor=anchor) is state
+    assert state.verification_recovery_required is True
+    assert state.verification_recovery_episode_id == "VREC-" + "b" * 64

@@ -1,3 +1,4 @@
+import errno
 import json
 import shlex
 import subprocess
@@ -25,6 +26,25 @@ VerificationCommandStatus = Literal[
     "setup_error",
     "rejected",
 ]
+
+VerificationFailureCause = Literal[
+    "transient_launcher_error",
+    "launcher_error",
+    "repository_unavailable",
+]
+
+VERIFICATION_FAILURE_CAUSE_VALUES: tuple[
+    VerificationFailureCause,
+    ...,
+] = (
+    "transient_launcher_error",
+    "launcher_error",
+    "repository_unavailable",
+)
+
+_TRANSIENT_LAUNCHER_ERRNOS = frozenset(
+    {errno.EAGAIN, errno.EBUSY, errno.ETXTBSY}
+)
 
 VerificationPreflightFailureCategory = Literal[
     "command_policy",
@@ -83,6 +103,8 @@ class VerificationCommandResult:
     stdout: str
     stderr: str
     duration_seconds: float
+    failure_cause: VerificationFailureCause | None = None
+    launcher_errno: int | None = None
 
     @property
     def success(self) -> bool:
@@ -114,6 +136,8 @@ class VerificationRunResult:
     passed: bool
     commands: tuple[VerificationCommandResult, ...]
     error: str | None = None
+    failure_cause: VerificationFailureCause | None = None
+    launcher_errno: int | None = None
 
 
 class VerificationResultJsonError(ValueError):
@@ -122,6 +146,104 @@ class VerificationResultJsonError(ValueError):
 
 class VerificationResultSchemaError(ValueError):
     """verification-result.json 不符合预期结构。"""
+
+
+def typed_transient_launcher_failure_index(
+    result: VerificationRunResult,
+) -> int | None:
+    """Validate typed failure metadata and return its transient command."""
+
+    if result.passed != (result.status == "passed"):
+        raise VerificationResultSchemaError(
+            "passed must agree with the overall status"
+        )
+
+    typed_commands = [
+        (index, command)
+        for index, command in enumerate(result.commands)
+        if command.failure_cause is not None
+        or command.launcher_errno is not None
+    ]
+
+    if result.failure_cause is None:
+        if result.launcher_errno is not None or typed_commands:
+            raise VerificationResultSchemaError(
+                "command and run failure metadata must be present together"
+            )
+        return None
+
+    if result.status != "setup_error":
+        raise VerificationResultSchemaError(
+            "typed verification failure requires setup_error status"
+        )
+
+    if result.failure_cause == "repository_unavailable":
+        if result.launcher_errno is not None or result.commands:
+            raise VerificationResultSchemaError(
+                "repository_unavailable cannot carry launcher or command facts"
+            )
+        return None
+
+    if result.failure_cause not in {
+        "transient_launcher_error",
+        "launcher_error",
+    }:
+        raise VerificationResultSchemaError(
+            f"unsupported typed verification failure: "
+            f"{result.failure_cause}"
+        )
+    if len(typed_commands) != 1:
+        raise VerificationResultSchemaError(
+            "launcher failure requires exactly one typed command"
+        )
+
+    command_index, command = typed_commands[0]
+    if (
+        command.status != "setup_error"
+        or command.failure_cause != result.failure_cause
+        or command.launcher_errno != result.launcher_errno
+    ):
+        raise VerificationResultSchemaError(
+            "run failure metadata must match its decisive command"
+        )
+
+    decisive_index = next(
+        (
+            index
+            for index, item in enumerate(result.commands)
+            if item.status in {
+                "timeout",
+                "setup_error",
+                "rejected",
+            }
+        ),
+        None,
+    )
+    if decisive_index != command_index:
+        raise VerificationResultSchemaError(
+            "typed launcher failure is not the decisive command"
+        )
+
+    if result.failure_cause == "transient_launcher_error":
+        if result.launcher_errno not in _TRANSIENT_LAUNCHER_ERRNOS:
+            raise VerificationResultSchemaError(
+                "transient launcher failure requires an allowlisted errno"
+            )
+        return command_index
+
+    if result.launcher_errno in _TRANSIENT_LAUNCHER_ERRNOS:
+        raise VerificationResultSchemaError(
+            "allowlisted transient errno must use transient_launcher_error"
+        )
+    return None
+
+
+def _os_error_failure_cause(
+    error: OSError,
+) -> VerificationFailureCause:
+    if error.errno in _TRANSIENT_LAUNCHER_ERRNOS:
+        return "transient_launcher_error"
+    return "launcher_error"
 
 
 def _copy_plan(plan: list[PlanStep]) -> list[PlanStep]:
@@ -268,6 +390,8 @@ def run_verification_command(
                 max_characters=max_output_characters,
             ),
             duration_seconds=max(0.0, time.monotonic() - started),
+            failure_cause=_os_error_failure_cause(exc),
+            launcher_errno=exc.errno,
         )
 
     status: VerificationCommandStatus = (
@@ -354,6 +478,7 @@ def run_verification_commands(
             passed=False,
             commands=(),
             error=error,
+            failure_cause="repository_unavailable",
         )
 
     results: list[VerificationCommandResult] = []
@@ -408,6 +533,16 @@ def run_verification_commands(
         status=overall_status,
         passed=decisive_failure is None,
         commands=tuple(results),
+        failure_cause=(
+            decisive_failure.failure_cause
+            if decisive_failure is not None
+            else None
+        ),
+        launcher_errno=(
+            decisive_failure.launcher_errno
+            if decisive_failure is not None
+            else None
+        ),
     )
 
 
@@ -721,6 +856,8 @@ def _verification_result_to_dict(
         "status": result.status,
         "passed": result.passed,
         "error": result.error,
+        "failure_cause": result.failure_cause,
+        "launcher_errno": result.launcher_errno,
         "commands": [
             {
                 "planned_command": command.command,
@@ -730,6 +867,8 @@ def _verification_result_to_dict(
                 "duration_seconds": command.duration_seconds,
                 "stdout_tail": command.stdout_tail,
                 "stderr_tail": command.stderr_tail,
+                "failure_cause": command.failure_cause,
+                "launcher_errno": command.launcher_errno,
             }
             for command in result.commands
         ],
@@ -789,6 +928,55 @@ def _require_string(
     return value
 
 
+def _parse_failure_metadata(
+    data: dict[str, object],
+    *,
+    status: VerificationCommandStatus,
+    field_prefix: str,
+) -> tuple[VerificationFailureCause | None, int | None]:
+    raw_cause = data.get("failure_cause")
+    if raw_cause is None:
+        cause = None
+    elif (
+        not isinstance(raw_cause, str)
+        or raw_cause not in VERIFICATION_FAILURE_CAUSE_VALUES
+    ):
+        raise VerificationResultSchemaError(
+            f"{field_prefix}failure_cause must be one of "
+            f"{', '.join(VERIFICATION_FAILURE_CAUSE_VALUES)} or null"
+        )
+    else:
+        cause = raw_cause
+
+    raw_errno = data.get("launcher_errno")
+    if raw_errno is not None and (
+        not isinstance(raw_errno, int)
+        or isinstance(raw_errno, bool)
+        or raw_errno < 0
+    ):
+        raise VerificationResultSchemaError(
+            f"{field_prefix}launcher_errno must be a "
+            "non-negative integer or null"
+        )
+
+    launcher_errno = raw_errno
+
+    if cause is not None and status != "setup_error":
+        raise VerificationResultSchemaError(
+            f"{field_prefix}failure_cause is only valid "
+            "when status is setup_error"
+        )
+    if launcher_errno is not None and cause not in {
+        "transient_launcher_error",
+        "launcher_error",
+    }:
+        raise VerificationResultSchemaError(
+            f"{field_prefix}launcher_errno requires a launcher failure cause"
+        )
+
+    return cause, launcher_errno
+
+
 def load_verification_result(
     task_directory: Path,
 ) -> VerificationRunResult:
@@ -843,6 +1031,15 @@ def load_verification_result(
     if error is not None and not isinstance(error, str):
         raise VerificationResultSchemaError("error must be a string or null")
 
+    failure_cause, launcher_errno = _parse_failure_metadata(
+        raw,
+        status=cast(
+            VerificationCommandStatus,
+            status,
+        ),
+        field_prefix="",
+    )
+
     command_items = raw.get("commands")
     if not isinstance(command_items, list):
         raise VerificationResultSchemaError("commands must be a list")
@@ -886,6 +1083,18 @@ def load_verification_result(
                 f"commands[{index}].duration_seconds must be non-negative"
             )
 
+        (
+            command_failure_cause,
+            command_launcher_errno,
+        ) = _parse_failure_metadata(
+            item,
+            status=cast(
+                VerificationCommandStatus,
+                command_status,
+            ),
+            field_prefix=f"commands[{index}].",
+        )
+
         parsed_commands.append(
             VerificationCommandResult(
                 command=_require_string(item, "planned_command"),
@@ -909,6 +1118,8 @@ def load_verification_result(
                     allow_empty=True,
                 ),
                 duration_seconds=float(duration),
+                failure_cause=command_failure_cause,
+                launcher_errno=command_launcher_errno,
             )
         )
 
@@ -917,7 +1128,7 @@ def load_verification_result(
             "passed verification must contain command results"
         )
 
-    return VerificationRunResult(
+    result = VerificationRunResult(
         schema_version=1,
         stage_id=stage_id,
         repository_path=repository_path,
@@ -930,7 +1141,11 @@ def load_verification_result(
         passed=passed,
         commands=tuple(parsed_commands),
         error=error,
+        failure_cause=failure_cause,
+        launcher_errno=launcher_errno,
     )
+    typed_transient_launcher_failure_index(result)
+    return result
 
 
 def _format_summary(

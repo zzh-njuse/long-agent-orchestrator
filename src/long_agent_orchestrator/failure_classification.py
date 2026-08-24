@@ -203,6 +203,12 @@ _ESCALATION_RULES: dict[str, _Rule | None] = {
     "repair_limit_reached": _PRODUCT,
     "audit_protocol_failed": _AUDIT_PROTOCOL,
     "verification_environment_unavailable": _ENVIRONMENT,
+    "verification_infrastructure_unresolved": (
+        _VERIFICATION_INFRASTRUCTURE
+    ),
+    "verification_recovery_state_invalid": (
+        _CONTROL_PLANE
+    ),
     "development_blocked": _UNKNOWN,
     # These are non-failure human request semantics.
     "requirement_revision_required": None,

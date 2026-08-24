@@ -133,6 +133,8 @@ def durable_progress_fingerprint(
         state.recovery_attempt_count,
         state.recovery_attempted_stage,
         state.recovery_attempt_totals_by_stage,
+        state.verification_recovery_required,
+        state.verification_recovery_episode_id,
         state.stage_attempt_retry_pending,
         state.active_operator_intervention_id,
     )

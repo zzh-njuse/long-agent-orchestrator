@@ -142,25 +142,38 @@ files), and `git diff --check` passed.
 
 ## Phase D — bounded Verification Infrastructure recovery
 
-**CURRENT.** Preflight blocks invalid commands and persists a failure. Some
-environment/setup failures escalate or flow through general Development/recovery
-paths; there is no explicit verification-only recovery budget.
+**CURRENT.** Preflight blocks invalid commands and persists a failure, but a
+matching preflight failure must be made authoritative over any older
+`verification-result.json`. Untyped legacy `verification_timeout`,
+`verification_setup_error`, and `verification_rejected` states retain their
+existing routing; there is no explicit verification-only recovery budget.
 
-**TARGET.** Trusted recoverable verification infrastructure faults use bounded
-verification-only retry/repair and no-progress protection. Product Development
-attempt accounting is unchanged when the product never ran.
+**TARGET.** Only a mechanically typed transient launcher failure may enter
+bounded verification-only retry. Untyped legacy timeout/setup/rejected states do
+not gain automatic authority. A matching persisted preflight failure takes
+precedence over any stale verification result, and repeated identical typed
+failure facts for the same verifier fingerprint terminate as no progress. This
+phase retries the existing verifier and does not add model-assisted repair.
 
-**CHANGE.** Define a small persisted verification-recovery record and fixed
-bound; validate any model-proposed verifier change through the existing
-preflight; terminate in Failure Escalation when exhausted/unrepairable.
+**CHANGE.** Add a small persisted verification-recovery record with a fixed
+maximum of two attempts. Reserve and persist each attempt before launching the
+verification command so a crash cannot replay uncounted work. Re-run the
+existing verifier only after the existing preflight passes; terminate in Failure
+Escalation on preflight failure, an untrusted/unrepairable cause, no progress, or
+budget exhaustion.
 
-**INVARIANTS.** No command bypasses preflight. No Requirement is rewritten. No
-verifier/evidence is fabricated. Verification recovery never grants or consumes
-a Development attempt. Operator epochs do not erase cumulative history.
+**INVARIANTS.** No command bypasses preflight, and a stale verification result
+cannot override a matching preflight failure. No Requirement is rewritten and
+no verifier/evidence is fabricated. Verification recovery neither consumes,
+refunds, nor grants a Development attempt. Its two-attempt budget is cumulative,
+is not renewed by Operator Intervention epochs, and does not reset global usage.
 
-**TEST.** Transient success, setup recovery, invalid-command non-execution,
-attempt bound, no-progress, terminal escalation, Development counter identity,
-intervention-epoch interaction, and full regression.
+**TEST.** Typed transient-launcher success, legacy timeout/setup/rejected
+compatibility, stale-result/preflight precedence, invalid-command non-execution,
+reserve-before-run crash replay, the two-attempt bound, no-progress termination,
+terminal escalation, Development counter identity, intervention-epoch
+interaction, and full regression. These are required tests, not completed
+results.
 
 ## Phase E — Verification Failure diagnosis
 

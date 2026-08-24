@@ -4184,12 +4184,10 @@ JSON
 
     # 不是产品验证失败：没有 verification_rejected / verification_failed。
     assert saved is not None
-    assert saved.status == "paused"
+    assert saved.status == "human_required"
     assert saved.handoff_ready is False
-    assert saved.last_stage_result not in {
-        "verification_rejected",
-        "verification_failed",
-    }
+    assert saved.human_required_reason == "verification_infrastructure_unresolved"
+    assert saved.human_required_source_last_stage_result == "verification_preflight_failed"
     assert call_count_file.read_text(encoding="utf-8").strip() == "1"
 
 

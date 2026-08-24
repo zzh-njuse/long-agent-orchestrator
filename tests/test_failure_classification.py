@@ -232,3 +232,28 @@ def test_legacy_autonomous_state_loads_and_classifies_without_new_metadata() -> 
     assert result.failure_class == "UNKNOWN_FAILURE"
     assert result.confidence == "weak"
     assert result.ambiguous is True
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected_class"),
+    [
+        (
+            "verification_infrastructure_unresolved",
+            "VERIFICATION_INFRASTRUCTURE",
+        ),
+        (
+            "verification_recovery_state_invalid",
+            "CONTROL_PLANE_FAILURE",
+        ),
+    ],
+)
+def test_verification_recovery_escalations_have_typed_classes(
+    reason: str,
+    expected_class: str,
+) -> None:
+    result = _required_classification(
+        {"status": "human_required", "human_required_reason": reason}
+    )
+
+    assert result.failure_class == expected_class
+    assert result.confidence == "deterministic"

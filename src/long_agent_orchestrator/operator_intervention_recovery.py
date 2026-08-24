@@ -37,6 +37,7 @@ type OperatorRecoveryAnchorKind = Literal[
     "structured_human_input",
     "development_stage",
     "stage_recovery",
+    "verification_recovery",
     "completion_audit",
     "ordinary_resume",
 ]
@@ -140,6 +141,30 @@ def _plan_anchor(
                     "the durable in-progress "
                     "stage"
                 )
+            )
+
+        if state.verification_recovery_required:
+            episode_id = (
+                state.verification_recovery_episode_id
+            )
+            identities: dict[
+                str,
+                ScalarIdentityValue,
+            ] = {
+                "plan_revision": state.plan_revision,
+                "stage_id": current.stage_id,
+                "stage_attempts": current.attempts,
+                "verification_recovery_required": True,
+            }
+            if episode_id is None:
+                identities["verification_preflight_failure"] = True
+            else:
+                identities[
+                    "verification_recovery_episode_id"
+                ] = episode_id
+            return OperatorRecoveryAnchor(
+                kind="verification_recovery",
+                identities=identities,
             )
 
         if state.recovery_required:

@@ -1,3 +1,4 @@
+import errno
 import shlex
 import sys
 from pathlib import Path
@@ -294,3 +295,61 @@ def test_external_verification_replaces_invalid_utf8_output(
 
     assert result.status == "passed"
     assert "\ufffdTAIL" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "error_number",
+    [errno.EAGAIN, errno.EBUSY, errno.ETXTBSY],
+)
+def test_external_verification_types_allowlisted_launcher_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_number: int,
+) -> None:
+    def raise_launcher_error(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise OSError(error_number, "launcher unavailable")
+
+    monkeypatch.setattr(
+        "long_agent_orchestrator.verification.subprocess.run",
+        raise_launcher_error,
+    )
+
+    result = run_verification_commands(
+        stage_id="stage-001",
+        repository_path=tmp_path,
+        commands=["python --version"],
+    )
+
+    assert result.status == "setup_error"
+    assert result.failure_cause == "transient_launcher_error"
+    assert result.launcher_errno == error_number
+    assert result.commands[0].failure_cause == result.failure_cause
+    assert result.commands[0].launcher_errno == error_number
+
+
+@pytest.mark.parametrize(
+    "error_number",
+    [errno.ENOENT, errno.EACCES, errno.ENOMEM],
+)
+def test_external_verification_does_not_infer_transience_from_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_number: int,
+) -> None:
+    def raise_launcher_error(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise OSError(error_number, "temporary transient retry me")
+
+    monkeypatch.setattr(
+        "long_agent_orchestrator.verification.subprocess.run",
+        raise_launcher_error,
+    )
+    result = run_verification_commands(
+        stage_id="stage-001",
+        repository_path=tmp_path,
+        commands=["python --version"],
+    )
+
+    assert result.failure_cause == "launcher_error"
+    assert result.launcher_errno == error_number

@@ -3,9 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from long_agent_orchestrator.autonomous_plan import (
-    AutonomousPlanStage,
-)
+from long_agent_orchestrator.autonomous_plan import AutonomousPlanStage
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
@@ -17,6 +15,10 @@ from long_agent_orchestrator.autonomous_stage_outcome import (
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+    save_autonomous_state,
+)
+from long_agent_orchestrator.human_required_escalation import (
+    enter_human_required,
 )
 from long_agent_orchestrator.requirement_source_authority import (
     enforce_requirement_source_authority,
@@ -24,8 +26,21 @@ from long_agent_orchestrator.requirement_source_authority import (
 from long_agent_orchestrator.stage_attempt_budget import (
     is_same_stage_retry_result,
 )
+from long_agent_orchestrator.stage_result import (
+    StageResultDocument,
+    StageResultJsonError,
+    StageResultSchemaError,
+    load_stage_result,
+)
 from long_agent_orchestrator.stage_runner import (
+    STAGE_COMPLETE_RESULT,
+    TASK_COMPLETE_RESULT,
+    StageResult,
     new_stage_prompt,
+)
+from long_agent_orchestrator.verification_recovery import (
+    VerificationRecoveryError,
+    load_verification_recovery_episode,
 )
 
 DevelopmentLoopDirective = Literal[
@@ -69,6 +84,108 @@ class DevelopmentStageService:
     # evidence). Optional: absent for runtimes without retry support.
     build_retry_context: BuildRetryContext | None = None
 
+    def _stop_invalid_verification_replay(
+        self,
+        *,
+        state: AutonomousState,
+        detail: str,
+    ) -> None:
+        """Fail closed when a pending verification replay is inconsistent."""
+
+        state.status = "paused"
+        state.handoff_ready = False
+        state.failure_kind = "verification_invalid"
+        state.failure_signal_provenance = None
+        state.last_stage_result = "verification_recovery_state_invalid"
+        state.last_error = detail
+        state.last_plan_error = detail
+        state.verification_recovery_required = True
+
+        escalated = enter_human_required(
+            state,
+            reason="verification_recovery_state_invalid",
+            detail=detail,
+        )
+        for field_name in AutonomousState.model_fields:
+            setattr(
+                state,
+                field_name,
+                getattr(escalated, field_name),
+            )
+        save_autonomous_state(
+            state,
+            self.runtime.task_directory,
+        )
+
+    def _load_unapplied_plan_completion(
+        self,
+        *,
+        state: AutonomousState,
+    ) -> tuple[StageResult, StageResultDocument] | None:
+        """Load a durable completion before any new Development invocation."""
+
+        if not state.plan_required:
+            return None
+
+        if not state.verification_recovery_required:
+            return None
+
+        if state.current_plan_stage_id is None or state.stage_count < 1:
+            self._stop_invalid_verification_replay(
+                state=state,
+                detail=(
+                    "Unapplied PLAN completion has no current stage "
+                    "or stage number"
+                ),
+            )
+            return None
+
+        try:
+            document = load_stage_result(
+                self.runtime.repository_path,
+                expected_stage_number=state.stage_count,
+            )
+        except (
+            FileNotFoundError,
+            StageResultJsonError,
+            StageResultSchemaError,
+        ) as exc:
+            self._stop_invalid_verification_replay(
+                state=state,
+                detail=(
+                    "Cannot safely replay pending verification without "
+                    f"a valid STAGE_RESULT.json: {exc}"
+                ),
+            )
+            return None
+
+        if state.verification_recovery_episode_id is not None:
+            try:
+                episode = load_verification_recovery_episode(
+                    self.runtime.task_directory,
+                    state.verification_recovery_episode_id,
+                )
+            except VerificationRecoveryError as exc:
+                self._stop_invalid_verification_replay(
+                    state=state,
+                    detail=(
+                        "Cannot load pending verification recovery "
+                        f"episode: {exc}"
+                    ),
+                )
+                return None
+            stage_result = (
+                TASK_COMPLETE_RESULT
+                if episode.stage_result_kind == "task_complete"
+                else STAGE_COMPLETE_RESULT
+            )
+        elif state.last_stage_result == "task_complete":
+            stage_result = TASK_COMPLETE_RESULT
+        else:
+            stage_result = STAGE_COMPLETE_RESULT
+
+        return stage_result, document
+
     def run_once(
         self,
         *,
@@ -101,6 +218,39 @@ class DevelopmentStageService:
         if fail_closed is not None:
             return (
                 fail_closed,
+                stages_started,
+                "break",
+            )
+
+        replay = self._load_unapplied_plan_completion(state=state)
+        if replay is not None:
+            replay_result, replay_document = replay
+            processed = self.outcome_processor.process(
+                state=state,
+                stage_result=replay_result,
+                stage_document=replay_document,
+                max_turns=max_turns,
+                human_wait_minutes=human_wait_minutes,
+                allow_incomplete_result=True,
+            )
+            if processed.action in {
+                "blocked",
+                "task_complete",
+                "human_required",
+            }:
+                return (
+                    processed.state,
+                    stages_started,
+                    "break",
+                )
+            return (
+                processed.state,
+                stages_started,
+                "continue",
+            )
+        if state.status in {"blocked", "human_required"}:
+            return (
+                state,
                 stages_started,
                 "break",
             )

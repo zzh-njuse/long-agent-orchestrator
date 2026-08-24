@@ -46,6 +46,8 @@ HumanRequiredReason = Literal[
     "repair_limit_reached",
     "audit_protocol_failed",
     "verification_environment_unavailable",
+    "verification_infrastructure_unresolved",
+    "verification_recovery_state_invalid",
     "requirement_revision_required",
     "human_decision_required",
     "development_blocked",
@@ -208,6 +210,16 @@ class AutonomousState(BaseModel):
     )
 
     recovery_last_failure: str | None = None
+
+    # Dedicated Verification Recovery is authoritative in
+    # verification-recovery.json. These fields are only a durable workflow
+    # pointer used to prevent resume/intervention from starting Development
+    # while verification-only work is pending or terminal.
+    verification_recovery_required: bool = False
+    verification_recovery_episode_id: str | None = Field(
+        default=None,
+        pattern=r"^VREC-[0-9a-f]{64}$",
+    )
 
     # ── Lifecycle no-progress guard（Round 2）──
     # 连续 max_no_progress_steps 个控制步内 durable 语义状态完全没有变化时，
