@@ -1,0 +1,140 @@
+"""Pure projection of legacy human interaction state into explicit semantics."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from long_agent_orchestrator.autonomous_state import AutonomousState
+from long_agent_orchestrator.human_authorization import HumanAuthorizationRequest
+from long_agent_orchestrator.human_input import PendingHumanInput
+
+HumanRequestSemantic = Literal[
+    "NONE",
+    "FAILURE_ESCALATION",
+    "HUMAN_DECISION_REQUIRED",
+    "HUMAN_AUTHORIZATION_REQUIRED",
+]
+HumanProtocol = Literal[
+    "NONE",
+    "STAGE_DECISION",
+    "PLAN_REVISION",
+    "REQUIREMENT_REVISION",
+    "HUMAN_VERIFICATION",
+]
+TimeoutPolicy = Literal[
+    "NOT_APPLICABLE",
+    "LEGACY_DECLARED_FALLBACK",
+    "FORBIDDEN",
+]
+AuthorityValidation = Literal[
+    "NOT_APPLICABLE",
+    "UNPROVEN_LEGACY",
+    "CONTROLLER_SEPARATED",
+]
+
+
+class HumanRequestProjection(BaseModel):
+    """Read-only semantics; this record grants no transition authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    semantic: HumanRequestSemantic
+    protocol: HumanProtocol
+    timeout_policy: TimeoutPolicy
+    authority_validation: AuthorityValidation
+    reason: str
+    request_reference: str | None = None
+
+
+def project_human_request(
+    state: AutonomousState,
+    *,
+    pending: PendingHumanInput | None = None,
+    authorization: HumanAuthorizationRequest | None = None,
+) -> HumanRequestProjection:
+    """Project current facts without mutating state or resolving any request."""
+
+    if state.status == "human_required":
+        if state.human_required_reason == "requirement_revision_required":
+            reference = None
+            if authorization is not None and authorization.task_id == state.task_id:
+                reference = (
+                    "human-authorization-request.json#"
+                    f"{authorization.request_id}"
+                )
+            return HumanRequestProjection(
+                semantic="HUMAN_AUTHORIZATION_REQUIRED",
+                protocol="REQUIREMENT_REVISION",
+                timeout_policy="FORBIDDEN",
+                authority_validation="CONTROLLER_SEPARATED",
+                reason=(
+                    "Requirement authority changed; a proposal is not approval "
+                    "and cannot be accepted by timeout"
+                ),
+                request_reference=reference,
+            )
+        return HumanRequestProjection(
+            semantic="FAILURE_ESCALATION",
+            protocol="NONE",
+            timeout_policy="FORBIDDEN",
+            authority_validation="NOT_APPLICABLE",
+            reason=(
+                "HUMAN_REQUIRED is a hard-stop failure boundary; the reserved "
+                "human_decision_required reason is not activated as a writer"
+            ),
+        )
+
+    if state.status != "waiting_input":
+        return HumanRequestProjection(
+            semantic="NONE",
+            protocol="NONE",
+            timeout_policy="NOT_APPLICABLE",
+            authority_validation="NOT_APPLICABLE",
+            reason="No active generic human request",
+        )
+
+    if state.pending_input_type == "requirement_verification":
+        return HumanRequestProjection(
+            semantic="NONE",
+            protocol="HUMAN_VERIFICATION",
+            timeout_policy="FORBIDDEN",
+            authority_validation="CONTROLLER_SEPARATED",
+            reason=(
+                "Human Verification is a separate evidence protocol, not an "
+                "ordinary decision or authorization proposal"
+            ),
+        )
+
+    if state.pending_input_type == "plan_revision":
+        reference = None
+        if pending is not None:
+            reference = f"pending-human-input.json#{pending.request_id}"
+        return HumanRequestProjection(
+            semantic="HUMAN_AUTHORIZATION_REQUIRED",
+            protocol="PLAN_REVISION",
+            timeout_policy="FORBIDDEN",
+            authority_validation="CONTROLLER_SEPARATED",
+            reason="PLAN revision requires an explicit human response",
+            request_reference=reference,
+        )
+
+    reference = None
+    if pending is not None:
+        reference = f"pending-human-input.json#{pending.request_id}"
+    return HumanRequestProjection(
+        semantic="HUMAN_DECISION_REQUIRED",
+        protocol="STAGE_DECISION",
+        timeout_policy="LEGACY_DECLARED_FALLBACK",
+        authority_validation="UNPROVEN_LEGACY",
+        reason=(
+            "The sole stage_decision producer accepts model-authored prose; "
+            "objective/scope preservation is not mechanically proven, so "
+            "Phase G timeout normalization remains prohibited"
+        ),
+        request_reference=reference,
+    )
+
+
+__all__ = ["HumanRequestProjection", "project_human_request"]

@@ -201,31 +201,34 @@ evidence binding, raw-output exclusion, idempotency, and fixed-bound exhaustion.
 
 ## Phase F — human request normalization
 
-**CURRENT.** `human_required` is a hard-stop macro state with overloaded
-reasons. `human_decision_required` exists but has no production writer.
-`stage_decision` is timeout-able pending input. PLAN Revision and Human
-Verification are separate durable protocols. Requirement source drift stops as
-`requirement_revision_required`, but no generic in-band Requirement mutation
-authority is established.
-
-**TARGET.** Read-only/runtime semantics explicitly project `NONE`,
+**IMPLEMENTED.** `human_request_semantics.py` now projects `NONE`,
 `FAILURE_ESCALATION`, `HUMAN_DECISION_REQUIRED`, or
-`HUMAN_AUTHORIZATION_REQUIRED`. User-owned semantic change requests persist the
-current value, proposed value, reason, and affected authority surface and wait
-without timeout.
+`HUMAN_AUTHORIZATION_REQUIRED` without changing lifecycle state. It separately
+identifies Stage Decision, PLAN Revision, Requirement Revision, and Human
+Verification protocols and makes each timeout policy explicit.
 
-**CHANGE.** Add a compatible typed human-request projection; audit every
-`stage_decision` writer for objective/scope leakage; add only a proposal-and-
-approval seam supported by current authorities. Do not activate the dead enum as
-a shortcut.
+**STAGE-DECISION AUDIT.** There is one production creation seam:
+`STAGE_RESULT.json.human_request` → `create_pending_for_stage`. Its three prose
+fields are schema-validated, but no Controller validator proves that question,
+answers, and fallback preserve Requirements, acceptance, goal, scope, and
+safety. The projection therefore marks it `UNPROVEN_LEGACY`; Phase G remains
+gated and this phase changes no timeout behavior.
 
-**INVARIANTS.** Failure hard stops, authorization hard stops, PLAN Revision,
-Human Verification, and Operator Intervention remain distinct. A proposal is
-not approval or mutation.
+**AUTHORIZATION.** Requirement source drift now persists
+`human-authorization-request.json` before the hard stop. It binds current and
+proposed values by content digest/reference, the reason, requested change, and
+affected authority surfaces. `deadline` and `fallback` are structurally null.
+The artifact exposes no approve/apply method because arbitrary in-band
+Requirement mutation cannot yet safely rebind PLAN, Snapshot, Audit, and
+verification authority.
 
-**TEST.** Projection matrix, stage-decision authority audit, persisted proposal
-round-trip, no-timeout guards, explicit approve/reject where supported, and full
-regression.
+**INVARIANTS.** `human_decision_required` still has no production writer and is
+projected as a hard stop if encountered. Failure escalation, authorization,
+PLAN Revision, Human Verification, and Operator Intervention remain distinct. A
+proposal is not approval or mutation; Phase F adds no timeout semantics.
+
+**TEST.** Projection matrix, stage-decision authority gate, persisted proposal
+round-trip/idempotency/conflict, no-timeout shape, and real drift integration.
 
 ## Phase G — decision timeout normalization
 

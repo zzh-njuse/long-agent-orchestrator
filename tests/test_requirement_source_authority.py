@@ -76,6 +76,9 @@ from long_agent_orchestrator.cli import (
     _task_directory,
     main,
 )
+from long_agent_orchestrator.human_authorization import (
+    load_human_authorization_request,
+)
 from long_agent_orchestrator.human_verification_application import (
     human_verification_application_path,
 )
@@ -1852,3 +1855,47 @@ def test_recovery_entry_guard_blocks_finalizer(
         result_state.human_required_reason
         == "requirement_revision_required"
     )
+
+
+def test_requirement_drift_persists_no_timeout_authorization_proposal(
+    tmp_path: Path,
+) -> None:
+    repo, _, task_directory, state = _bootstrap_vnext_task(tmp_path)
+    source = repo / "docs" / "requirements.md"
+    source.write_text(
+        _requirement_markdown(
+            "REQ-001",
+            behavior="Perform changed behavior.",
+        ),
+        encoding="utf-8",
+    )
+
+    escalated = enforce_requirement_source_authority(
+        state,
+        task_directory,
+        repository_path=repo,
+    )
+
+    assert escalated is not None
+    assert escalated.human_required_reason == "requirement_revision_required"
+    request = load_human_authorization_request(task_directory)
+    assert request is not None
+    assert request.task_id == state.task_id
+    assert request.deadline is None
+    assert request.fallback is None
+    assert request.status == "PENDING"
+    assert request.affected_authority_surfaces == ("REQUIREMENTS",)
+    assert request.current_authoritative_value[0].source_path == (
+        "docs/requirements.md"
+    )
+    assert request.current_authoritative_value[0].value_digest != (
+        request.proposed_value[0].value_digest
+    )
+
+    repeated = enforce_requirement_source_authority(
+        state,
+        task_directory,
+        repository_path=repo,
+    )
+    assert repeated is not None
+    assert load_human_authorization_request(task_directory) == request

@@ -53,6 +53,11 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
+from long_agent_orchestrator.human_authorization import (
+    HumanAuthorizationError,
+    build_requirement_revision_authorization_request,
+    save_human_authorization_request,
+)
 from long_agent_orchestrator.human_required_escalation import (
     escalate_to_human_required,
 )
@@ -301,12 +306,38 @@ def enforce_requirement_source_authority(
             task_directory=task_directory,
         )
     except RequirementSourceDriftError as exc:
+        try:
+            active = load_active_requirement_revision(
+                task_directory=task_directory
+            )
+            if active is None:
+                raise HumanAuthorizationError(
+                    "active Requirement revision disappeared during drift guard"
+                )
+            _, manifest = active
+            request = build_requirement_revision_authorization_request(
+                task_id=state.task_id,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                manifest=manifest,
+                drift_entries=exc.entries,
+                reason=exc.detail,
+            )
+            save_human_authorization_request(request, task_directory)
+        except (
+            AuditRuntimeError,
+            RequirementRevisionError,
+            HumanAuthorizationError,
+        ) as proposal_exc:
+            return _blocked_authority_state(
+                state,
+                task_directory,
+                exc=proposal_exc,
+            )
         return escalate_to_human_required(
             state,
             task_directory,
-            reason=(
-                "requirement_revision_required"
-            ),
+            reason="requirement_revision_required",
             detail=exc.detail,
         )
     except (

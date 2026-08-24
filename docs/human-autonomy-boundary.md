@@ -219,6 +219,14 @@ behavior and its **future semantic ownership** under this boundary.
 | `requirement_verification` | `waiting_input` + immutable HVRQ, no deadline | **Human Verification** |
 | Operator Intervention | explicit INT record and Controller-derived anchor/epoch | Separate recovery protocol; never a request answer or product verdict |
 
+The compatible Phase F projection is implemented by
+`human_request_semantics.py`. It does not rewrite these durable protocols or
+grant transition authority. In particular, legacy `stage_decision` is projected
+as `HUMAN_DECISION_REQUIRED` with `authority_validation=UNPROVEN_LEGACY`; this
+records the existing deadline/fallback behavior but explicitly withholds Phase G
+eligibility until an objective-preservation validator exists.
+
+
 ### 3.1 `human_required`（宏观状态）
 
 **Current behavior.** A dedicated status entered only through
@@ -335,40 +343,33 @@ no-deadline, no-fallback, boundary-restoring behavior remains mandatory.
 
 ### 3.5 `requirement_revision_required`
 
-**Current behavior.** Raised when the frozen bytes of the active
-authoritative Requirement Revision no longer match the repository —
-i.e. the human changed the requirement source during the task
-(`enforce_requirement_source_authority` →
-`escalate_to_human_required(requirement_revision_required)`,
-`src/long_agent_orchestrator/requirement_source_authority.py:304-311`).
-The guard runs at every Controller continuation seam (after each
-Development invocation, on resume, in the waiting-input node, before
-publishing a plan revision, in front of completion authority). The
-detail text states the contract: *"autonomous continuation is
-prohibited until an explicit human Requirement revision or restart."*
-The only production path that creates and activates a new Requirement
-Revision is the human supplying `--requirement-file` at
-`autonomous-start`. (Malformed authority artifacts are deliberately
-distinct: they fail closed as `blocked` /
-`requirement_revision_invalid`, not as this reason.)
+**Current behavior.** Raised when frozen bytes of the active Requirement
+Revision no longer match the repository. The guard runs at every Controller
+continuation seam. Before entering
+`HUMAN_REQUIRED(requirement_revision_required)`, it now persists a strict
+`human-authorization-request.json` containing:
 
-**Future semantic ownership.** **Human Authorization Required** — and
+- the requested change and reason;
+- current authoritative and proposed values as content digests plus stable
+  source references;
+- affected authority surfaces;
+- structurally null `deadline` and `fallback` fields.
 
-**Known gap.** There is no clean in-band lifecycle that approves and activates
-an arbitrary Requirement mutation while invalidating/rebinding PLAN, Snapshot,
-Audit, and verification authority. In practice the safe exit may require a new
-start/restart. A future protocol must persist current/proposed values and the
-affected authority surface, require explicit approval, and have no timeout.
-specifically the *human-initiated* flavor: the human has already
-exercised their authority; the runtime has only detected it and must
-stop. It is not an execution failure and must not be classified as
-one; Failure Classification Map Section 3.3 already records it as an
-authority/consistency event rather than a failure class. Its current
-treatment (durable stop at every seam, no deadline, only an explicit
-human revision unblocks) matches §2.3 exactly. A future semantic
-refactor may express it as an authorization wait rather than a failure
-terminal, but the enforcement points and the fail-closed posture are
-already correct and must not weaken.
+The proposal is idempotent for the same drift and cannot overwrite a different
+pending proposal. Malformed/conflicting proposal state fails closed as
+`requirement_revision_invalid`. It never changes `active.json`, creates a
+Requirement Revision, or mutates the repository.
+
+**Semantic ownership.** **Human Authorization Required**, specifically the
+human-initiated flavor: the human has already changed a source, while the frozen
+revision remains authoritative until an explicit safe revision/restart. This is
+an authority event, not an execution failure. Silence cannot approve it.
+
+**Deliberate remaining boundary.** There is no generic in-band operation that
+approves and activates arbitrary Requirement mutations while correctly rebinding
+PLAN, Snapshot, Audit, and verification authority. The proposal artifact
+therefore has no approve/apply API. In practice the safe exit may require a new
+start/restart; the existing enforcement points must not weaken.
 
 ### 3.6 `requirement_verification`
 
