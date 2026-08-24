@@ -109,6 +109,12 @@ class requires the extension procedure in Section 7.
 - **Typical symptoms:** `verification_failed` / `verification_timeout`
   stage results; same-stage re-verification being scheduled; no
   preflight or setup errors present.
+- **Diagnosis authority:** Executed `failed` results are bound to an append-only
+  diagnosis record containing bounded evidence references, never raw command
+  output. The Controller alone maps `PRODUCT_DEFECT` to Development Repair and
+  `VERIFICATION_INFRASTRUCTURE` to Verification Repair. Two unresolved
+  occurrences exhaust diagnosis and enter Failure Escalation; they never become
+  Human Decision Required.
 
 ### 2.4 ENVIRONMENT_FAILURE（环境失败）
 

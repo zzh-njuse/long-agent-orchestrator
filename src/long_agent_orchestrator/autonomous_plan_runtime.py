@@ -49,6 +49,14 @@ from long_agent_orchestrator.verification import (
     load_verification_preflight_failure,
     load_verification_result,
 )
+from long_agent_orchestrator.verification_failure_diagnosis import (
+    VerificationFailureControllerDecision,
+    VerificationFailureDiagnosisError,
+    VerificationFailureDiagnosticEvidence,
+    build_verification_failure_diagnosis_identity,
+    map_verification_failure_diagnosis,
+    record_verification_failure_diagnosis,
+)
 from long_agent_orchestrator.verification_recovery import (
     VerificationRecoveryError,
     VerificationRecoveryStageResultKind,
@@ -296,6 +304,73 @@ def _stage_result_kind(
         return "task_complete"
     return "stage_complete"
 
+def _diagnose_executed_verification_failure(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    plan: AutonomousPlanDocument,
+    current: AutonomousPlanStage,
+    development_attempt: int,
+    verification_result: object,
+) -> VerificationFailureControllerDecision:
+    """Record bounded facts and let the Controller map the diagnosis.
+
+    The current runtime has no trusted semantic diagnostician, so a new source
+    occurrence starts as UNRESOLVED. A separately validated diagnosis already
+    persisted for the exact source result is reused idempotently.
+    """
+
+    from long_agent_orchestrator.verification import VerificationRunResult
+
+    if not isinstance(verification_result, VerificationRunResult):
+        raise VerificationFailureDiagnosisError(
+            "verification diagnosis requires a typed run result"
+        )
+    identity = build_verification_failure_diagnosis_identity(
+        task_id=state.task_id,
+        plan_revision=plan.revision,
+        stage_id=current.stage_id,
+        development_attempt=development_attempt,
+        commands=current.verification_commands,
+        source_result=verification_result,
+    )
+    evidence = tuple(
+        VerificationFailureDiagnosticEvidence(
+            kind="command_result",
+            reference=f"verification-result.json#commands/{index}",
+            summary=(
+                f"status={command.status}; exit_code={command.exit_code}; "
+                f"executed_command={command.executed_command[:500]}"
+            )[:1000],
+        )
+        for index, command in enumerate(verification_result.commands[:20])
+    )
+    diagnosis = record_verification_failure_diagnosis(
+        task_directory=task_directory,
+        identity=identity,
+        attribution="UNRESOLVED",
+        evidence=evidence,
+        rationale=(
+            "Executed verifier facts establish failure but do not safely "
+            "distinguish product behavior from verifier design."
+        ),
+    )
+    return map_verification_failure_diagnosis(diagnosis)
+
+
+def _escalate_verification_failure_diagnosis(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    reason: HumanRequiredReason,
+    detail: str,
+) -> None:
+    state.status = "paused"
+    state.handoff_ready = False
+    state.failure_kind = None
+    state.last_stage_result = "verification_failed"
+    state.last_plan_error = detail
+    state.last_error = detail
 
 def apply_plan_progress(
     *,
@@ -519,6 +594,17 @@ def apply_plan_progress(
             state.verification_recovery_required = False
             state.verification_recovery_episode_id = None
 
+        diagnosis_decision = None
+        if verification_result.status == "failed":
+            diagnosis_decision = _diagnose_executed_verification_failure(
+                state=state,
+                task_directory=task_directory,
+                plan=plan,
+                current=current,
+                development_attempt=current_attempts_used,
+                verification_result=verification_result,
+            )
+
         plan = finish_plan_stage(
             plan,
             stage_id=stage_id,
@@ -541,6 +627,38 @@ def apply_plan_progress(
             state.handoff_ready = False
             state.current_plan_stage_id = None
             state.current_plan_stage_title = None
+
+            if (
+                diagnosis_decision is not None
+                and diagnosis_decision.disposition == "VERIFICATION_REPAIR"
+            ):
+                _escalate_verification_failure_diagnosis(
+                    state=state,
+                    task_directory=task_directory,
+                    reason="verification_infrastructure_unresolved",
+                    detail=(
+                        f"{stage_id} diagnosis attributed the executed failure "
+                        "to verification infrastructure, but no validated "
+                        "verifier repair is available"
+                    ),
+                )
+                return stage_result
+
+            if (
+                diagnosis_decision is not None
+                and diagnosis_decision.disposition == "FAILURE_ESCALATION"
+            ):
+                _escalate_verification_failure_diagnosis(
+                    state=state,
+                    task_directory=task_directory,
+                    reason="development_blocked",
+                    detail=(
+                        f"{stage_id} verification failure attribution remains "
+                        "unresolved after the fixed diagnosis bound; this is "
+                        "a failure escalation, not a human decision"
+                    ),
+                )
+                return stage_result
 
             if current.status == "blocked":
                 # Stage-local attempt budget exhausted: attempt N was the
@@ -644,6 +762,20 @@ def apply_plan_progress(
         state.last_error = f"External verification result error: {exc}"
         save_autonomous_state(state, task_directory)
         return stage_result
+    except VerificationFailureDiagnosisError as exc:
+        if state.stage_count > 0:
+            state.stage_count -= 1
+        _escalate_verification_failure_diagnosis(
+            state=state,
+            task_directory=task_directory,
+            reason="development_blocked",
+            detail=(
+                "Verification failure diagnosis could not be validated: "
+                f"{exc}; autonomous continuation is prohibited"
+            )[:500],
+        )
+        return stage_result
+
     except (FileNotFoundError, AutonomousPlanError) as exc:
         # The stage is not accepted until its durable plan contract is valid.
         if state.stage_count > 0:

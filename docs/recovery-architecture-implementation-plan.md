@@ -177,24 +177,27 @@ results.
 
 ## Phase E — Verification Failure diagnosis
 
-**CURRENT.** A completed failed/timeout/setup result is recorded, but ambiguous
-attribution is deferred and legacy routing does not have one structured
-diagnosis contract.
+**IMPLEMENTED.** Executed `failed` results now enter an append-only, strictly
+validated diagnosis contract bound to task, PLAN revision, stage, Development
+attempt, verification definition, and exact result occurrence. Diagnostic
+evidence is bounded and excludes raw stdout/stderr.
 
-**TARGET.** Diagnostic evidence yields a validated typed attribution:
-`PRODUCT_DEFECT`, `VERIFICATION_INFRASTRUCTURE`, or unresolved. The Controller
-maps that output to Development Repair, Verification Repair, or bounded
-diagnosis/escalation.
+**CONTROLLER MAPPING.** `PRODUCT_DEFECT` maps only to Development Repair;
+`VERIFICATION_INFRASTRUCTURE` maps only to Verification Repair; unresolved
+attribution receives at most two diagnosis occurrences and then becomes Failure
+Escalation. The runtime safely records `UNRESOLVED` until a trusted semantic
+diagnostician is connected; it never guesses attribution from process output.
 
-**CHANGE.** Add a strict diagnosis schema/service and validation gate; persist
-inputs/outcome; connect only Controller-defined mappings.
+**FILES.** `verification_failure_diagnosis.py` owns schema, persistence, fixed
+budget, and mapping. `autonomous_plan_runtime.py` binds executed failures and
+stops unresolved exhaustion as `development_blocked`, not a decision request.
 
-**INVARIANTS.** The model cannot route, change Requirements, or establish
-product truth. Unresolved diagnosis is a Failure Escalation, never a Human
-Decision.
+**INVARIANTS.** A diagnosis has no route field. The model cannot route, change
+Requirements, or establish product truth. Malformed history fails closed.
+Unresolved diagnosis is a Failure Escalation, never a Human Decision.
 
-**TEST.** Product/verifier/unresolved outcomes, malformed output, budget/no-
-progress exhaustion, evidence binding, and full regression.
+**TEST.** Product/verifier/unresolved mappings, malformed artifacts, exact
+evidence binding, raw-output exclusion, idempotency, and fixed-bound exhaustion.
 
 ## Phase F — human request normalization
 
