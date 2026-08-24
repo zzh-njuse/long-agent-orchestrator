@@ -232,21 +232,27 @@ round-trip/idempotency/conflict, no-timeout shape, and real drift integration.
 
 ## Phase G — decision timeout normalization
 
-**CURRENT.** `stage_decision` defaults to 15 minutes and stores a fallback, but
-objective preservation is not mechanically proven at every writer.
+**AUTHORITY-BOUNDARY BLOCKED.** `stage_decision` still defaults to 15 minutes and
+persists its fallback before waiting. Its sole producer accepts model-authored
+question/recommendation/fallback prose. Schema validation proves presence and
+shape, but no Controller validator can mechanically prove that every offered
+answer and fallback preserves Requirements, Acceptance Criteria, user goals,
+scope, and safety constraints.
 
-**TARGET.** Only proven ordinary Human Decisions have a configurable default of
-approximately 30 minutes. The exact conservative fallback is persisted before
-waiting and cannot be invented after expiry.
+Changing 15 to the target approximate 30-minute default would therefore broaden
+an unproven timeout authority. Phase G makes no runtime timeout change. The pure
+`phase_g_timeout_eligible` guard records the required gate and returns false for
+the current `UNPROVEN_LEGACY` projection. A future phase may proceed only after
+a trusted authority-preservation validator or a narrower Controller-authored
+decision schema exists.
 
-**CHANGE.** After Phase F separates authority-bearing cases, change the default
-and tighten fallback validation/recording at the true-decision seam.
+**INVARIANTS PRESERVED.** Failure Escalation, Human Authorization, Human
+Verification, and PLAN Revision remain no-timeout. Existing stage-decision
+fallbacks remain predefined and are not invented after expiry.
 
-**INVARIANTS.** No timeout for Failure Escalation, Authorization, Human
-Verification, or PLAN Revision; fallback stays inside frozen authority.
-
-**TEST.** Default/config override, fallback persisted before wait, late answer,
-restart, and categorical no-timeout regression.
+**TEST.** The projection proves current stage decisions are ineligible for Phase
+G normalization; existing default/config override, late-answer, restart, and
+categorical no-timeout regressions remain unchanged.
 
 ## Phase H — human status and recovery UX
 

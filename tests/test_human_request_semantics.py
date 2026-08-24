@@ -11,7 +11,10 @@ from long_agent_orchestrator.human_authorization import (
     save_human_authorization_request,
 )
 from long_agent_orchestrator.human_input import PendingHumanInput
-from long_agent_orchestrator.human_request_semantics import project_human_request
+from long_agent_orchestrator.human_request_semantics import (
+    phase_g_timeout_eligible,
+    project_human_request,
+)
 from long_agent_orchestrator.requirement_revision import (
     RequirementRevisionFile,
     RequirementRevisionManifest,
@@ -131,6 +134,7 @@ def test_stage_decision_is_explicitly_not_yet_phase_g_eligible() -> None:
     assert projection.semantic == "HUMAN_DECISION_REQUIRED"
     assert projection.timeout_policy == "LEGACY_DECLARED_FALLBACK"
     assert projection.authority_validation == "UNPROVEN_LEGACY"
+    assert not phase_g_timeout_eligible(projection)
     assert "Phase G" in projection.reason
 
 

@@ -137,4 +137,25 @@ def project_human_request(
     )
 
 
-__all__ = ["HumanRequestProjection", "project_human_request"]
+def phase_g_timeout_eligible(projection: HumanRequestProjection) -> bool:
+    """Return whether the frozen Phase G authority gate is satisfied.
+
+    Legacy ``stage_decision`` requests deliberately fail this gate: their
+    model-authored alternatives have not been mechanically proven to preserve
+    user-owned semantics. Existing legacy timeout behavior remains compatible,
+    but its default cannot be broadened or normalized by Phase G.
+    """
+
+    return (
+        projection.semantic == "HUMAN_DECISION_REQUIRED"
+        and projection.protocol == "STAGE_DECISION"
+        and projection.timeout_policy == "LEGACY_DECLARED_FALLBACK"
+        and projection.authority_validation == "CONTROLLER_SEPARATED"
+    )
+
+
+__all__ = [
+    "HumanRequestProjection",
+    "phase_g_timeout_eligible",
+    "project_human_request",
+]
