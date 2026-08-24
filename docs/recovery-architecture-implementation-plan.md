@@ -1,6 +1,6 @@
 # Recovery Architecture Implementation Plan
 
-Status: active implementation ledger
+Status: safe implementation phases complete; final audit recorded
 Master record: `docs/tasks/recovery_architecture_master_implementation.md`
 
 Every behavior phase records CURRENT, TARGET, CHANGE, INVARIANTS, and TEST
@@ -277,7 +277,9 @@ lifecycle power, changes no counters, and cannot mutate evidence or authority.
 
 **TEST.** Golden cases cover failure escalation, Decision, Authorization, PLAN
 Revision, Human Verification, completion, budget display, corrupt optional
-artifacts, and no-side-effect behavior.
+artifacts, and no-side-effect behavior. Validation: 82 focused, 283
+architecture-sensitive, and 2757 full tests. `ruff check .`, `mypy src` (152
+source files), and `git diff --check` passed.
 
 ## Completion ledger
 
@@ -307,3 +309,83 @@ artifacts, and no-side-effect behavior.
 
 Until normalized, each ambiguous failure is `UNKNOWN_FAILURE` and must not gain
 automatic recovery authority.
+
+## Final repository-wide architecture review
+
+The post-Phase-H audit repeated every search required by the master task over
+production code and tests. It also distinguished the preserved, uncommitted
+Unified Event / ControlContext / hook / shadow-policy candidate from tracked
+runtime authority.
+
+- **`failure_kind` comparisons.** Low-level runner/result code still compares
+  concrete invocation failures to classify terminal process behavior and apply
+  the independent transient API retry contract. PLAN-revision re-entry validates
+  its exact legacy hard-stop tuple. These are not alternate Recovery Policy
+  owners. Ambiguous classic `TaskState.process_error` remains unproven and is
+  intentionally classified as `UNKNOWN_FAILURE`.
+- **`last_stage_result` comparisons.** Semantic autonomous-loop routing is
+  centralized in `recovery_policy.py`; the adapter contains no second table.
+  Other comparisons remain at lifecycle boundaries (completion, PLAN revision,
+  resume), in Development-attempt eligibility, and in compatibility validation.
+  They continue to enforce budgets or artifact/state consistency rather than
+  accepting model-selected routes.
+- **`human_required_reason` comparisons and writes.** New hard stops use the
+  centralized escalation helper with typed provenance. PLAN-revision re-entry
+  reconstructs a previously authorized hard stop, while Operator Intervention
+  and Audit recovery clear it only through their validated Controller paths.
+  `human_decision_required` still has no production writer.
+- **Stage Decision and timeout fallback.** The only ordinary Decision creation
+  path remains `STAGE_RESULT.json.human_request` to `create_pending_for_stage`.
+  Restored/default `stage_decision` assignments do not create new decisions.
+  Only this legacy protocol has a persisted deadline/fallback; PLAN Revision,
+  Human Authorization, Failure Escalation, and Human Verification do not. The
+  default stays 15 minutes because objective preservation is not proven.
+- **Retry sets.** The recovery-policy auto-loop set, Development-attempt
+  eligibility set, transient API policy, classic task retry set, structured
+  finalizer retries, and verification-only recovery budget remain distinct where
+  their authority differs. The CLI verification set is still an identity alias
+  of the authoritative Development eligibility set. Prompt-length/context-limit
+  failures remain non-transient.
+- **Verification routing.** Typed transient launcher failures use the dedicated
+  two-attempt verification-recovery ledger. Executed failures use exact-result
+  diagnosis and Controller mapping. Untyped legacy timeout/setup/rejection
+  values retain conservative compatibility behavior; the old
+  `verification_failed` same-stage route remains only where the existing
+  Development-attempt contract authorizes it.
+- **Budget resets.** Resets found by the audit apply only to new/replaced stages
+  in an explicitly approved PLAN revision, fresh invocation-local counters, or
+  retirement of a local recovery chain. Cumulative per-stage recovery history,
+  logical-stage Development lifetime use, and global calls/tokens/cost/runtime
+  are not reset. Operator Intervention snapshots baselines and opens only its
+  existing bounded epoch windows.
+- **Operator Intervention.** Recovery Anchors are still derived from durable
+  Controller state. Guidance is delivery-only and cannot select an anchor,
+  rewrite evidence, complete a task, create a Development budget, or decide
+  product truth.
+
+### Remaining architecture gaps
+
+1. Generic in-band Requirement Authorization has a durable proposal but no
+   approve/apply API. Safe application requires an authoritative protocol that
+   rebinds PLAN, Snapshot, Audit, verification, and provenance without rewriting
+   history.
+2. Legacy Stage Decision answer/fallback prose lacks a trusted validator proving
+   preservation of Requirements, Acceptance Criteria, user goals, scope, and
+   safety. Phase G therefore remains authority-boundary blocked.
+3. Historical `development_blocked`, classic `process_error`, verification
+   timeout/setup signals, and old `stop_unhandled` records remain partially
+   ambiguous. Backward compatibility requires conservative classification until
+   typed provenance exists.
+4. Verification Failure diagnosis currently records `UNRESOLVED` unless a
+   trusted semantic diagnostician is supplied. The bounded Controller escalation
+   is complete; richer diagnosis is a future extension, not missing authority.
+5. The preserved uncommitted Unified Event, event-ledger, ControlContext, hook,
+   shadow-policy, and comparator candidate is observation-only and is not part of
+   the authoritative tracked architecture. Future integration must first
+   reconcile its duplicated projections with the frozen classifier, policy, and
+   budget boundaries.
+
+No remaining gap grants automatic recovery, timeout, mutation, or truth-setting
+authority. The implementation therefore satisfies Definition of Done case B:
+all safe phases are complete, and remaining behavior changes require an explicit
+authority-preservation design or continued backward-compatible normalization.

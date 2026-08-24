@@ -1,6 +1,6 @@
 # Recovery Architecture Master Implementation
 
-Status: active implementation record
+Status: safe implementation phases complete; authority-boundary gaps recorded
 Baseline: `03dc08feb88b712a09c08132336ccab170fba3f0`
 Branch: `refactor/vnext-architecture-compliance-qwen38`
 
@@ -112,4 +112,22 @@ It may not be "fixed" by weakening checks.
 | A | complete | Added a standalone pure seven-class classifier and a fail-soft, read-only status projection over current authoritative artifacts. Ambiguous legacy signals fail closed; completion and real waits remain no-failure. Validation: 28 focused, 572 architecture-sensitive, 2651 full tests; Ruff, mypy, and diff checks pass. |
 | B | complete | Added backward-compatible typed provenance for overloaded vNext failure producers, durable model-result cause/subtype, and raw `stop_unhandled` route facts. Retry registries were merged only where identity already existed; semantically distinct sets remain separate. Routing, recovery eligibility, Development commencement, all epoch windows, and global budgets are unchanged. Validation: 198 focused, 73 stage-attempt compatibility, 2694 full tests; Ruff, mypy, and diff checks pass. |
 | C | complete | Added a narrow frozen Controller policy context and validated six-route projection. The old routing precedence now lives in one pure policy function; the legacy router is an adapter. Five deterministic same-stage/finalizer recovery signals project to `RETRY_CURRENT_EXECUTION`; ambiguous branches retain their old action with no semantic route. No classifier, event ledger, model text, operator prose, or candidate shadow policy enters authority. Validation: 22 policy, 50 focused, 219 architecture-sensitive, 2716 full tests; Ruff, mypy (147 source files), and diff checks pass. |
-| D-H | pending | Begin only after the previous phase's validation gate. |
+| D | complete | Added fixed two-attempt Verification Infrastructure recovery for mechanically typed transient launcher failures. Preflight remains mandatory, attempts are reserved before execution, repeated facts stop as no progress, and Development/global budgets are unchanged. |
+| E | complete | Added exact-result-bound, append-only Verification Failure diagnosis. Controller mapping permits only Product Repair, Verification Repair, bounded unresolved diagnosis, or Failure Escalation; no model output owns a route. |
+| F | complete | Added explicit human-request semantics and a persisted no-timeout Requirement Authorization proposal. Generic approval/application remains intentionally unavailable until PLAN, Snapshot, Audit, and verification authority can be rebound safely. |
+| G | authority-boundary blocked | The sole `stage_decision` producer still accepts model-authored fallback prose without a Controller proof of objective preservation. The existing 15-minute behavior is unchanged; a pure gate records that timeout normalization is ineligible. |
+| H | complete | Added frozen advisory recovery status to text and JSON output, including failure/request semantics, allowed actions, recommendation, relevant budgets, authority, and fail-soft observability warnings. Final validation: 82 focused, 283 architecture-sensitive, and 2757 full tests; Ruff, mypy (152 source files), and diff checks pass. |
+
+## Final architecture review
+
+The repository-wide re-audit required by the master task is recorded in
+`docs/recovery-architecture-implementation-plan.md`. It found no new authority
+violation and no hidden second authoritative recovery policy. Remaining string
+comparisons are either low-level execution classification, Controller lifecycle
+gates, budget eligibility, or explicit legacy compatibility seams.
+
+This record closes under Definition of Done case B: every phase that can be
+safely completed under the frozen authority rules is implemented and committed.
+Phase G timeout normalization and generic Requirement Authorization application
+remain blocked on explicit, mechanically enforceable authority-preservation
+design. Neither gap is permission to weaken the current hard stops.
