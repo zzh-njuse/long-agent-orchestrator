@@ -2096,14 +2096,16 @@ JSON
     # 检查 Claude 调用前的状态
     assert state_capture.is_file()
     before_state = json.loads(state_capture.read_text(encoding="utf-8"))
-    assert before_state["status"] == "running"
-    assert before_state["failure_kind"] is None
-    assert before_state["last_error"] is None
-    assert before_state["active_call"] is True
-    assert before_state["active_call_kind"] == "development"
-    assert before_state["active_call_sequence"] == 1
-    assert before_state["active_call_started_at"] is not None
-    assert before_state["orchestrator_pid"] is not None
+    # v2 权威持久格式（D5 步骤 C）：字段按语义块嵌套
+    assert before_state["schema_version"] == 2
+    assert before_state["lifecycle"]["status"] == "running"
+    assert before_state["failure"]["failure_kind"] is None
+    assert before_state["failure"]["last_error"] is None
+    assert before_state["invocation"]["active_call"] is True
+    assert before_state["invocation"]["active_call_kind"] == "development"
+    assert before_state["invocation"]["active_call_sequence"] == 1
+    assert before_state["invocation"]["active_call_started_at"] is not None
+    assert before_state["invocation"]["orchestrator_pid"] is not None
 
 
 def test_autonomous_status_reports_active_process_health(

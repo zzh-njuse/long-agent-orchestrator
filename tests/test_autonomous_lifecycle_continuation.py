@@ -1734,16 +1734,19 @@ def test_durable_checkpoint_persisted_between_stages(
             encoding="utf-8"
         )
     )
-    assert before_stage_two["completed_plan_stages"] == 1
-    assert before_stage_two["plan_stage_count"] == 2
+    # v2 权威持久格式（D5 步骤 C）：字段按语义块嵌套
+    assert before_stage_two["plan"]["completed_plan_stages"] == 1
+    assert before_stage_two["plan"]["plan_stage_count"] == 2
 
     before_audit = json.loads(
         (captures / "state-before-call-3.json").read_text(
             encoding="utf-8"
         )
     )
-    assert before_audit["completed_plan_stages"] == 2
-    assert before_audit["last_stage_result"] == "plan_exhausted"
+    assert before_audit["plan"]["completed_plan_stages"] == 2
+    assert before_audit["handoff"]["last_stage_result"] == (
+        "plan_exhausted"
+    )
 
     saved = load_autonomous_state(task_directory)
     assert saved is not None

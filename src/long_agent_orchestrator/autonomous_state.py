@@ -348,12 +348,21 @@ def save_autonomous_state(
 ) -> Path:
     """原子写入自主任务状态到 autonomous-state.json。
 
+    写门（D5，2.2 步骤 C）：落盘前把 v1 内存状态投影为 v2 权威持久
+    格式并在边界验证跨字段不变量——非法组合（如 HUMAN_REQUIRED 缺
+    结构化 reason）无法落盘。读门同时接受 v1 与 v2，旧档案零迁移。
+
     通过临时文件 + os.replace 实现原子写入，避免中途崩溃导致文件损坏。
     """
+    # 局部导入：autonomous_state_v2 反向依赖本模块，顶层导入会成环。
+    from long_agent_orchestrator.autonomous_state_v2 import (
+        state_to_v2,
+    )
+
     state.updated_at = datetime.now(UTC).isoformat()
 
     target = _state_file_path(task_directory)
-    payload = state.model_dump(mode="json")
+    payload = state_to_v2(state).model_dump(mode="json")
     encoded = json.dumps(payload, ensure_ascii=False, indent=2)
 
     fd, tmp_path = tempfile.mkstemp(

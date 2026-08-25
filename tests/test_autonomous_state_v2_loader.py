@@ -1,7 +1,8 @@
-"""2.2 步骤 B：读门双格式钉死测试。
+"""2.2 步骤 B/C：读/写门钉死测试。
 
-``load_autonomous_state`` 接受 v1（零迁移、逐字节不变）与 v2
-（边界验证、fail-closed），拒绝未知版本号。写门在步骤 B 仍是 v1。
+``load_autonomous_state`` 接受 v1（零迁移）与 v2（边界验证、
+fail-closed），拒绝未知版本号；``save_autonomous_state`` 输出
+经验证的 v2 权威持久格式，非法组合无法落盘。
 """
 
 import json
@@ -92,24 +93,41 @@ def test_load_v2_round_trips_default_state(
     assert loaded == state
 
 
-# ── v1 读入：逐字节不变 ──
+# ── 写门契约（步骤 C：写门输出 v2）与 v1 读入不变 ──
 
 
-def test_load_v1_written_file_unchanged(tmp_path: Path) -> None:
+def test_save_emits_validated_v2_and_reads_back_equal(
+    tmp_path: Path,
+) -> None:
     state = _base_state(status="paused", failure_kind="api_error")
     save_autonomous_state(state, tmp_path)
 
-    # 步骤 B 的写门仍是 v1
     on_disk = json.loads(
         (tmp_path / "autonomous-state.json").read_text(
             encoding="utf-8"
         )
     )
-    assert on_disk["schema_version"] == SCHEMA_VERSION
+    assert on_disk["schema_version"] == 2
+    assert on_disk["lifecycle"]["status"] == "paused"
+    assert on_disk["failure"]["failure_kind"] == "api_error"
 
     loaded = load_autonomous_state(tmp_path)
 
     assert loaded == state
+    assert loaded.schema_version == SCHEMA_VERSION
+
+
+def test_save_refuses_human_required_without_reason(
+    tmp_path: Path,
+) -> None:
+    """边界验证：非法组合无法落盘（fail-closed）。"""
+    state = _base_state()
+    state.status = "human_required"  # 绕过 canonical writer 的裸构造
+
+    with pytest.raises(ValidationError, match="structured"):
+        save_autonomous_state(state, tmp_path)
+
+    assert not (tmp_path / "autonomous-state.json").exists()
 
 
 def test_load_legacy_payload_without_schema_version(

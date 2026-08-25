@@ -1666,7 +1666,8 @@ def test_durable_budget_state_is_mechanically_checkable(
             encoding="utf-8"
         )
     )
-    assert raw_state["stage_attempt_retry_pending"] is True
+    # v2 权威持久格式（D5 步骤 C）：字段按语义块嵌套
+    assert raw_state["handoff"]["stage_attempt_retry_pending"] is True
 
     # PLAN.json carries the durable attempts/max_attempts budget.
     raw_plan = json.loads(
