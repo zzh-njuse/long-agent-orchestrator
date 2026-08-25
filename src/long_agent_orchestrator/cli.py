@@ -218,6 +218,7 @@ from long_agent_orchestrator.stage_attempt_budget import (
     uncommitted_development_continuation,
 )
 from long_agent_orchestrator.stage_result import (
+    HumanRequest,
     StageResultDocument,
 )
 from long_agent_orchestrator.stage_runner import (
@@ -1532,12 +1533,19 @@ def _check_and_create_pending(
     if stage_document is None or stage_document.human_request is None:
         return False
 
+    human_request = stage_document.human_request
+    if not isinstance(human_request, HumanRequest):
+        # Typed capability-driven requests are wired by Step B of the D2
+        # landing (2.4). Until then they are inert and never enter
+        # waiting_input, keeping Step A runtime-identical.
+        return False
+
     create_pending_for_stage(
         task_id=state.task_id,
         task_directory=task_directory,
         stage_number=state.stage_count,
         human_wait_minutes=human_wait_minutes,
-        human_request=stage_document.human_request,
+        human_request=human_request,
     )
 
     state.status = "waiting_input"
