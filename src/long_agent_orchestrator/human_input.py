@@ -19,6 +19,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
+from long_agent_orchestrator.decision_capability import (
+    AUTHORITY_CONTROLLER_SEPARATED,
+    DECISION_KIND_REGISTRY,
+    REQUEST_SCHEMA_CAPABILITY_V1,
+)
 from long_agent_orchestrator.handoff_docs import (
     _extract_h2_sections,
     handoff_md_path,
@@ -42,8 +47,38 @@ class HumanDecision:
 
 
 @dataclass(frozen=True)
+class TypedDecisionOption:
+    """闭合选项集中的一個选项（typed 决策请求，D2 裁决）。"""
+
+    id: str
+    summary: str
+
+
+@dataclass(frozen=True)
+class TypedDecisionPayload:
+    """随 pending 持久化的 capability-driven 决策载荷（D2 裁决）。
+
+    只由 Controller 验证缝（``human_input_runtime.create_pending_for_stage``
+    的 typed 分支）写入：注册类型 + 展示性文案 + 闭合选项集 + 兜底选项 id +
+    权威标记。载荷的存在本身即权威标记——封闭注册表的成员资格就是
+    "问题/所有选项/兜底保持用户自有语义"的结构性证明；``authority_validation``
+    字段只是把该裁决记录在案，读取时重新校验。
+    """
+
+    request_schema: str
+    kind: str
+    options: tuple[TypedDecisionOption, ...]
+    fallback_option_id: str
+    authority_validation: str
+
+
+@dataclass(frozen=True)
 class PendingHumanInput:
-    """待人工回答的请求，持久化到 pending-human-input.json。"""
+    """待人工回答的请求，持久化到 pending-human-input.json。
+
+    ``typed_decision`` 是 2.4 Step B 的附加式扩展：旧记录没有该字段，
+    读取时缺省为 None；legacy 请求永远不携带它，序列化逐字节不变。
+    """
 
     schema_version: int
     request_id: str
@@ -55,6 +90,7 @@ class PendingHumanInput:
     deadline: str | None
     stage_number: int
     input_type: HumanInputType = "stage_decision"
+    typed_decision: TypedDecisionPayload | None = None
 
 
 @dataclass(frozen=True)
@@ -247,8 +283,12 @@ def save_pending_human_input(
     pending: PendingHumanInput,
     task_directory: Path,
 ) -> Path:
-    """原子写入 pending-human-input.json。"""
-    payload = {
+    """原子写入 pending-human-input.json。
+
+    ``typed_decision`` 只在非 None 时写入，且追加在全部既有字段之后：
+    legacy 请求（永远不携带该载荷）的序列化输出逐字节不变。
+    """
+    payload: dict[str, object] = {
         "schema_version": pending.schema_version,
         "request_id": pending.request_id,
         "task_id": pending.task_id,
@@ -260,6 +300,18 @@ def save_pending_human_input(
         "stage_number": pending.stage_number,
         "input_type": pending.input_type,
     }
+    if pending.typed_decision is not None:
+        typed = pending.typed_decision
+        payload["typed_decision"] = {
+            "request_schema": typed.request_schema,
+            "kind": typed.kind,
+            "options": [
+                {"id": option.id, "summary": option.summary}
+                for option in typed.options
+            ],
+            "fallback_option_id": typed.fallback_option_id,
+            "authority_validation": typed.authority_validation,
+        }
     return _atomic_write_json(
         _pending_file_path(task_directory),
         payload,
@@ -279,6 +331,133 @@ def _pending_input_type(data: dict[str, object]) -> HumanInputType:
             f"got {value!r}"
         )
     return cast(HumanInputType, value)
+
+
+_TYPED_DECISION_KEYS = frozenset(
+    {
+        "request_schema",
+        "kind",
+        "options",
+        "fallback_option_id",
+        "authority_validation",
+    }
+)
+_TYPED_OPTION_KEYS = frozenset({"id", "summary"})
+
+
+def _validate_typed_decision_payload(data: object) -> TypedDecisionPayload:
+    """严格校验 pending JSON 中的 typed_decision 载荷。
+
+    与 STAGE_RESULT.json 的 typed 形态同规则：封闭键集、注册类型、
+    非空闭合选项集、兜底选项 ∈ 选项集、权威标记必须为
+    ``CONTROLLER_SEPARATED``。任何违背都使整份 pending 记录拒读
+    （fail closed），与既有损坏文件处理一致。
+    """
+    if not isinstance(data, dict):
+        raise ValueError(
+            "pending-human-input.json typed_decision must be an object, "
+            f"got {type(data).__name__}"
+        )
+
+    unknown = sorted(set(data) - _TYPED_DECISION_KEYS)
+    if unknown:
+        raise ValueError(
+            "pending-human-input.json typed_decision has unknown fields: "
+            f"{', '.join(unknown)}"
+        )
+    missing = sorted(_TYPED_DECISION_KEYS - set(data))
+    if missing:
+        raise ValueError(
+            "pending-human-input.json typed_decision missing fields: "
+            f"{', '.join(missing)}"
+        )
+
+    request_schema = data["request_schema"]
+    if request_schema != REQUEST_SCHEMA_CAPABILITY_V1:
+        raise ValueError(
+            "pending-human-input.json typed_decision request_schema must be "
+            f"{REQUEST_SCHEMA_CAPABILITY_V1!r}, got {request_schema!r}"
+        )
+
+    kind = data["kind"]
+    if not isinstance(kind, str) or kind not in DECISION_KIND_REGISTRY:
+        raise ValueError(
+            "pending-human-input.json typed_decision kind must be a "
+            f"registered decision kind, got {kind!r}"
+        )
+
+    raw_options = data["options"]
+    if not isinstance(raw_options, list) or not raw_options:
+        raise ValueError(
+            "pending-human-input.json typed_decision options must be a "
+            "non-empty list"
+        )
+
+    options: list[TypedDecisionOption] = []
+    seen_ids: set[str] = set()
+    for index, raw_option in enumerate(raw_options):
+        if not isinstance(raw_option, dict):
+            raise ValueError(
+                "pending-human-input.json typed_decision options"
+                f"[{index}] must be an object"
+            )
+        option_unknown = sorted(set(raw_option) - _TYPED_OPTION_KEYS)
+        if option_unknown:
+            raise ValueError(
+                "pending-human-input.json typed_decision options"
+                f"[{index}] has unknown fields: {', '.join(option_unknown)}"
+            )
+        option_missing = sorted(_TYPED_OPTION_KEYS - set(raw_option))
+        if option_missing:
+            raise ValueError(
+                "pending-human-input.json typed_decision options"
+                f"[{index}] missing fields: {', '.join(option_missing)}"
+            )
+        option_id = raw_option["id"]
+        summary = raw_option["summary"]
+        if not isinstance(option_id, str) or not option_id.strip():
+            raise ValueError(
+                "pending-human-input.json typed_decision options"
+                f"[{index}].id must be a non-empty string"
+            )
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError(
+                "pending-human-input.json typed_decision options"
+                f"[{index}].summary must be a non-empty string"
+            )
+        if option_id in seen_ids:
+            raise ValueError(
+                "pending-human-input.json typed_decision option ids must "
+                f"be unique, got duplicate {option_id!r}"
+            )
+        seen_ids.add(option_id)
+        options.append(TypedDecisionOption(id=option_id, summary=summary))
+
+    fallback_option_id = data["fallback_option_id"]
+    if (
+        not isinstance(fallback_option_id, str)
+        or fallback_option_id not in seen_ids
+    ):
+        raise ValueError(
+            "pending-human-input.json typed_decision fallback_option_id "
+            f"must be one of the option ids, got {fallback_option_id!r}"
+        )
+
+    authority_validation = data["authority_validation"]
+    if authority_validation != AUTHORITY_CONTROLLER_SEPARATED:
+        raise ValueError(
+            "pending-human-input.json typed_decision authority_validation "
+            f"must be {AUTHORITY_CONTROLLER_SEPARATED!r}, "
+            f"got {authority_validation!r}"
+        )
+
+    return TypedDecisionPayload(
+        request_schema=REQUEST_SCHEMA_CAPABILITY_V1,
+        kind=kind,
+        options=tuple(options),
+        fallback_option_id=fallback_option_id,
+        authority_validation=AUTHORITY_CONTROLLER_SEPARATED,
+    )
 
 
 def _validate_pending_payload(data: dict[str, object]) -> PendingHumanInput:
@@ -306,6 +485,19 @@ def _validate_pending_payload(data: dict[str, object]) -> PendingHumanInput:
             f"{', '.join(missing)}"
         )
 
+    input_type = _pending_input_type(data)
+    typed_decision: TypedDecisionPayload | None = None
+    if "typed_decision" in data:
+        # 附加式扩展：旧记录没有该字段，缺省为 None。
+        typed_decision = _validate_typed_decision_payload(
+            data["typed_decision"]
+        )
+        if input_type != "stage_decision":
+            raise ValueError(
+                "pending-human-input.json typed_decision is only valid "
+                f"for input_type 'stage_decision', got {input_type!r}"
+            )
+
     return PendingHumanInput(
         schema_version=_require_int_field(
             data,
@@ -324,7 +516,8 @@ def _validate_pending_payload(data: dict[str, object]) -> PendingHumanInput:
             "stage_number",
             "pending-human-input.json",
         ),
-        input_type=_pending_input_type(data),
+        input_type=input_type,
+        typed_decision=typed_decision,
     )
 
 

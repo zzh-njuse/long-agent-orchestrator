@@ -25,6 +25,14 @@ from dataclasses import dataclass
 # Schema discriminator carried by every typed human_request.
 REQUEST_SCHEMA_CAPABILITY_V1 = "capability_v1"
 
+# Authority recorded on typed pending records (D2 ruling). The marker is
+# bookkeeping, not a grant: a typed request projects CONTROLLER_SEPARATED
+# because membership in the closed registry is the structural proof that
+# the question, every option, and the persisted fallback preserve
+# user-owned semantics. The marker is written only by the
+# Controller-validated creation seam and re-checked on load.
+AUTHORITY_CONTROLLER_SEPARATED = "CONTROLLER_SEPARATED"
+
 # User-owned semantics preserved by every decision kind (boundary doc §2.2:
 # a Human Decision leaves the objective untouched).
 PRESERVED_USER_SEMANTICS: tuple[str, ...] = (

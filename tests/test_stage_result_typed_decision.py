@@ -12,6 +12,7 @@ import pytest
 
 from long_agent_orchestrator.autonomous_state import AutonomousState
 from long_agent_orchestrator.cli import _check_and_create_pending
+from long_agent_orchestrator.human_input import load_pending_human_input
 from long_agent_orchestrator.stage_result import (
     HumanRequest,
     StageResultDocument,
@@ -140,9 +141,12 @@ def _typed_document() -> StageResultDocument:
     return validate_stage_result_document(_doc(_typed()))
 
 
-def test_typed_request_is_inert_at_the_producer_seam_in_step_a(
+def test_typed_request_creates_a_typed_pending_at_the_producer_seam(
     tmp_path: Path,
 ) -> None:
+    """2.4 Step B: typed requests enter waiting_input with the typed
+    payload and the CONTROLLER_SEPARATED authority marker; legacy
+    requests keep their exact behavior (separate test)."""
     state = AutonomousState(
         task_id="task-1",
         repository_path="/missing/repository",
@@ -157,10 +161,24 @@ def test_typed_request_is_inert_at_the_producer_seam_in_step_a(
         stage_document=_typed_document(),
     )
 
-    assert created is False
-    assert state.status == "running"
-    assert state.handoff_ready is False
-    assert not (tmp_path / "pending-human-input.json").exists()
+    assert created is True
+    assert state.status == "waiting_input"
+    assert state.pending_input_type == "stage_decision"
+    assert state.handoff_ready is True
+
+    pending = load_pending_human_input(tmp_path)
+    assert pending is not None
+    assert pending.input_type == "stage_decision"
+    assert pending.question == "Which execution model should this stage use?"
+    assert pending.recommendation == ""
+    assert pending.fallback == "sync"
+    typed = pending.typed_decision
+    assert typed is not None
+    assert typed.request_schema == "capability_v1"
+    assert typed.kind == "engineering_tradeoff"
+    assert tuple(option.id for option in typed.options) == ("sync", "async")
+    assert typed.fallback_option_id == "sync"
+    assert typed.authority_validation == "CONTROLLER_SEPARATED"
 
 
 def test_legacy_request_still_creates_pending(

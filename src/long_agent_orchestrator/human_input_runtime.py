@@ -20,6 +20,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
+from long_agent_orchestrator.decision_capability import (
+    AUTHORITY_CONTROLLER_SEPARATED,
+    DECISION_KIND_REGISTRY,
+    REQUEST_SCHEMA_CAPABILITY_V1,
+)
 from long_agent_orchestrator.handoff_docs import (
     append_decision,
     decisions_md_path,
@@ -28,6 +33,8 @@ from long_agent_orchestrator.handoff_docs import (
 from long_agent_orchestrator.human_input import (
     HumanInputType,
     PendingHumanInput,
+    TypedDecisionOption,
+    TypedDecisionPayload,
     acquire_human_input_lock,
     clear_human_response,
     clear_pending_human_input,
@@ -37,7 +44,7 @@ from long_agent_orchestrator.human_input import (
     save_pending_human_input,
     wait_for_human_response,
 )
-from long_agent_orchestrator.stage_result import HumanRequest
+from long_agent_orchestrator.stage_result import HumanRequest, TypedHumanRequest
 
 # ══════════════════════════════════════════════════════════════════
 # 时间验证辅助
@@ -306,13 +313,21 @@ def create_pending_for_stage(
     task_directory: Path,
     stage_number: int,
     human_wait_minutes: int,
-    human_request: HumanRequest,
+    human_request: HumanRequest | TypedHumanRequest,
     now_fn: Callable[[], str] | None = None,
 ) -> PendingHumanInput:
     """根据已验证的结构化人工请求创建 PendingHumanInput。
 
     ``STAGE_RESULT.json.human_request`` 是人工请求的唯一事实来源。
     本函数不读取或解析 HANDOFF.md。
+
+    两种请求形态（2.4 Step B，D2 裁决）：
+    - 旧三字段形态（HumanRequest）：行为逐字节不变，不带任何权威标记。
+    - typed 形态（TypedHumanRequest）：Controller 验证缝重新校验注册表
+      成员资格（不信任上游），创建携带 typed 载荷与
+      ``CONTROLLER_SEPARATED`` 权威标记的 pending；``question`` 携带展示
+      文案，``fallback`` 携带兜底选项 id（闭合集内的规范值），
+      ``recommendation`` 为空（typed 形态无推荐字段）。
 
     幂等性：
     - 当前 task_id + stage_number 已有 pending 时返回现有 pending。
@@ -342,6 +357,17 @@ def create_pending_for_stage(
             f"human_wait_minutes must be a positive integer, "
             f"got: {human_wait_minutes!r}"
         )
+
+    # Controller 验证缝：typed 请求重新校验注册表成员资格。
+    # Schema 校验已保证成员资格，但本缝不信任上游——注册表外的
+    # 决策类型永远不得进入 waiting_input（fail closed）。
+    if isinstance(human_request, TypedHumanRequest):
+        if human_request.kind not in DECISION_KIND_REGISTRY:
+            raise ValueError(
+                "Unregistered decision kind "
+                f"{human_request.kind!r}: typed decision requests may "
+                "only name kinds from the closed capability registry."
+            )
 
     # 幂等性：检查现有 pending
     lock_fd = acquire_human_input_lock(task_directory)
@@ -374,17 +400,36 @@ def create_pending_for_stage(
     deadline_dt = created_dt + timedelta(minutes=human_wait_minutes)
     deadline = deadline_dt.isoformat()
 
+    typed_payload: TypedDecisionPayload | None = None
+    if isinstance(human_request, TypedHumanRequest):
+        typed_payload = TypedDecisionPayload(
+            request_schema=REQUEST_SCHEMA_CAPABILITY_V1,
+            kind=human_request.kind,
+            options=tuple(
+                TypedDecisionOption(id=option.id, summary=option.summary)
+                for option in human_request.options
+            ),
+            fallback_option_id=human_request.fallback_option_id,
+            authority_validation=AUTHORITY_CONTROLLER_SEPARATED,
+        )
+        recommendation = ""
+        fallback = human_request.fallback_option_id
+    else:
+        recommendation = human_request.recommendation
+        fallback = human_request.fallback
+
     pending = PendingHumanInput(
         schema_version=1,
         request_id=str(uuid.uuid4()),
         task_id=task_id,
         question=human_request.question,
-        recommendation=human_request.recommendation,
-        fallback=human_request.fallback,
+        recommendation=recommendation,
+        fallback=fallback,
         created_at=created_at,
         deadline=deadline,
         stage_number=stage_number,
         input_type="stage_decision",
+        typed_decision=typed_payload,
     )
 
     lock_fd = acquire_human_input_lock(task_directory)

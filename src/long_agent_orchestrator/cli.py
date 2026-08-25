@@ -217,10 +217,7 @@ from long_agent_orchestrator.stage_attempt_budget import (
     recovery_exhaustion_development_remaining,
     uncommitted_development_continuation,
 )
-from long_agent_orchestrator.stage_result import (
-    HumanRequest,
-    StageResultDocument,
-)
+from long_agent_orchestrator.stage_result import StageResultDocument
 from long_agent_orchestrator.stage_runner import (
     NO_MARKER_RESULT,
     StageResult,
@@ -1533,13 +1530,11 @@ def _check_and_create_pending(
     if stage_document is None or stage_document.human_request is None:
         return False
 
+    # 两种形态都进入同一 waiting_input 接缝（2.4 Step B，D2 裁决）：
+    # 旧三字段形态行为逐字节不变；typed 形态由
+    # create_pending_for_stage 的 Controller 验证缝重新校验注册表
+    # 成员资格，并携带 typed 载荷与 CONTROLLER_SEPARATED 权威标记。
     human_request = stage_document.human_request
-    if not isinstance(human_request, HumanRequest):
-        # Typed capability-driven requests are wired by Step B of the D2
-        # landing (2.4). Until then they are inert and never enter
-        # waiting_input, keeping Step A runtime-identical.
-        return False
-
     create_pending_for_stage(
         task_id=state.task_id,
         task_directory=task_directory,
