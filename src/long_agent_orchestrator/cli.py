@@ -200,6 +200,9 @@ from long_agent_orchestrator.requirement_bootstrap import (
     RequirementBootstrapError,
     bootstrap_authoritative_requirement_revision,
 )
+from long_agent_orchestrator.requirement_revision_apply import (
+    apply_requirement_revision,
+)
 from long_agent_orchestrator.requirement_source_authority import (
     enforce_requirement_source_authority,
 )
@@ -4333,6 +4336,169 @@ def _run_autonomous_fresh_audit(
         )
 
 
+def _run_autonomous_apply_requirements(
+    arguments: argparse.Namespace,
+) -> int:
+    """Apply one explicit, complete Requirement source set (D3).
+
+    专用人工授权缝：仅在
+    HUMAN_REQUIRED(requirement_revision_required) 下可用。人显式供应
+    完整新源集（与 bootstrap 同形、允许增删路径），Controller 冻结新
+    revision、原子翻 active.json、写独立 apply 记录、恢复升级前路由
+    态；不跑模型、不改 PLAN、不自动继续，由人显式
+    autonomous-resume。proposal 仅作历史证据保留。
+    """
+
+    task_id = str(arguments.task_id).strip()
+    if not task_id:
+        raise ValueError("--task-id must not be blank")
+
+    requirement_files = tuple(
+        str(item).strip()
+        for item in (arguments.requirement_files or ())
+        if str(item).strip()
+    )
+    if not requirement_files:
+        raise ValueError(
+            "at least one --requirement-file is required"
+        )
+    reference_files = tuple(
+        str(item).strip()
+        for item in (arguments.requirement_references or ())
+        if str(item).strip()
+    )
+
+    state_root = (
+        Path(arguments.state_root).expanduser().resolve()
+    )
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            "Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        existing = load_autonomous_state(
+            task_directory
+        )
+
+        if existing is None:
+            raise ValueError(
+                "Autonomous task does not exist: "
+                f"{task_id}"
+            )
+
+        if existing.status != "human_required":
+            raise ValueError(
+                "autonomous-apply-requirements requires "
+                "status='human_required'"
+            )
+
+        if (
+            existing.human_required_reason
+            != "requirement_revision_required"
+        ):
+            raise ValueError(
+                "autonomous-apply-requirements only supports "
+                "HUMAN_REQUIRED(requirement_revision_required)"
+            )
+
+        repository_path = (
+            Path(
+                existing.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        # Drift is expected here: the human edited Requirement sources.
+        # The repository only needs to exist and be a work tree; the new
+        # revision freezes exactly the bytes the human supplies.
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        result = apply_requirement_revision(
+            state=existing,
+            repository_path=repository_path,
+            task_directory=task_directory,
+            requirement_paths=requirement_files,
+            reference_paths=reference_files,
+        )
+
+        if arguments.json_output:
+            print(
+                json.dumps(
+                    {
+                        "recovery": (
+                            "requirement_revision_applied"
+                        ),
+                        "base_requirement_revision_id": (
+                            result
+                            .record
+                            .base_requirement_revision_id
+                        ),
+                        "requirement_revision_id": (
+                            result
+                            .record
+                            .requirement_revision_id
+                        ),
+                        "requirement_set_fingerprint": (
+                            result
+                            .record
+                            .requirement_set_fingerprint
+                        ),
+                        "requirement_paths": list(
+                            result.record.requirement_paths
+                        ),
+                        "reference_paths": list(
+                            result.record.reference_paths
+                        ),
+                        "authorization_request_id": (
+                            result
+                            .record
+                            .authorization_request_id
+                        ),
+                        "status": (
+                            result.state.status
+                        ),
+                        "last_stage_result": (
+                            result
+                            .state
+                            .last_stage_result
+                        ),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(
+                "Requirement Revision applied: "
+                f"{result.record.base_requirement_revision_id} -> "
+                f"{result.record.requirement_revision_id}"
+            )
+            print(
+                "Run autonomous-resume to continue."
+            )
+
+        return 0
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
+
 
 def _run_autonomous_intervene(
     arguments: argparse.Namespace,
@@ -6009,6 +6175,45 @@ def build_parser() -> argparse.ArgumentParser:
         autonomous_fresh_audit_parser
     )
 
+    autonomous_apply_requirements_parser = commands.add_parser(
+        "autonomous-apply-requirements",
+        help=(
+            "Explicitly apply a human-supplied complete Requirement "
+            "source set while stopped at "
+            "HUMAN_REQUIRED(requirement_revision_required)"
+        ),
+    )
+    _add_lookup_arguments(
+        autonomous_apply_requirements_parser
+    )
+    autonomous_apply_requirements_parser.add_argument(
+        "--requirement-file",
+        action="append",
+        dest="requirement_files",
+        metavar="REPO_RELATIVE_PATH",
+        default=None,
+        help=(
+            "Authoritative Requirement CONTRACT Markdown file, relative "
+            "to the repository root; repeatable; at least one is "
+            "required. The supplied set is the complete new authoritative "
+            "source set (paths may be added or removed relative to the "
+            "previous revision). Same contract rules as "
+            "autonomous-start --requirement-file."
+        ),
+    )
+    autonomous_apply_requirements_parser.add_argument(
+        "--requirement-reference",
+        action="append",
+        dest="requirement_references",
+        metavar="REPO_RELATIVE_PATH",
+        default=None,
+        help=(
+            "Authoritative REFERENCE Markdown file, relative to the "
+            "repository root; repeatable; optional. Same semantics as "
+            "autonomous-start --requirement-reference."
+        ),
+    )
+
     autonomous_resume_parser = commands.add_parser(
         "autonomous-resume",
         help=("Resume a paused, blocked, or stale-running autonomous Claude task"),
@@ -6222,6 +6427,9 @@ def main(
 
         if arguments.command == "autonomous-fresh-audit":
             return _run_autonomous_fresh_audit(arguments)
+
+        if arguments.command == "autonomous-apply-requirements":
+            return _run_autonomous_apply_requirements(arguments)
 
         if arguments.command == "autonomous-resume":
             return _run_autonomous_resume(arguments)
