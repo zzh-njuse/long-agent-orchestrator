@@ -62,7 +62,7 @@ shadow_policy、control_context_resolver、human_decisions）与 11 个对应
 
 | ID | 决策内容 | 解锁 | Status |
 |---|---|---|---|
-| D1 | **Classification 最终定位**：永远纯描述（维持冻结决定）vs 演进为权威路由输入 | 缺口四深度、v2 是否含 failure-class 路由字段、typed route 是否被消费 | pending（第一决策） |
+| D1 | **Classification 最终定位**：永远纯描述（维持冻结决定）vs 演进为权威路由输入 | 缺口四深度、v2 是否含 failure-class 路由字段、typed route 是否被消费 | **decided（2026-08-25）**：分类保持描述性、永不持有转换权威；但 Controller 的路由决策（`decide_recovery_policy`）把 failure-class 作为输入，按类分支选择恢复途径——统一"定位与恢复"。约束：(a) 分类仍是对 Controller 自有 typed 事实的确定性纯函数，无模型权威；(b) UNKNOWN_FAILURE/ambiguous/weak 一律回退现有行为（路由等价基线）；(c) class→route 为 Controller 所有的确定性映射，只在现有 6 路由 + 生命周期动作中选择，不引入新转换权威；(d) 冻结决定措辞演进为"Classification is descriptive input. The Controller owns accounting and routing（含在路由决策中读取分类结果）"。此决策即 `recovery_policy.py` 前言要求的"explicit behavior-change approval" |
 | D2 | **Decision 权限证明方案**：capability-driven schema vs objective-preservation validator vs 永久维持 15 分钟现状 | Phase G、v2 的 DecisionRequestState 形状 | pending |
 | D3 | **Authorization apply 设计**：运行中能否创建新 revision、Revision↔活跃 PLAN 调和、证据/审计/验证重绑定、PLAN 补 `requirement_revision_id` | 缺口三全部实现 | pending |
 
@@ -82,7 +82,7 @@ shadow_policy、control_context_resolver、human_decisions）与 11 个对应
 
 | # | 事项 | 依赖 | Status | 备注 |
 |---|---|---|---|---|
-| 2.1 | **缺口四**：信号归一化接线——补 producer（verification.py:1252 process_error、诊断升级的 development_blocked）+ 分类器快照读 provenance | D1 | pending | provenance 现状只写不读 |
+| 2.1 | **缺口四**：信号归一化接线（按 D1 定案）——(1) 补 producer（verification.py:1252 process_error、诊断升级的 development_blocked）；(2) 分类器快照读 provenance；(3) `RecoveryPolicyContext` 接入 failure-class，`decide_recovery_policy` 按类分支（UNKNOWN/歧义/weak 回退现行为）；(4) 定位/解释消费：恢复状态报告、HUMAN_REQUIRED detail、修复上下文 | D1 decided | pending | provenance 现状只写不读；路由等价回归测试为验收门槛 |
 | 2.2 | **缺口六**：v2 discriminated union 冻结 + 分阶段迁移（v1 loader→内存迁移→v2 writer→消费者切换→invariant tests→删平铺读取） | D1+D2+D3 形状 | pending | 消费面约 20 文件 35+ 处；遵守 boundary 文档 §6 迁移规则 |
 | 2.3 | **缺口五**：接入受约束语义诊断器（产品错/验证器错判定） | 无 | pending | 诊断器不得持有路由权；可随时插队 |
 | 2.4 | **缺口二**：Phase G timeout 归一化（15→约30 分钟） | D2 落地 | pending | `phase_g_timeout_eligible` 门已就位 |
@@ -104,7 +104,7 @@ shadow_policy、control_context_resolver、human_decisions）与 11 个对应
 
 | 缺口 | 核实结论 | 归属 |
 |---|---|---|
-| 一 分类未接管路由 | 属实；按冻结设计分类永不路由，属未决策方向而非欠账 | D1 → 2.1/2.2 |
+| 一 分类未接管路由 | 属实。已由 D1（2026-08-25）定案：分类作为路由决策输入（按类分支、确定性回退），统一散乱的定位与恢复 | D1 decided → 2.1/2.2 |
 | 二 Decision 权限未证明 | 属实；`UNPROVEN_LEGACY` 恒打，Phase G 门无人能过 | D2 → 2.4 |
 | 三 Authorization 无 apply | 属实；运行中无法创建新 revision，唯一出口带外重启 | D3 → 2.5 |
 | 四 历史信号重载 | 属实；5 族 writer 已有，读端未接，两处 producer 仍裸奔 | D1 → 2.1 |
@@ -157,6 +157,18 @@ Skill/MCP 加载、外部可变引用冻结政策（→P3）。
   "Revision↔活跃 PLAN 调和"是同一问题。
 Status: 已并入 D3 设计输入
 
+### N6｜2.1-A 范围修正：verification.py:1252 不在统一路由视野内
+2.1 原清单把 `verification.py:1252` 的 `process_error` 列为裸奔
+producer。实施时核实：该处位于 `verify_step`（legacy task_graph
+管线的 dict 状态机），其 `failure_kind` 只流入旧式恢复/复核分支，
+从不写入 `AutonomousState`；而分类器与 `decide_recovery_policy`
+只读 `AutonomousState`，`FailureSignalProvenance` 也只挂在
+`AutonomousState` 上。因此它不是本次"定位与恢复统一"的对象，
+予以出界（legacy 管线整体属 P3 级遗留议题）。自主运行时内真正的
+裸奔 producer 是诊断升级的两处 `development_blocked`
+（autonomous_plan_runtime.py），已在 2.1-A 补齐。
+Status: resolved（2026-08-25，2.1-A）
+
 ### N5｜2757 vs 2386 测试数差异（→ 0.3）
 主账本 Phase H 记录 2757 full tests / mypy 152 source files，基线实测
 2386 / 142。排查结论：差异 = 11 个未跟踪候选源码模块 + 11 个对应测试
@@ -200,4 +212,5 @@ Status: 已收编入 P3
 | 2026-08-25 | 完成现状核实：六缺口全部确认，新发现 N1–N4，基线测试全绿（2386 passed）。计划建档。 |
 | 2026-08-25 | 0.1 完成：定性 N1 为未完成实现（非死参数），按 `_escalate_verification_recovery` 模式修复 `_escalate_verification_failure_diagnosis`，新增 4 个集成测试。全量 2390 passed、ruff/mypy/diff --check 全过，零回归。已提交（3249de0）。 |
 | 2026-08-25 | 0.2 完成：N2 全部 7 项文档漂移回填（8 文件），每条先机械核实代码/git 证据再写入；发现并覆盖第三份平行待完成清单（requirement-state-and-evidence.md §37）；langgraph 验收清单全部勾选并附证据（18db73a/tag/origin 核实）。门槛：2390 passed、ruff/mypy 全过、diff --check OK，零回归。已提交（27b1082）。 |
-| 2026-08-25 | 0.3 完成：环境交接备注写入 §1.1（WSL 登录 shell 测试调用、safe.directory、收集基线）；2757 vs 2386 差异查明（N5：11 个未跟踪候选模块及其测试删除所致，非回归），主账本按历史快照保留。P0 全部完成。下一步：P1 决策——D1 Classification 定位（第一决策）。 |
+| 2026-08-25 | 0.3 完成：环境交接备注写入 §1.1（WSL 登录 shell 测试调用、safe.directory、收集基线）；2757 vs 2386 差异查明（N5：11 个未跟踪候选模块及其测试删除所致，非回归），主账本按历史快照保留。P0 全部完成。 |
+| 2026-08-25 | **D1 定案**（用户拍板）：分类保持描述性、无转换权威；但作为 `decide_recovery_policy` 的路由输入按类分支，统一"定位与恢复"；UNKNOWN/歧义/weak 回退现行为。构成 recovery_policy.py 前言的显式行为变更批准。下一步：2.1 实施计划。 |

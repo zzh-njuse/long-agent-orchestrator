@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 
 from long_agent_orchestrator.autonomous_plan import (
+    DEFAULT_MAX_STAGE_ATTEMPTS,
     AutonomousPlanDocument,
     AutonomousPlanStage,
     save_autonomous_plan,
@@ -28,6 +29,9 @@ from long_agent_orchestrator.autonomous_plan_runtime import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     load_autonomous_state,
+)
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
 )
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
@@ -180,6 +184,7 @@ def _assert_durable_failure_escalation(
     *,
     reason: str,
     detail_contains: str,
+    expected_provenance: FailureSignalProvenance | None = None,
 ) -> None:
     persisted = load_autonomous_state(task_directory)
     assert persisted.status == "human_required"
@@ -193,6 +198,10 @@ def _assert_durable_failure_escalation(
         == "verification_failed"
     )
     assert persisted.pending_input_type == "stage_decision"
+    # The ambiguous development_blocked signal keeps its producer and
+    # cause facts; typed infrastructure escalations carry no provenance
+    # kind of their own.
+    assert persisted.failure_signal_provenance == expected_provenance
 
 
 def test_first_unresolved_failure_stays_retryable(
@@ -248,6 +257,14 @@ def test_second_unresolved_failure_escalates_failure_escalation(
         task_directory,
         reason="development_blocked",
         detail_contains="failure escalation",
+        expected_provenance=FailureSignalProvenance(
+            signal="development_blocked",
+            producer_domain="verification_failure_diagnosis",
+            cause="diagnosis_exhausted",
+            stage_id=STAGE_ID,
+            attempts_used=2,
+            max_attempts=DEFAULT_MAX_STAGE_ATTEMPTS,
+        ),
     )
 
 
@@ -309,6 +326,8 @@ def test_unrepairable_infrastructure_attribution_escalates(
 
     assert result is STAGE_COMPLETE_RESULT
     assert state.status == "human_required"
+    # The typed infrastructure reason is not an ambiguous signal kind,
+    # so no failure-signal provenance accompanies it.
     _assert_durable_failure_escalation(
         task_directory,
         reason="verification_infrastructure_unresolved",
@@ -388,4 +407,12 @@ def test_invalid_diagnosis_history_escalates_instead_of_continuing(
         task_directory,
         reason="development_blocked",
         detail_contains="could not be validated",
+        expected_provenance=FailureSignalProvenance(
+            signal="development_blocked",
+            producer_domain="verification_failure_diagnosis",
+            cause="diagnosis_history_invalid",
+            stage_id=STAGE_ID,
+            attempts_used=1,
+            max_attempts=DEFAULT_MAX_STAGE_ATTEMPTS,
+        ),
     )

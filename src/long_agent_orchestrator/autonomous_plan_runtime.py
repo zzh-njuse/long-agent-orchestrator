@@ -25,6 +25,9 @@ from long_agent_orchestrator.autonomous_state import (
     HumanRequiredReason,
     save_autonomous_state,
 )
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
+)
 from long_agent_orchestrator.human_required_escalation import (
     enter_human_required,
 )
@@ -364,6 +367,7 @@ def _escalate_verification_failure_diagnosis(
     task_directory: Path,
     reason: HumanRequiredReason,
     detail: str,
+    provenance: FailureSignalProvenance | None = None,
 ) -> None:
     """Durable Failure Escalation at the diagnosis authority boundary.
 
@@ -372,7 +376,10 @@ def _escalate_verification_failure_diagnosis(
     snapshot preserves them, then enter the durable HUMAN_REQUIRED
     macro-state and persist atomically. An exhausted or invalid
     diagnosis is a Failure Escalation, never a retryable
-    `verification_failed` signal and never a Human Decision.
+    `verification_failed` signal and never a Human Decision. A
+    development_blocked escalation carries a ``FailureSignalProvenance``
+    so the ambiguous signal keeps its producer and cause facts for
+    classification and recovery consumption.
     """
 
     state.status = "paused"
@@ -387,6 +394,8 @@ def _escalate_verification_failure_diagnosis(
         reason=reason,
         detail=detail,
     )
+    if provenance is not None:
+        escalated.failure_signal_provenance = provenance
     for field_name in AutonomousState.model_fields:
         setattr(
             state,
@@ -680,6 +689,16 @@ def apply_plan_progress(
                         "unresolved after the fixed diagnosis bound; this is "
                         "a failure escalation, not a human decision"
                     ),
+                    provenance=FailureSignalProvenance(
+                        signal="development_blocked",
+                        producer_domain=(
+                            "verification_failure_diagnosis"
+                        ),
+                        cause="diagnosis_exhausted",
+                        stage_id=stage_id,
+                        attempts_used=current_attempts_used,
+                        max_attempts=current.max_attempts,
+                    ),
                 )
                 return stage_result
 
@@ -796,6 +815,16 @@ def apply_plan_progress(
                 "Verification failure diagnosis could not be validated: "
                 f"{exc}; autonomous continuation is prohibited"
             )[:500],
+            provenance=FailureSignalProvenance(
+                signal="development_blocked",
+                producer_domain=(
+                    "verification_failure_diagnosis"
+                ),
+                cause="diagnosis_history_invalid",
+                stage_id=stage_id,
+                attempts_used=current_attempts_used,
+                max_attempts=current.max_attempts,
+            ),
         )
         return stage_result
 
