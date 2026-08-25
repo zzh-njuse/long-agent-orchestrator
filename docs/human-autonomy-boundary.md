@@ -213,7 +213,7 @@ behavior and its **future semantic ownership** under this boundary.
 | --- | --- | --- |
 | `human_required` | Macro stop status, eight reasons, exit code 3, no deadline | **Split**: failure escalations + one authority event (see 3.1) |
 | `human_required_reason` | Eight-value Literal, uniform "stop" routing | **Split** by category (see 3.2) |
-| `stage_decision` | `waiting_input` pending with 15-min default deadline + fallback | **Candidate Human Decision Required**; objective preservation is not mechanically proven, so Phase G is gated on the Phase F producer audit |
+| `stage_decision` | `waiting_input` pending with deadline + fallback (legacy 15-min default; typed requests normalized to a 30-min floor, §4.2) | **Human Decision Required** for typed capability-driven requests (closed registry + closed option set is the mechanical proof, §3.3); legacy free-text remains **Candidate** under `UNPROVEN_LEGACY` |
 | `plan_revision` | `waiting_input` pending, `deadline=None`, fallback refused | Independent no-timeout PLAN approval/recovery protocol; additionally Authorization when user-owned semantics change |
 | `requirement_revision_required` | `human_required` reason from requirement-source drift | **Human Authorization Required** (authority event, not a failure) |
 | `requirement_verification` | `waiting_input` + immutable HVRQ, no deadline | **Human Verification** |
@@ -224,7 +224,12 @@ The compatible Phase F projection is implemented by
 grant transition authority. In particular, legacy `stage_decision` is projected
 as `HUMAN_DECISION_REQUIRED` with `authority_validation=UNPROVEN_LEGACY`; this
 records the existing deadline/fallback behavior but explicitly withholds Phase G
-eligibility until an objective-preservation validator exists.
+eligibility until an objective-preservation validator exists. A typed
+capability-driven request (§3.3) whose pending record carries the
+Controller-validated typed payload is projected with
+`authority_validation=CONTROLLER_SEPARATED` and passes the frozen
+`phase_g_timeout_eligible` gate; the proof is structural (closed registry
+membership plus a closed option enumeration), not prose-based.
 
 
 ### 3.1 `human_required`（宏观状态）
@@ -297,8 +302,9 @@ sets `status="waiting_input"`,
 `pending_input_type="stage_decision"`. The pending record carries a
 **predefined `fallback`** and a **deadline**:
 `deadline = created_at + human_wait_minutes`
-(`src/long_agent_orchestrator/human_input_runtime.py:374`), default
-**15 minutes** (Section 4.2). The human answers via
+(`src/long_agent_orchestrator/human_input_runtime.py`), default
+**15 minutes** (Section 4.2; typed capability-driven requests instead
+receive the normalized 30-minute floor). The human answers via
 `autonomous-answer`; `resolve_pending_input` applies a timely answer
 with `source="human"`, and at deadline-without-answer applies the
 fallback with `source="fallback"`; late answers are discarded. The
@@ -308,14 +314,27 @@ resolution is durably recorded (`human-resolution.json`, appended to
 unresolved pending is a true operator boundary: the invocation returns
 immediately and no deadline is applied while the operator is away.
 
-**Target semantic ownership.** This surface is only a **candidate Human
-Decision Required** until Phase F audits every producer and mechanically proves
-that the question, all answers, and the persisted fallback preserve
-Requirements, Acceptance Criteria, goals, scope, and safety. The current
-predefined fallback and recorded source are necessary but not sufficient.
-Neither a weak event label nor a shadow-policy match proves that precondition.
-Phase G must not change the timeout default until authority-bearing questions
-are separated into no-timeout protocols.
+**Target semantic ownership.** The legacy free-text shape is only a
+**candidate Human Decision Required**: no mechanical proof exists that its
+model-authored question, answers, and fallback preserve Requirements,
+Acceptance Criteria, goals, scope, and safety. The current predefined
+fallback and recorded source are necessary but not sufficient. Neither a
+weak event label nor a shadow-policy match proves that precondition.
+
+**Authority proof (2026-08-25, rulings D2/D2a; implementation 2.4).**
+Typed capability-driven requests satisfy the precondition structurally:
+`request_schema=capability_v1` admits only kinds from the closed
+capability registry (`decision_capability.py`), every kind declares the
+user-owned semantics it preserves, the option list is closed (proving
+"all answers" at once), and the persisted fallback must be one of the
+options. The Controller re-validates registry membership at the creation
+seam, records `CONTROLLER_SEPARATED` on the pending record, constrains
+answers to the closed option ids, and applies the registered fallback
+option id at deadline. Such requests are **Human Decision Required** (not
+merely candidates), pass the Phase G gate, and receive the normalized
+wait of Section 4.2. Legacy three-field requests keep `UNPROVEN_LEGACY`
+and their 15-minute grandfathered default. Phase G still may not touch
+any no-timeout protocol (Section 4.3).
 
 ### 3.4 `plan_revision`
 
@@ -470,11 +489,16 @@ The only implemented timeout is the stage-decision deadline:
   mode the invocation returns to the operator and no deadline runs
   while the operator is away.
 
-**TARGET:** after Phase F proves that each eligible request and fallback is
-objective-preserving, Phase G may make the configurable default approximately
-30 minutes. Until that proof and separation, the implemented **15-minute**
-default remains unchanged. The number never expands eligibility: only a true
-Human Decision may time out.
+**TARGET (landed 2026-08-25, rulings D2/D2a, follow-up plan item 2.4):**
+the capability-driven schema (§3.3) mechanically proves typed requests, so
+the Phase G normalization now applies — to eligible requests only — as a
+**30-minute protocol floor** (`PHASE_G_NORMALIZED_WAIT_MINUTES` in
+`human_input_runtime.py`): shorter waits are raised to the floor (erring
+toward more human time), longer explicit waits are honored. Legacy
+free-text requests are not eligible and keep their exact **15-minute**
+behavior. The number never expands eligibility: admission remains closed
+registry membership through the frozen `phase_g_timeout_eligible` gate,
+and only a proven Human Decision may time out.
 
 ### 4.3 Non-goals for timeout
 
@@ -629,8 +653,10 @@ always fail-closed.
 
 This document confers no runtime authority by itself. It does not activate the
 dead `human_decision_required` reason, certify legacy `stage_decision`
-producers, add a Requirement-mutation protocol, change the 15-minute current
-default, grant a fallback to any no-timeout system, or reclassify history.
+producers, add a Requirement-mutation protocol, change the legacy 15-minute
+current default (the normalized 30-minute floor applies only to typed
+eligible requests, §4.2), grant a fallback to any no-timeout system, or
+reclassify history.
 
 Every human-facing state, waiting type, timeout, and recovery action must conform
 to Sections 2–6 and pass the implementation plan's focused and full validation

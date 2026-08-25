@@ -115,7 +115,7 @@ It may not be "fixed" by weakening checks.
 | D | complete | Added fixed two-attempt Verification Infrastructure recovery for mechanically typed transient launcher failures. Preflight remains mandatory, attempts are reserved before execution, repeated facts stop as no progress, and Development/global budgets are unchanged. |
 | E | complete | Added exact-result-bound, append-only Verification Failure diagnosis. Controller mapping permits only Product Repair, Verification Repair, bounded unresolved diagnosis, or Failure Escalation; no model output owns a route. |
 | F | complete | Added explicit human-request semantics and a persisted no-timeout Requirement Authorization proposal. Generic approval/application remains intentionally unavailable until PLAN, Snapshot, Audit, and verification authority can be rebound safely. |
-| G | authority-boundary blocked | The sole `stage_decision` producer still accepts model-authored fallback prose without a Controller proof of objective preservation. The existing 15-minute behavior is unchanged; a pure gate records that timeout normalization is ineligible. |
+| G | landed for typed requests (2026-08-25, follow-up plan 2.4, rulings D2/D2a); legacy remains gated | The capability-driven schema (closed decision-kind registry + closed option enumeration + capability declarations) supplies the mechanical authority proof for typed `stage_decision` requests: they pass the frozen `phase_g_timeout_eligible` gate and receive the normalized 30-minute protocol floor. Legacy free-text requests remain `UNPROVEN_LEGACY` at their 15-minute grandfathered default; the gate contract itself is unchanged. |
 | H | complete | Added frozen advisory recovery status to text and JSON output, including failure/request semantics, allowed actions, recommendation, relevant budgets, authority, and fail-soft observability warnings. Final validation: 82 focused, 283 architecture-sensitive, and 2757 full tests; Ruff, mypy (152 source files), and diff checks pass. |
 
 ## Final architecture review
@@ -131,3 +131,11 @@ safely completed under the frozen authority rules is implemented and committed.
 Phase G timeout normalization and generic Requirement Authorization application
 remain blocked on explicit, mechanically enforceable authority-preservation
 design. Neither gap is permission to weaken the current hard stops.
+
+**Addendum (2026-08-25).** The follow-up plan
+(`docs/tasks/architecture_followup_plan.md`, rulings D2/D2a, item 2.4) landed
+the authority-preservation design for Phase G via the capability-driven
+schema: typed decision requests pass the frozen gate and receive the
+normalized wait, while legacy requests keep their grandfathered behavior.
+Generic Requirement Authorization application remains blocked pending ruling
+D3.
