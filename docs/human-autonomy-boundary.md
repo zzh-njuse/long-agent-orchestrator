@@ -399,11 +399,34 @@ human-initiated flavor: the human has already changed a source, while the frozen
 revision remains authoritative until an explicit safe revision/restart. This is
 an authority event, not an execution failure. Silence cannot approve it.
 
-**Deliberate remaining boundary.** There is no generic in-band operation that
-approves and activates arbitrary Requirement mutations while correctly rebinding
-PLAN, Snapshot, Audit, and verification authority. The proposal artifact
-therefore has no approve/apply API. In practice the safe exit may require a new
-start/restart; the existing enforcement points must not weaken.
+**Resolution: one explicit human apply seam (D3 ruling).** There is still no
+generic in-band approval path: the model can never apply, approve, or time out
+a Requirement mutation. The exit is a dedicated, human-only CLI command,
+`autonomous-apply-requirements`, runnable only under the Controller main lock
+while the task sits in `HUMAN_REQUIRED(requirement_revision_required)`:
+
+- the human supplies the complete new source set explicitly
+  (`--requirement-file` / `--requirement-reference`, same shape as bootstrap;
+  paths may be added or removed). The pending proposal is a display projection
+  of the drift only and is never consumed as an authoritative input;
+- the command freezes a new Requirement Revision from those explicit sources,
+  integrity-checks it, atomically flips `active.json`, writes an immutable
+  apply record (`requirement-revision-apply-history/{revision}.json`), and
+  restores the pre-escalation routing state. The proposal stays PENDING as
+  historical evidence; history is never rewritten;
+- PLAN is deliberately not mechanically altered: it is retained and re-reviewed
+  by a fresh audit cycle. The rebinding is lazy — the next continuation's
+  audit-cycle resolution detects the `active.json` mismatch and bootstraps a
+  new audit cycle with a rebuilt all-pending Requirement State bound to the
+  new Revision + Snapshot + Cycle. Old evidence remains historical in its old
+  cycle directory (§30.1/§30.2);
+- each PLAN revision is stamped with the active Requirement Revision id as
+  pure provenance (audit/display only, never a gate).
+
+After a successful apply the task is paused and the human must explicitly
+resume; there is no timeout or automatic continuation. Model participation is
+zero throughout. All prior enforcement points (drift guard, source authority,
+proposal immutability) remain unchanged.
 
 ### 3.6 `requirement_verification`
 

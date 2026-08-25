@@ -225,7 +225,9 @@ proposed values by content digest/reference, the reason, requested change, and
 affected authority surfaces. `deadline` and `fallback` are structurally null.
 The artifact exposes no approve/apply method because arbitrary in-band
 Requirement mutation cannot yet safely rebind PLAN, Snapshot, Audit, and
-verification authority.
+verification authority. (Since resolved by the D3 ruling's human-only
+`autonomous-apply-requirements` seam; the proposal artifact itself still has
+no approve/apply API — see "Remaining architecture gaps" item 1.)
 
 **INVARIANTS.** `human_decision_required` still has no production writer and is
 projected as a hard stop if encountered. Failure escalation, authorization,
@@ -370,10 +372,22 @@ runtime authority.
 
 ### Remaining architecture gaps
 
-1. Generic in-band Requirement Authorization has a durable proposal but no
-   approve/apply API. Safe application requires an authoritative protocol that
-   rebinds PLAN, Snapshot, Audit, verification, and provenance without rewriting
-   history.
+1. ~~Generic in-band Requirement Authorization has a durable proposal but no
+   approve/apply API.~~ **Resolved** (architecture follow-up item 2.5, D3 ruling,
+   commits e62fd9f/57dcc1d/28a3eb6/e96b71d): the proposal artifact still exposes
+   no approve/apply API by design. The exit is a dedicated human-only command,
+   `autonomous-apply-requirements`, runnable only under the Controller main lock
+   in `HUMAN_REQUIRED(requirement_revision_required)`: the human supplies the
+   complete new source set explicitly; the command freezes a new Requirement
+   Revision, integrity-checks it, atomically flips `active.json`, writes an
+   immutable apply record, and restores the pre-escalation routing state
+   (proposal stays PENDING as historical evidence; history is never rewritten).
+   PLAN is retained and re-reviewed by a fresh audit cycle — the rebinding is
+   lazy at the next continuation's audit-cycle resolution, which bootstraps a
+   new cycle with rebuilt all-pending Requirement State; old evidence remains
+   historical in its old cycle directory. Each PLAN revision is stamped with the
+   active Requirement Revision id as pure provenance, never a gate. Model
+   participation is zero; there is no timeout semantics.
 2. Legacy Stage Decision answer/fallback prose lacks a trusted validator proving
    preservation of Requirements, Acceptance Criteria, user goals, scope, and
    safety. Phase G therefore remains authority-boundary blocked.
