@@ -73,7 +73,9 @@ def test_typed_pending_carries_payload_and_authority_marker(
     )
 
     assert pending.created_at == _NOW
-    assert pending.deadline == "2026-08-25T10:15:00+00:00"
+    # Phase G 归一化（2.4 Step D）：typed 请求的等待按协议下限
+    # 30 分钟计算，而不是传入的 15。
+    assert pending.deadline == "2026-08-25T10:30:00+00:00"
     assert pending.input_type == "stage_decision"
     assert pending.question == "Which execution model should this stage use?"
     # typed 形态没有推荐字段；兜底字段携带闭合集内的规范选项 id。
@@ -542,11 +544,11 @@ def test_typed_resolution_rejects_out_of_set_response(tmp_path: Path) -> None:
     assert resolution is None
     assert load_human_response(tmp_path) is None
 
-    # deadline 后：应用登记的兜底选项 id。
+    # deadline 后（归一化 30 分钟 → 10:30）：应用登记的兜底选项 id。
     resolution = resolve_pending_input(
         task_directory=tmp_path,
         pending=pending,
-        now_fn=lambda: "2026-08-25T10:20:00+00:00",
+        now_fn=lambda: "2026-08-25T10:35:00+00:00",
     )
     assert resolution is not None
     assert resolution.resolution == "sync"
@@ -563,10 +565,11 @@ def test_typed_deadline_applies_fallback_option_id(tmp_path: Path) -> None:
         now_fn=lambda: _NOW,
     )
 
+    # 归一化后 deadline 为 10:30。
     resolution = resolve_pending_input(
         task_directory=tmp_path,
         pending=pending,
-        now_fn=lambda: "2026-08-25T10:15:00+00:00",
+        now_fn=lambda: "2026-08-25T10:30:00+00:00",
     )
 
     assert resolution is not None
@@ -597,3 +600,55 @@ def test_legacy_deadline_still_applies_free_text_fallback(
     assert resolution is not None
     assert resolution.resolution == "f"
     assert resolution.source == "fallback"
+
+
+# ── Step D：Phase G 超时归一化（仅合格请求）─────────────────────
+
+
+@pytest.mark.parametrize(
+    ("human_wait_minutes", "expected_deadline"),
+    (
+        # 默认 15 → 抬到协议下限 30。
+        (15, "2026-08-25T10:30:00+00:00"),
+        # 显式短于下限 → 抬到下限（错误方向偏向给人更多时间）。
+        (5, "2026-08-25T10:30:00+00:00"),
+        # 显式长于下限 → 操作者值生效。
+        (45, "2026-08-25T10:45:00+00:00"),
+    ),
+)
+def test_typed_deadline_uses_normalized_floor(
+    tmp_path: Path,
+    human_wait_minutes: int,
+    expected_deadline: str,
+) -> None:
+    pending = create_pending_for_stage(
+        task_id="task-1",
+        task_directory=tmp_path,
+        stage_number=1,
+        human_wait_minutes=human_wait_minutes,
+        human_request=_typed_request(),
+        now_fn=lambda: _NOW,
+    )
+    assert pending.deadline == expected_deadline
+
+
+@pytest.mark.parametrize("human_wait_minutes", (15, 5, 45))
+def test_legacy_deadline_keeps_exact_wait(
+    tmp_path: Path,
+    human_wait_minutes: int,
+) -> None:
+    """归一化不触及旧形态：deadline 严格等于 created_at + 传入值。"""
+    pending = create_pending_for_stage(
+        task_id="task-1",
+        task_directory=tmp_path,
+        stage_number=1,
+        human_wait_minutes=human_wait_minutes,
+        human_request=_legacy_request(),
+        now_fn=lambda: _NOW,
+    )
+    expected = (
+        f"2026-08-25T10:{human_wait_minutes:02d}:00+00:00"
+        if human_wait_minutes < 60
+        else "2026-08-25T11:00:00+00:00"
+    )
+    assert pending.deadline == expected

@@ -306,6 +306,13 @@ def clear_human_resolution(task_directory: Path) -> None:
 # create_pending_for_stage
 # ══════════════════════════════════════════════════════════════════
 
+# Phase G 归一化等待（2.4 Step D，D2 裁决；边界文档 §4.2 约 30 分钟目标）。
+# 仅作用于通过权威门的 typed 请求：作为合格请求的协议下限——操作者显式
+# 给更长的等待仍然生效，更短的被抬到下限（错误方向偏向给人更多时间）。
+# 数字不扩大资格范围：资格只由封闭注册表成员资格 + 权威门决定。
+# 旧自由文本请求不受影响（15 分钟祖父豁免，显式值照旧生效）。
+PHASE_G_NORMALIZED_WAIT_MINUTES = 30
+
 
 def create_pending_for_stage(
     *,
@@ -337,7 +344,8 @@ def create_pending_for_stage(
     时间语义：
     - 只调用一次 now_fn 获取当前时间。
     - created_at 和 deadline 由同一个时间基准计算。
-    - deadline = created_at + human_wait_minutes。
+    - deadline = created_at + human_wait_minutes；typed 请求额外受
+      Phase G 归一化下限约束（见 PHASE_G_NORMALIZED_WAIT_MINUTES）。
     - human_wait_minutes 必须为正整数。
     - 所有时间必须是带时区的 ISO-8601。
     - naive datetime 必须拒绝。
@@ -396,8 +404,15 @@ def create_pending_for_stage(
     _now_fn = now_fn if now_fn is not None else lambda: datetime.now(UTC).isoformat()
     created_at = _now_fn()
 
+    # Phase G 超时归一化（2.4 Step D）：归一化等待只作用于 typed
+    # （权威门合格）请求，且作为协议下限；旧形态逐字节保持
+    # created_at + human_wait_minutes。
+    wait_minutes = human_wait_minutes
+    if isinstance(human_request, TypedHumanRequest):
+        wait_minutes = max(wait_minutes, PHASE_G_NORMALIZED_WAIT_MINUTES)
+
     created_dt = _require_aware_iso(created_at, label="created_at")
-    deadline_dt = created_dt + timedelta(minutes=human_wait_minutes)
+    deadline_dt = created_dt + timedelta(minutes=wait_minutes)
     deadline = deadline_dt.isoformat()
 
     typed_payload: TypedDecisionPayload | None = None

@@ -10,7 +10,11 @@ from long_agent_orchestrator.human_authorization import (
     load_human_authorization_request,
     save_human_authorization_request,
 )
-from long_agent_orchestrator.human_input import PendingHumanInput
+from long_agent_orchestrator.human_input import (
+    PendingHumanInput,
+    TypedDecisionOption,
+    TypedDecisionPayload,
+)
 from long_agent_orchestrator.human_request_semantics import (
     phase_g_timeout_eligible,
     project_human_request,
@@ -136,6 +140,59 @@ def test_stage_decision_is_explicitly_not_yet_phase_g_eligible() -> None:
     assert projection.authority_validation == "UNPROVEN_LEGACY"
     assert not phase_g_timeout_eligible(projection)
     assert "Phase G" in projection.reason
+
+
+def _typed_pending(deadline: str | None) -> PendingHumanInput:
+    return PendingHumanInput(
+        schema_version=1,
+        request_id="request-1",
+        task_id="task-1",
+        question="Which execution model should this stage use?",
+        recommendation="",
+        fallback="sync",
+        created_at="2026-08-24T00:00:00+00:00",
+        deadline=deadline,
+        stage_number=1,
+        input_type="stage_decision",
+        typed_decision=TypedDecisionPayload(
+            request_schema="capability_v1",
+            kind="engineering_tradeoff",
+            options=(
+                TypedDecisionOption(id="sync", summary="Keep synchronous"),
+                TypedDecisionOption(id="async", summary="Switch to async"),
+            ),
+            fallback_option_id="sync",
+            authority_validation="CONTROLLER_SEPARATED",
+        ),
+    )
+
+
+def test_typed_stage_decision_passes_the_phase_g_gate() -> None:
+    """2.4 Step D: the validated typed payload is the authority proof."""
+    pending = _typed_pending(deadline="2026-08-24T00:30:00+00:00")
+    projection = project_human_request(
+        _state(status="waiting_input", pending_input_type="stage_decision"),
+        pending=pending,
+    )
+
+    assert projection.semantic == "HUMAN_DECISION_REQUIRED"
+    assert projection.protocol == "STAGE_DECISION"
+    assert projection.timeout_policy == "LEGACY_DECLARED_FALLBACK"
+    assert projection.authority_validation == "CONTROLLER_SEPARATED"
+    assert projection.request_reference == "pending-human-input.json#request-1"
+    assert phase_g_timeout_eligible(projection)
+
+
+def test_waiting_input_without_pending_record_stays_unproven() -> None:
+    """Typed facts only exist on the validated pending record; without it
+    the projection has nothing to certify and keeps the legacy verdict."""
+    projection = project_human_request(
+        _state(status="waiting_input", pending_input_type="stage_decision"),
+        pending=None,
+    )
+
+    assert projection.authority_validation == "UNPROVEN_LEGACY"
+    assert not phase_g_timeout_eligible(projection)
 
 
 def test_plan_revision_is_authorization_without_timeout() -> None:

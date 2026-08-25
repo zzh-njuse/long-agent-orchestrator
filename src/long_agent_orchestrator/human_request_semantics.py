@@ -123,6 +123,26 @@ def project_human_request(
     reference = None
     if pending is not None:
         reference = f"pending-human-input.json#{pending.request_id}"
+
+    # 2.4 Step D（D2 裁决）：携带已验证 typed 载荷的 stage_decision
+    # 通过权威门——封闭注册表成员资格 + 闭合选项集是"问题/所有答案/
+    # 持久化兜底保持用户自有语义"的结构性证明。旧自由文本形态的投影
+    # 保持逐字节不变（UNPROVEN_LEGACY 祖父豁免）。
+    if pending is not None and pending.typed_decision is not None:
+        return HumanRequestProjection(
+            semantic="HUMAN_DECISION_REQUIRED",
+            protocol="STAGE_DECISION",
+            timeout_policy="LEGACY_DECLARED_FALLBACK",
+            authority_validation="CONTROLLER_SEPARATED",
+            reason=(
+                "Typed capability-driven request: membership in the closed "
+                "decision-kind registry plus the closed option set "
+                "structurally prove that the question, every answer, and "
+                "the persisted fallback preserve user-owned semantics"
+            ),
+            request_reference=reference,
+        )
+
     return HumanRequestProjection(
         semantic="HUMAN_DECISION_REQUIRED",
         protocol="STAGE_DECISION",
