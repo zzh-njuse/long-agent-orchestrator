@@ -24,7 +24,7 @@ Status: ACTIVE — 本文档是后续所有缺口决策与实施的唯一跟踪�
 | 测试 | 2386 passed（2026-08-25 基线）；0.1 后 2390。经 WSL 登录 shell 运行；Git Bash 中 `uv` 不可用 |
 | 静态检查 | ruff 全过；mypy 142 文件零错误 |
 | 主账本进度 | Phase A–F、H complete；Phase G authority-boundary blocked |
-| 已知差异 | 主账本记录 2757 tests vs 实测 2386，原因待查（见 0.3） |
+| 已知差异 | 已解决（见 §1.1 与 5-N5）：2757 是 Phase H 当时的实测值，含其后被删除的 11 个未跟踪候选测试模块（约 367 tests）；当前收集数 2390（0.1 后） |
 
 **禁区（来自主账本，永久有效）：**
 - 不得修改 `/home/agent/.local/state/long-agent-orchestrator` 与
@@ -32,6 +32,31 @@ Status: ACTIVE — 本文档是后续所有缺口决策与实施的唯一跟踪�
 - 不得为获取重试而把 context-limit 失败重分类为瞬时故障；
 - 分类、模型 prose、timeout、Operator Intervention 永远不得改变
   Requirements/Acceptance/scope/safety/product truth。
+
+### 1.1 环境交接备注（0.3，2026-08-25）
+
+**测试运行方式（必须遵守）：** 仓库位于 WSL 文件系统。Git Bash 里的 `uv`
+无法使用 WSL venv（`.venv/lib64` 符号链接导致失败）；WSL 非登录 shell 的
+PATH 没有 `uv`。正确调用：
+
+    wsl -d Ubuntu-22.04 -- bash -lc "cd /home/agent/projects/long-agent-orchestrator && uv run pytest -q"
+
+ruff / mypy 同理（替换 `uv run` 后的命令）。
+
+**Git：** 经 UNC 路径操作需 safe.directory 全局配置（已添加
+`%(prefix)///wsl.localhost/Ubuntu-22.04/home/agent/projects/long-agent-orchestrator`）。
+
+**收集基线：** 2390 tests（2026-08-25，0.1 后）；基线 1905b93 为 2386。
+
+**2757 差异结论：** 主账本 Phase H 的 "2757 full tests / mypy 152 source
+files" 是当时工作区的实测值。该工作区包含 11 个未跟踪候选源码模块
+（unified_event、unified_event_detection、event_ledger、failure/
+verification/decision/authorization_event_hook、shadow_comparator、
+shadow_policy、control_context_resolver、human_decisions）与 11 个对应
+测试文件（约 367 tests）。候选代码评估后删除、从未提交（`__pycache__`
+残留 .pyc 编译于 2026-08-22 为证），因此当前收集数为 2390、mypy 142
+文件。主账本数字是历史快照，按"不得重写历史"原则不予更正，仅在此登记
+解释。
 
 ## 2. 决策登记（P1 —— 阻塞后续实施，需逐个拍板）
 
@@ -51,7 +76,7 @@ Status: ACTIVE — 本文档是后续所有缺口决策与实施的唯一跟踪�
 |---|---|---|---|
 | 0.1 | 定性 `_escalate_verification_failure_diagnosis`（autonomous_plan_runtime.py:361-373）：忽略 `reason`/`task_directory` 是 bug 还是死参数；按结论修复或清理，补运行时路径测试 | done（2026-08-25） | **定性：bug（未完成的实现）**。修复：镜像同文件 `_escalate_verification_recovery` 的完整模式（局部事实 → `enter_human_required` → 字段回拷 → `save_autonomous_state`）。新增 `tests/test_verification_failure_diagnosis_escalation.py` 4 个集成测试（首次失败保持可重试、两次未决→development_blocked 硬停、不可修复基础设施归因→verification_infrastructure_unresolved 硬停、诊断历史损坏→development_blocked 硬停）。验证：2390 passed（2386+4）、ruff/mypy 全过、diff --check 通过，零回归 |
 | 0.2 | 回填文档漂移（见 5-N2 全部条目） | done（2026-08-25） | 7 项漂移全部回填，8 个文件。每条已决事项均先机械核实再引用证据：protocol-repair 上限 2（`audit_protocol_budget.py:42-44` 三常量 + `audit-repair-loop.md` §64 裁决）、fingerprint→Project Snapshot v0.1（`project_snapshot.py`）、human-verification CLI→`autonomous-verify`（foundation Phase 3D-5b2c13，`cli.py:6055`）、兼容→legacy compatibility path（无 active.json 时 `bootstrap_audit_runtime` 返回 None、坏指针 fail closed）、迁移→`schema_version` 显式检测、`human_rejected` 已实现（`repair_request.py:63-67/964-989`）、langgraph 验收清单全部勾选（合并提交 `18db73a` = tag `autonomous-langgraph-v1`，main/origin 祖先关系与 tag push 均核实）。范围扩展：发现第三份平行"待完成清单" `requirement-state-and-evidence.md` §37，一并回填。门槛：2390 passed、ruff/mypy 全过、diff --check 通过 |
-| 0.3 | 交接环境备注：测试运行方式（必须经 WSL 登录 shell）；排查 2386 vs 2757 测试数差异 | pending | |
+| 0.3 | 交接环境备注：测试运行方式（必须经 WSL 登录 shell）；排查 2386 vs 2757 测试数差异 | done（2026-08-25） | 环境备注写入 §1.1；差异查明：2757 为 Phase H 当时实测值，含其后删除的 11 个未跟踪候选模块的测试（2757−2390=367，pyc 残留佐证），非测试丢失（见 5-N5） |
 
 ### P2｜实施（依赖 P1 决策）
 
@@ -132,6 +157,15 @@ Skill/MCP 加载、外部可变引用冻结政策（→P3）。
   "Revision↔活跃 PLAN 调和"是同一问题。
 Status: 已并入 D3 设计输入
 
+### N5｜2757 vs 2386 测试数差异（→ 0.3）
+主账本 Phase H 记录 2757 full tests / mypy 152 source files，基线实测
+2386 / 142。排查结论：差异 = 11 个未跟踪候选源码模块 + 11 个对应测试
+文件（约 367 tests），属 Unified Event / event hooks / shadow 候选代码，
+评估后删除、从未提交（`git log --all` 无记录；`__pycache__` .pyc 残留
+编译于 2026-08-22 为证）。不是测试丢失或回归。主账本数字按历史快照
+保留。
+Status: resolved（2026-08-25，0.3）
+
 ### N4｜低优先独立开放项（→ P3 已收编）
 审计级无进展检测、外部引用冻结政策、selective re-audit、LangGraph
 复用/原生 interrupt/可观测性、operator 命令统一、context-guard 并发、
@@ -165,4 +199,5 @@ Status: 已收编入 P3
 |---|---|
 | 2026-08-25 | 完成现状核实：六缺口全部确认，新发现 N1–N4，基线测试全绿（2386 passed）。计划建档。 |
 | 2026-08-25 | 0.1 完成：定性 N1 为未完成实现（非死参数），按 `_escalate_verification_recovery` 模式修复 `_escalate_verification_failure_diagnosis`，新增 4 个集成测试。全量 2390 passed、ruff/mypy/diff --check 全过，零回归。已提交（3249de0）。 |
-| 2026-08-25 | 0.2 完成：N2 全部 7 项文档漂移回填（8 文件），每条先机械核实代码/git 证据再写入；发现并覆盖第三份平行待完成清单（requirement-state-and-evidence.md §37）；langgraph 验收清单全部勾选并附证据（18db73a/tag/origin 核实）。门槛：2390 passed、ruff/mypy 全过、diff --check OK，零回归。下一步：0.3（交接备注 + 2386 vs 2757 测试数差异排查）。 |
+| 2026-08-25 | 0.2 完成：N2 全部 7 项文档漂移回填（8 文件），每条先机械核实代码/git 证据再写入；发现并覆盖第三份平行待完成清单（requirement-state-and-evidence.md §37）；langgraph 验收清单全部勾选并附证据（18db73a/tag/origin 核实）。门槛：2390 passed、ruff/mypy 全过、diff --check OK，零回归。已提交（27b1082）。 |
+| 2026-08-25 | 0.3 完成：环境交接备注写入 §1.1（WSL 登录 shell 测试调用、safe.directory、收集基线）；2757 vs 2386 差异查明（N5：11 个未跟踪候选模块及其测试删除所致，非回归），主账本按历史快照保留。P0 全部完成。下一步：P1 决策——D1 Classification 定位（第一决策）。 |
