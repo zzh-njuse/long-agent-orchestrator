@@ -800,6 +800,54 @@ def test_non_human_required_accepts_empty_escalation() -> None:
     assert v2.escalation == HumanRequiredEscalationRecord()
 
 
+def test_episode_id_requires_verification_recovery_flag() -> None:
+    """步骤 D 不变量 2：四处 producer 成对写/成对清，可证安全。"""
+    v2 = state_to_v2(
+        _base_state(
+            verification_recovery_required=True,
+            verification_recovery_episode_id="VREC-" + "ab" * 32,
+        )
+    )
+    payload = v2.model_dump(mode="json")
+    payload["recovery"]["verification_recovery_required"] = False
+
+    with pytest.raises(
+        ValidationError,
+        match="verification_recovery_required",
+    ):
+        AutonomousStateV2.model_validate(payload)
+
+
+def test_flag_without_episode_is_accepted() -> None:
+    """反向不成立是合法的：producer 可以先置位后补 episode。"""
+    v2 = state_to_v2(
+        _base_state(verification_recovery_required=True)
+    )
+
+    assert v2.recovery.verification_recovery_episode_id is None
+
+
+def test_verification_cycle_requires_requirement_verification() -> None:
+    """步骤 D 不变量 3：唯一非 None producer 同置两者，可证安全。"""
+    v2 = state_to_v2(
+        _base_state(
+            status="waiting_input",
+            pending_input_type="requirement_verification",
+            pending_human_verification_cycle=2,
+        )
+    )
+    payload = v2.model_dump(mode="json")
+    payload["human_decision"]["pending_input_type"] = (
+        "stage_decision"
+    )
+
+    with pytest.raises(
+        ValidationError,
+        match="pending_input_type",
+    ):
+        AutonomousStateV2.model_validate(payload)
+
+
 # ── 严格性与冻结 ──
 
 

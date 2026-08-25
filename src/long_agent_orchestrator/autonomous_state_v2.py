@@ -18,8 +18,14 @@ v2 是**权威持久化格式**——跨字段不变量在唯一的读/写门验
 - 判别联合体当前冻结封闭的六值宏状态词表，并为按状态专属的载荷
   （后续阶段的 waiting/authorization 载荷）预留结构位置。
 
-唯一硬不变量（步骤 A 即冻结，两个生产 writer 均可机械证明满足）：
-``status == "human_required"`` 必须携带结构化 ``reason``。
+硬不变量（全部经 producer/固件全量审计证明可证安全；第一条步骤 A
+冻结，后两条步骤 D 硬化，证明链见 ``_validate_invariants``）：
+
+1. ``status == "human_required"`` 必须携带结构化 ``reason``；
+2. ``verification_recovery_episode_id`` 非 None ⟹
+   ``verification_recovery_required`` 为 True；
+3. ``pending_human_verification_cycle`` 非 None ⟹
+   ``pending_input_type == "requirement_verification"``。
 """
 
 from __future__ import annotations
@@ -333,12 +339,23 @@ class AutonomousStateV2(BaseModel):
     updated_at: str
 
     @model_validator(mode="after")
-    def _validate_human_required_reason(self) -> AutonomousStateV2:
-        """HUMAN_REQUIRED 必须携带结构化 reason（权威）。
+    def _validate_invariants(self) -> AutonomousStateV2:
+        """边界硬不变量（2.2 步骤 D：全部可证安全）。
 
-        两个生产 writer（``enter_human_required`` 与
-        ``restore_development_blocked_boundary``）均机械满足该不变量；
-        边界验证使其成为持久化硬约束。
+        每条都经全量 producer/固件审计证明对合法状态恒真：
+
+        1. HUMAN_REQUIRED 必须携带结构化 reason——两个生产 writer
+           （``enter_human_required`` /
+           ``restore_development_blocked_boundary``）均机械置位；
+        2. ``verification_recovery_episode_id`` 非 None ⟹
+           ``verification_recovery_required`` 为 True——四处
+           producer（autonomous_plan_runtime.py:293-294/639-640/
+           679-680/713-714）全部成对写/成对清，无单侧写者；
+        3. ``pending_human_verification_cycle`` 非 None ⟹
+           ``pending_input_type == "requirement_verification"``——
+           唯一非 None producer（task_audit_completion_runtime.py:
+           441-446）同置两者；恢复路径只从同一升级前快照成对还原；
+           其余写者一律置 None。
         """
         if (
             isinstance(self.lifecycle, HumanRequiredLifecycle)
@@ -348,6 +365,27 @@ class AutonomousStateV2(BaseModel):
                 "status='human_required' requires a structured "
                 "escalation reason"
             )
+
+        if (
+            self.recovery.verification_recovery_episode_id is not None
+            and not self.recovery.verification_recovery_required
+        ):
+            raise ValueError(
+                "verification_recovery_episode_id requires "
+                "verification_recovery_required=True"
+            )
+
+        if (
+            self.human_decision.pending_human_verification_cycle
+            is not None
+            and self.human_decision.pending_input_type
+            != "requirement_verification"
+        ):
+            raise ValueError(
+                "pending_human_verification_cycle requires "
+                "pending_input_type='requirement_verification'"
+            )
+
         return self
 
 
