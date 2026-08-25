@@ -395,6 +395,18 @@ runtime authority.
    or shadow-policy integration must be rebuilt from the frozen classifier,
    policy, and budget boundaries, and must reconcile its projections with the
    authoritative `failure_classification.py` / `recovery_policy.py` seams.
+6. The flat `AutonomousState` persistence shape (104 fields, no cross-field
+   validation) was migrated to the v2 authoritative persistence format
+   (architecture follow-up item 2.2, 2026-08-25, commits e4cae1e / 100fb00 /
+   643e131 / da02531): semantic blocks, a closed discriminated lifecycle
+   union, and a durable escalation-history block, validated at the single
+   load/save gate by provably-safe hard invariants (a HUMAN_REQUIRED state
+   must carry a structured reason; verification-recovery episode/flag and
+   human-verification cycle/type pairs cannot be split). v1 archives and
+   checkpoints load with zero migration; the in-memory model, routing table,
+   and lifecycle loop are unchanged. Retirement of flat in-memory reads is
+   governed by the follow-up plan's P3 policy (semantic clusters migrate on
+   touch; mechanical telemetry stays flat).
 
 No remaining gap grants automatic recovery, timeout, mutation, or truth-setting
 authority. The implementation therefore satisfies Definition of Done case B:

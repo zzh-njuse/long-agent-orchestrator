@@ -266,6 +266,15 @@ Failure Escalation terminal and expresses authorization waits in the
 `waiting_input` family, where an explicit pending human answer — never
 a deadline — resolves them.
 
+**Persistence groundwork (2026-08-25).** The 2.2 migration delivered the
+persistence skeleton for this split without touching semantics: the v2
+authoritative persistence format (`autonomous_state_v2.py`) freezes the
+closed six-value macro-state vocabulary as a discriminated union with
+reserved per-status payload slots, and carries the HUMAN_REQUIRED
+escalation payload as a durable history block validated at the single
+read/write gate (a structured reason is mandatory). The semantic
+ownership described above remains future work.
+
 ### 3.2 `human_required_reason`
 
 **Current behavior.** Closed eight-value Literal
@@ -646,6 +655,16 @@ A change that cannot satisfy all five is not ready. The safest path is
 the one already proven by the Phase 0/1.5 line: document the semantics,
 map the existing signals, then tighten routing one seam at a time,
 always fail-closed.
+
+**Proven compliance (2026-08-25).** The 2.2 state-format migration
+satisfied all five rules while introducing the v2 authoritative
+persistence format: no state-machine rewrite (in-memory model, routing
+table and lifecycle loop unchanged; v2 is projection-only at the
+read/write gate), additive evolution with old values readable as
+history (v1 archives and checkpoints load with zero migration; the
+escalation payload survives status changes as a history block),
+classification untouched, audit authority untouched, and no budget
+change.
 
 ---
 
