@@ -254,6 +254,10 @@ from long_agent_orchestrator.verification import (
     verification_preflight_failure_path,
     verification_result_path,
 )
+from long_agent_orchestrator.verification_failure_diagnoser import (
+    SemanticVerificationFailureDiagnoser,
+    VerificationFailureDiagnoserService,
+)
 from long_agent_orchestrator.vnext_control_flow import (
     completion_audit_permits_continuation,
     persist_authoritative_completion_state,
@@ -2012,6 +2016,22 @@ def _prepare_next_plan_stage(
     )
 
 
+def _create_verification_failure_diagnoser(
+    runtime: AutonomousInvocationContext,
+) -> VerificationFailureDiagnoserService:
+    """构造受约束语义诊断器：机械只读、封闭模式、失败闭合。"""
+    return VerificationFailureDiagnoserService(
+        invocation=AutonomousInvocationService(
+            runtime=runtime,
+            utc_now_iso=_utc_now_iso,
+            seconds_since=_seconds_since,
+            repository_latest_mtime=(
+                _repository_latest_mtime
+            ),
+        ),
+    )
+
+
 def _apply_plan_progress(
     *,
     state: AutonomousState,
@@ -2019,6 +2039,7 @@ def _apply_plan_progress(
     task_directory: Path,
     stage_result: StageResult,
     stage_document: StageResultDocument | None,
+    semantic_diagnoser: SemanticVerificationFailureDiagnoser | None = None,
 ) -> StageResult:
     """兼容入口：将验证结果应用到 PLAN。"""
     return apply_plan_progress_runtime(
@@ -2027,6 +2048,7 @@ def _apply_plan_progress(
         task_directory=task_directory,
         stage_result=stage_result,
         stage_document=stage_document,
+        semantic_diagnoser=semantic_diagnoser,
     )
 
 
@@ -2175,6 +2197,8 @@ def _create_recovery_service(
             stage_result=stage_result,
         )
 
+    diagnoser = _create_verification_failure_diagnoser(runtime)
+
     def apply_plan_progress_callback(
         state: AutonomousState,
         target_repository: Path,
@@ -2188,6 +2212,7 @@ def _create_recovery_service(
             task_directory=target_task_directory,
             stage_result=stage_result,
             stage_document=stage_document,
+            semantic_diagnoser=diagnoser.diagnose,
         )
 
     return RecoveryService(
@@ -2471,6 +2496,8 @@ def _create_stage_outcome_processor(
             stage_result=stage_result,
         )
 
+    diagnoser = _create_verification_failure_diagnoser(runtime)
+
     def apply_plan_progress_callback(
         target_state: AutonomousState,
         target_repository: Path,
@@ -2484,6 +2511,7 @@ def _create_stage_outcome_processor(
             task_directory=target_task_directory,
             stage_result=stage_result,
             stage_document=stage_document,
+            semantic_diagnoser=diagnoser.diagnose,
         )
 
     def process_human_requests_callback(

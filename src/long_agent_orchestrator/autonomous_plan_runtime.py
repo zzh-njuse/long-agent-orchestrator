@@ -52,11 +52,18 @@ from long_agent_orchestrator.verification import (
     load_verification_preflight_failure,
     load_verification_result,
 )
+from long_agent_orchestrator.verification_failure_diagnoser import (
+    SemanticVerificationFailureDiagnoser,
+    VerificationFailureDiagnosisRequest,
+)
 from long_agent_orchestrator.verification_failure_diagnosis import (
+    MAX_VERIFICATION_FAILURE_DIAGNOSES,
+    VerificationFailureAttribution,
     VerificationFailureControllerDecision,
     VerificationFailureDiagnosisError,
     VerificationFailureDiagnosticEvidence,
     build_verification_failure_diagnosis_identity,
+    load_verification_failure_diagnoses,
     map_verification_failure_diagnosis,
     record_verification_failure_diagnosis,
 )
@@ -307,6 +314,21 @@ def _stage_result_kind(
         return "task_complete"
     return "stage_complete"
 
+# Controller-authored rationales for the unresolved attribution. The first is
+# the historical wording and remains byte-identical whenever no semantic
+# diagnostician is connected; the second records that a constrained
+# diagnostician was attempted but produced no acceptable attribution. Both
+# are Controller prose: model output never authors an unresolved record.
+_UNRESOLVED_NO_DIAGNOSER_RATIONALE = (
+    "Executed verifier facts establish failure but do not safely "
+    "distinguish product behavior from verifier design."
+)
+_UNRESOLVED_DIAGNOSER_FAIL_CLOSED_RATIONALE = (
+    "A constrained semantic diagnostician was attempted but produced no "
+    "acceptable attribution; the executed failure remains unresolved."
+)
+
+
 def _diagnose_executed_verification_failure(
     *,
     state: AutonomousState,
@@ -315,12 +337,17 @@ def _diagnose_executed_verification_failure(
     current: AutonomousPlanStage,
     development_attempt: int,
     verification_result: object,
+    semantic_diagnoser: SemanticVerificationFailureDiagnoser | None = None,
 ) -> VerificationFailureControllerDecision:
     """Record bounded facts and let the Controller map the diagnosis.
 
-    The current runtime has no trusted semantic diagnostician, so a new source
-    occurrence starts as UNRESOLVED. A separately validated diagnosis already
-    persisted for the exact source result is reused idempotently.
+    A connected constrained semantic diagnostician may supply the
+    attribution; every refusal, failure, or invalid proposal fails closed to
+    UNRESOLVED, and only the Controller mapping selects a disposition. A
+    separately validated diagnosis already persisted for the exact source
+    result is reused idempotently and never re-diagnosed. Without a
+    diagnostician the behavior is byte-identical to the UNRESOLVED-only
+    runtime.
     """
 
     from long_agent_orchestrator.verification import VerificationRunResult
@@ -337,6 +364,38 @@ def _diagnose_executed_verification_failure(
         commands=current.verification_commands,
         source_result=verification_result,
     )
+
+    # Idempotent reuse before spending any diagnosis invocation: the exact
+    # same executed failure is never diagnosed twice. Contract conflicts
+    # surface here exactly as they would at record time.
+    scoped = [
+        item
+        for item in load_verification_failure_diagnoses(
+            task_directory
+        ).diagnoses
+        if (
+            item.identity.task_id,
+            item.identity.plan_revision,
+            item.identity.stage_id,
+        )
+        == (
+            identity.task_id,
+            identity.plan_revision,
+            identity.stage_id,
+        )
+    ]
+    for item in scoped:
+        if (
+            item.identity.source_result_digest
+            == identity.source_result_digest
+        ):
+            if item.identity != identity:
+                raise VerificationFailureDiagnosisError(
+                    "source result digest conflicts with diagnosis "
+                    "identity"
+                )
+            return map_verification_failure_diagnosis(item)
+
     evidence = tuple(
         VerificationFailureDiagnosticEvidence(
             kind="command_result",
@@ -348,15 +407,37 @@ def _diagnose_executed_verification_failure(
         )
         for index, command in enumerate(verification_result.commands[:20])
     )
+
+    attribution: VerificationFailureAttribution = "UNRESOLVED"
+    rationale = _UNRESOLVED_NO_DIAGNOSER_RATIONALE
+    if (
+        semantic_diagnoser is not None
+        and len(scoped) < MAX_VERIFICATION_FAILURE_DIAGNOSES
+    ):
+        try:
+            proposal = semantic_diagnoser(
+                VerificationFailureDiagnosisRequest(
+                    state=state,
+                    plan_revision=plan.revision,
+                    stage=current,
+                    development_attempt=development_attempt,
+                    verification_result=verification_result,
+                )
+            )
+        except Exception:
+            proposal = None
+        if proposal is None:
+            rationale = _UNRESOLVED_DIAGNOSER_FAIL_CLOSED_RATIONALE
+        else:
+            attribution = proposal.attribution
+            rationale = proposal.rationale
+
     diagnosis = record_verification_failure_diagnosis(
         task_directory=task_directory,
         identity=identity,
-        attribution="UNRESOLVED",
+        attribution=attribution,
         evidence=evidence,
-        rationale=(
-            "Executed verifier facts establish failure but do not safely "
-            "distinguish product behavior from verifier design."
-        ),
+        rationale=rationale,
     )
     return map_verification_failure_diagnosis(diagnosis)
 
@@ -411,11 +492,17 @@ def apply_plan_progress(
     task_directory: Path,
     stage_result: StageResult,
     stage_document: StageResultDocument | None,
+    semantic_diagnoser: SemanticVerificationFailureDiagnoser | None = None,
 ) -> StageResult:
     """Apply a validated STAGE_RESULT.json to the orchestrator-owned plan.
 
     Returns a possibly downgraded stage result. A premature task_complete is
     converted to stage_complete so continuous mode keeps executing the plan.
+
+    ``semantic_diagnoser`` optionally connects the constrained semantic
+    diagnostician for executed verification failures. When omitted, the
+    diagnosis seam keeps its historical UNRESOLVED-only behavior
+    byte-identically.
     """
 
     if not state.plan_required or not stage_result.is_valid_completion:
@@ -635,6 +722,7 @@ def apply_plan_progress(
                 current=current,
                 development_attempt=current_attempts_used,
                 verification_result=verification_result,
+                semantic_diagnoser=semantic_diagnoser,
             )
 
         plan = finish_plan_stage(

@@ -35,6 +35,9 @@ from long_agent_orchestrator.verification import (
 from long_agent_orchestrator.verification import (
     run_verification_commands as real_run_verification_commands,
 )
+from long_agent_orchestrator.verification_failure_diagnosis import (
+    load_verification_failure_diagnoses,
+)
 
 # ══════════════════════════════════════════════════════════════════
 # 辅助函数
@@ -3744,6 +3747,44 @@ def test_continuous_verification_failure_retries_same_plan_stage(
     script = tmp_path / "fake_verification_retry.sh"
     script.write_text(
         f"""#!/usr/bin/env bash
+# The constrained semantic diagnostician invocation carries its protocol
+# marker in the prompt (argv or stdin). Answer it with one closed
+# attribution and touch nothing else: it is read-only and must not be
+# counted as a Development call.
+PROMPT_ARG=""
+PREV=""
+for arg in "$@"; do
+    if [ "$PREV" = "-p" ]; then
+        PROMPT_ARG="$arg"
+    fi
+    PREV="$arg"
+done
+if [ -z "$PROMPT_ARG" ]; then
+    PROMPT_ARG=$(cat)
+fi
+case "$PROMPT_ARG" in
+    *"constrained semantic diagnostician"*)
+        cat <<'DIAG'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "diagnosis-session",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "Diagnosis complete.",
+  "structured_output": {{
+    "attribution": "PRODUCT_DEFECT",
+    "rationale": "retry-ready.txt is absent; the check faithfully encodes acceptance."
+  }},
+  "errors": []
+}}
+DIAG
+        exit 0
+        ;;
+esac
+
 if [ ! -f "{call_count_file}" ]; then
     echo 0 > "{call_count_file}"
 fi
@@ -3848,11 +3889,21 @@ JSON
     assert saved.status == "completed"
     assert saved.stage_count == 1
     assert saved.last_stage_result == "task_complete"
+    # Two Development calls only: the constrained diagnosis invocation is
+    # answered separately and never counted as a Development attempt.
     assert call_count_file.read_text(encoding="utf-8").strip() == "2"
 
     stage = persisted_plan["stages"][0]
     assert stage["status"] == "completed"
     assert stage["attempts"] == 2
+
+    # The executed failure was diagnosed once, durably, and the Controller
+    # mapping of the PRODUCT_DEFECT attribution authorized the retry.
+    document = load_verification_failure_diagnoses(task_directory)
+    assert len(document.diagnoses) == 1
+    recorded = document.diagnoses[0]
+    assert recorded.attribution == "PRODUCT_DEFECT"
+    assert recorded.diagnosis_attempt == 1
 
 
 
