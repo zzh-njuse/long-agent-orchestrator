@@ -50,7 +50,7 @@ Status: ACTIVE — 本文档是后续所有缺口决策与实施的唯一跟踪�
 | # | 事项 | Status | 备注 |
 |---|---|---|---|
 | 0.1 | 定性 `_escalate_verification_failure_diagnosis`（autonomous_plan_runtime.py:361-373）：忽略 `reason`/`task_directory` 是 bug 还是死参数；按结论修复或清理，补运行时路径测试 | done（2026-08-25） | **定性：bug（未完成的实现）**。修复：镜像同文件 `_escalate_verification_recovery` 的完整模式（局部事实 → `enter_human_required` → 字段回拷 → `save_autonomous_state`）。新增 `tests/test_verification_failure_diagnosis_escalation.py` 4 个集成测试（首次失败保持可重试、两次未决→development_blocked 硬停、不可修复基础设施归因→verification_infrastructure_unresolved 硬停、诊断历史损坏→development_blocked 硬停）。验证：2390 passed（2386+4）、ruff/mypy 全过、diff --check 通过，零回归 |
-| 0.2 | 回填文档漂移（见 5-N2 全部条目） | pending | |
+| 0.2 | 回填文档漂移（见 5-N2 全部条目） | done（2026-08-25） | 7 项漂移全部回填，8 个文件。每条已决事项均先机械核实再引用证据：protocol-repair 上限 2（`audit_protocol_budget.py:42-44` 三常量 + `audit-repair-loop.md` §64 裁决）、fingerprint→Project Snapshot v0.1（`project_snapshot.py`）、human-verification CLI→`autonomous-verify`（foundation Phase 3D-5b2c13，`cli.py:6055`）、兼容→legacy compatibility path（无 active.json 时 `bootstrap_audit_runtime` 返回 None、坏指针 fail closed）、迁移→`schema_version` 显式检测、`human_rejected` 已实现（`repair_request.py:63-67/964-989`）、langgraph 验收清单全部勾选（合并提交 `18db73a` = tag `autonomous-langgraph-v1`，main/origin 祖先关系与 tag push 均核实）。范围扩展：发现第三份平行"待完成清单" `requirement-state-and-evidence.md` §37，一并回填。门槛：2390 passed、ruff/mypy 全过、diff --check 通过 |
 | 0.3 | 交接环境备注：测试运行方式（必须经 WSL 登录 shell）；排查 2386 vs 2757 测试数差异 | pending | |
 
 ### P2｜实施（依赖 P1 决策）
@@ -118,7 +118,11 @@ Status: resolved（2026-08-25，0.1）。定性为未完成实现：同文件
 6. `audit-repair-loop.md` §30 L741-744：`blocker_type=human_rejected` 称
    "将来可能"，实际已实现；
 7. `autonomous-langgraph-migration.md` §13：合并验收清单全未勾选，实际已完成。
-Status: open（0.2 处理）
+Status: resolved（2026-08-25，0.2）。实际存在三份平行"待完成清单"
+（task-audit-architecture.md §34、task-auditor-protocol.md §63、
+requirement-state-and-evidence.md §37），已一并回填。仍保持 open 的
+条目：JSON Schema 实现文件、Revision↔活跃 PLAN 调和（→D3）、
+Skill/MCP 加载、外部可变引用冻结政策（→P3）。
 
 ### N3｜关键设计输入（缺口三相关，勿丢）
 - PLAN 不携带 `requirement_revision_id`（autonomous_plan.py 仅 `repair_for`）；
@@ -160,4 +164,5 @@ Status: 已收编入 P3
 | 日期 | 摘要 |
 |---|---|
 | 2026-08-25 | 完成现状核实：六缺口全部确认，新发现 N1–N4，基线测试全绿（2386 passed）。计划建档。 |
-| 2026-08-25 | 0.1 完成：定性 N1 为未完成实现（非死参数），按 `_escalate_verification_recovery` 模式修复 `_escalate_verification_failure_diagnosis`，新增 4 个集成测试。全量 2390 passed、ruff/mypy/diff --check 全过，零回归。改动未提交。下一步：0.2（文档漂移回填）。 |
+| 2026-08-25 | 0.1 完成：定性 N1 为未完成实现（非死参数），按 `_escalate_verification_recovery` 模式修复 `_escalate_verification_failure_diagnosis`，新增 4 个集成测试。全量 2390 passed、ruff/mypy/diff --check 全过，零回归。已提交（3249de0）。 |
+| 2026-08-25 | 0.2 完成：N2 全部 7 项文档漂移回填（8 文件），每条先机械核实代码/git 证据再写入；发现并覆盖第三份平行待完成清单（requirement-state-and-evidence.md §37）；langgraph 验收清单全部勾选并附证据（18db73a/tag/origin 核实）。门槛：2390 passed、ruff/mypy 全过、diff --check OK，零回归。下一步：0.3（交接备注 + 2386 vs 2757 测试数差异排查）。 |

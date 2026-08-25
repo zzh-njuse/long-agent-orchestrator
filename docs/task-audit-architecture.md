@@ -493,15 +493,23 @@ Autonomous tasks commonly contain uncommitted changes while Git HEAD remains unc
 
 The evidence system therefore needs a deterministic fingerprint representing the actual audited worktree.
 
-The snapshot should eventually account for:
+The snapshot accounts for:
 
 - current Git HEAD;
 - tracked modified files;
 - relevant untracked files.
 
-The exact fingerprint algorithm is not yet finalized.
+The fingerprint algorithm is ruled by Project Snapshot v0.1: current HEAD
+identity, existing tracked worktree files, untracked non-ignored files, and
+symlink targets (fingerprinted from the link-target bytes, never by
+following the target), with streaming SHA-256 fingerprints over exact bytes
+under the centralized Audit Product View exclusion policy
+(`docs/task-audit-runtime-foundation.md`;
+`src/long_agent_orchestrator/project_snapshot.py`).
 
-The first implementation should prioritize reliable change detection over sophisticated incremental caching.
+The implementation prioritizes reliable change detection over sophisticated
+incremental caching: snapshot manifests are immutable structural-metadata
+records and never copy product file contents.
 
 ---
 
@@ -1179,10 +1187,31 @@ The remaining topics are primarily implementation-level:
 
 1. Exact JSON Schema implementation files.
 2. Exact project/worktree fingerprint algorithm.
+   Implementation ruling: the Project Snapshot v0.1 fingerprint (HEAD
+   identity, tracked files, untracked non-ignored files, symlink targets,
+   streaming SHA-256 file fingerprints) is specified in
+   `docs/task-audit-runtime-foundation.md` and implemented by
+   `src/long_agent_orchestrator/project_snapshot.py`.
 3. Exact default repair and protocol-retry limits.
+   Implementation ruling: `DEFAULT_MAX_AUDIT_REPAIR_ROUNDS = 3`,
+   `DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS = 2`,
+   `DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS = 2`, and
+   `DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS = 2`
+   (`src/long_agent_orchestrator/audit_protocol_budget.py`;
+   `docs/audit-repair-loop.md` §64).
 4. Human-verification CLI/interface.
+   Implementation ruling: the dedicated `autonomous-verify` CLI transport
+   (`docs/task-audit-runtime-foundation.md`, Phase 3D-5b2c13).
 5. Requirement-revision reconciliation with an active PLAN.
 6. Backward compatibility for tasks without authoritative requirement files.
+   Implementation ruling: the legacy compatibility path — without an active
+   Requirement Revision, `bootstrap_audit_runtime` returns None and the
+   legacy Completion Audit runs unchanged; a malformed active pointer fails
+   closed (`docs/task-audit-runtime-foundation.md`).
 7. Persistent-state migration.
+   Implementation ruling: schema-versioned artifacts — every runtime JSON
+   artifact carries `schema_version: 1`, and incompatible changes must
+   increment or migrate the schema version explicitly
+   (`docs/requirement-state-and-evidence.md` §34).
 8. Exact Skill and MCP loading/configuration mechanism.
 9. Mutable external-reference freezing policy.

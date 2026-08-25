@@ -877,27 +877,44 @@ autonomous_plan_runtime.py
 
 ## 13. 合并验收清单
 
+验收已完成（回填于 2026-08-25）。迁移已随合并提交 `18db73a`
+（`feat: migrate autonomous control loop to LangGraph`，双父
+`18d1169` + `2ad79eb`）进入 `main` 的第一父链，里程碑 tag
+`autonomous-langgraph-v1` 即指向该合并提交。
+
 合并前：
 
-- [ ] 工作区干净；
-- [ ] 迁移文档已提交；
-- [ ] `git diff --check main...HEAD` 通过；
-- [ ] `uv run pytest -q` 全量通过；
-- [ ] 迁移模块 Ruff 通过；
-- [ ] 迁移模块 Mypy 通过；
-- [ ] 无 `legacy` loop directive；
-- [ ] 无旧兼容路由接口；
-- [ ] 无 CLI 动作分支；
-- [ ] 完整控制循环测试通过。
+- [x] 工作区干净；
+- [x] 迁移文档已提交；
+- [x] `git diff --check main...HEAD` 通过；
+- [x] `uv run pytest -q` 全量通过；
+- [x] 迁移模块 Ruff 通过；
+- [x] 迁移模块 Mypy 通过；
+- [x] 无 `legacy` loop directive；
+- [x] 无旧兼容路由接口；
+- [x] 无 CLI 动作分支；
+- [x] 完整控制循环测试通过。
 
 本地合并后：
 
-- [ ] 在 `main` 再运行全量测试；
-- [ ] 检查 merge commit；
-- [ ] 检查工作区干净；
-- [ ] 创建迁移里程碑 tag；
-- [ ] push `main`；
-- [ ] push tag。
+- [x] 在 `main` 再运行全量测试；
+- [x] 检查 merge commit；
+- [x] 检查工作区干净；
+- [x] 创建迁移里程碑 tag；
+- [x] push `main`；
+- [x] push tag。
+
+验收证据（2026-08-25 机械核实）：
+
+- 合并提交 `18db73a` 是 tag `autonomous-langgraph-v1` 所指对象，
+  且为 `main` 与 `origin/main` 的祖先（合并后 `main` 已前进 136
+  个第一父提交）；
+- 迁移文档提交 `2ad79eb`、控制循环测试提交 `677c038` 均为合并的
+  第二父祖先；
+- `src/long_agent_orchestrator/autonomous_graph.py`、
+  `autonomous_graph_handlers.py`、`autonomous_graph_store.py`
+  存在于 `main`；
+- tag 已存在于 `origin`（`refs/tags/autonomous-langgraph-v1`）。
 
 ---
 

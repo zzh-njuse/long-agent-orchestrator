@@ -1203,12 +1203,33 @@ The Audit -> Repair -> Re-Audit continuation baseline is defined in:
 The remaining topics are primarily implementation-level:
 
 1. Exact project/worktree fingerprint algorithm.
+   Implementation ruling: the Project Snapshot v0.1 fingerprint (HEAD
+   identity, tracked files, untracked non-ignored files, symlink targets,
+   streaming SHA-256 file fingerprints), specified in the "Project Snapshot
+   fingerprint v0.1" section below and in
+   `docs/task-audit-runtime-foundation.md`, implemented by
+   `src/long_agent_orchestrator/project_snapshot.py`.
 2. Exact JSON Schema implementation files.
 3. Exact default repair and protocol-retry limits.
+   Implementation ruling: `DEFAULT_MAX_AUDIT_REPAIR_ROUNDS = 3`,
+   `DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS = 2`,
+   `DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS = 2`, and
+   `DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS = 2`
+   (`src/long_agent_orchestrator/audit_protocol_budget.py`;
+   `docs/audit-repair-loop.md` §64).
 4. Human-verification CLI/interface.
+   Implementation ruling: the dedicated `autonomous-verify` CLI transport
+   (`docs/task-audit-runtime-foundation.md`, Phase 3D-5b2c13).
 5. Requirement-revision reconciliation with an active PLAN.
 6. Backward compatibility for tasks without authoritative requirement files.
+   Implementation ruling: the legacy compatibility path — without an active
+   Requirement Revision, `bootstrap_audit_runtime` returns None and the
+   legacy Completion Audit runs unchanged; a malformed active pointer fails
+   closed (`docs/task-audit-runtime-foundation.md`).
 7. Migration from the current autonomous-state format.
+   Implementation ruling: schema-versioned artifacts (§34 above) — every
+   runtime JSON artifact carries `schema_version: 1`, and incompatible
+   changes must increment or migrate the schema version explicitly.
 8. Exact Skill and MCP loading/configuration mechanism.
 9. Mutable external-reference freezing policy.
 

@@ -641,7 +641,16 @@ Example:
       ]
     }
 
-The maximum number of Phase A protocol-repair attempts is not yet finalized.
+The maximum number of Phase A protocol-repair attempts is an implementation
+ruling: `DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS = 2` in
+`src/long_agent_orchestrator/audit_protocol_budget.py`. A protocol correction
+is one Controller rejection of a protocol-invalid audit-plan candidate
+followed by one fresh correction attempt: the initial candidate plus at most
+2 corrections, i.e. at most 3 candidate generations per Audit Cycle per
+surface. Accounting is durable per Audit Cycle in
+`audit/cycle-NNN/protocol-corrections.json`. Exhaustion is an Audit protocol
+failure and enters HUMAN_REQUIRED(audit_protocol_failed); it must not be
+misreported as a product Requirement failure.
 
 ---
 
@@ -1356,8 +1365,15 @@ Example:
 
 The Auditor may receive a limited protocol-repair attempt.
 
-The maximum number of such attempts is part of the later termination-policy
-design.
+The maximum number of such attempts is an implementation ruling:
+`DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS = 2` in
+`src/long_agent_orchestrator/audit_protocol_budget.py`. A protocol correction
+is one Controller rejection of a protocol-invalid final Audit Result followed
+by one fresh correction attempt: the initial result plus at most 2
+corrections, i.e. at most 3 result generations per Audit Cycle. Accounting is
+durable per Audit Cycle in `audit/cycle-NNN/protocol-corrections.json`.
+Exhaustion is an Audit protocol failure and enters
+HUMAN_REQUIRED(audit_protocol_failed).
 
 If the Auditor repeatedly cannot produce a protocol-valid result, the failure is
 an Audit protocol failure.
@@ -1613,15 +1629,39 @@ This protocol does not yet finalize:
 
 1. exact JSON Schema implementation files;
 2. exact project/worktree fingerprint algorithm;
+   Implementation ruling: the Project Snapshot v0.1 fingerprint (HEAD
+   identity, tracked files, untracked non-ignored files, symlink targets,
+   streaming SHA-256 file fingerprints) is specified in
+   `docs/task-audit-runtime-foundation.md` and implemented by
+   `src/long_agent_orchestrator/project_snapshot.py`.
 3. protocol-repair attempt limits and defaults;
+   Implementation ruling: `DEFAULT_MAX_PHASE_A_PROTOCOL_REPAIRS = 2`,
+   `DEFAULT_MAX_PHASE_B_PROTOCOL_REPAIRS = 2`, and
+   `DEFAULT_MAX_AUDIT_RESULT_PROTOCOL_REPAIRS = 2` in
+   `src/long_agent_orchestrator/audit_protocol_budget.py` (initial candidate
+   plus at most 2 corrections per Audit Cycle per surface); autonomous
+   repair rounds are bounded by `DEFAULT_MAX_AUDIT_REPAIR_ROUNDS = 3`
+   (`docs/audit-repair-loop.md` §64).
 4. human-verification CLI/interface;
+   Implementation ruling: the dedicated `autonomous-verify` CLI transport
+   creates the immutable Human Verification Response
+   (`docs/task-audit-runtime-foundation.md`, Phase 3D-5b2c13).
 5. active PLAN reconciliation after Requirement Revision;
 6. backward compatibility for tasks without authoritative requirements;
+   Implementation ruling: the legacy compatibility path. Without an active
+   Requirement Revision, `bootstrap_audit_runtime` returns None and the
+   legacy Completion Audit runs unchanged; a malformed active pointer fails
+   closed (`docs/task-audit-runtime-foundation.md`, "Integration into the
+   Existing Autonomous Runtime").
 7. persistence migration from existing autonomous task state;
+   Implementation ruling: schema-versioned artifacts. Every runtime JSON
+   artifact carries `schema_version: 1`; incompatible changes must increment
+   or migrate the schema version explicitly so old state is detected rather
+   than silently misread (`docs/requirement-state-and-evidence.md` §34).
 8. exact Skill/MCP loading mechanism;
 9. mutable external-reference freezing policy.
 
-These topics are handled in later implementation-design stages.
+The remaining open topics are handled in later implementation-design stages.
 
 ---
 

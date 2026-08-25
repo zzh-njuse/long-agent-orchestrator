@@ -211,8 +211,8 @@ behavior and its **future semantic ownership** under this boundary.
 
 | Mechanism | Current surface | Future semantic ownership |
 | --- | --- | --- |
-| `human_required` | Macro stop status, six reasons, exit code 3, no deadline | **Split**: failure escalations + one authority event (see 3.1) |
-| `human_required_reason` | Six-value Literal, uniform "stop" routing | **Split** by category (see 3.2) |
+| `human_required` | Macro stop status, eight reasons, exit code 3, no deadline | **Split**: failure escalations + one authority event (see 3.1) |
+| `human_required_reason` | Eight-value Literal, uniform "stop" routing | **Split** by category (see 3.2) |
 | `stage_decision` | `waiting_input` pending with 15-min default deadline + fallback | **Candidate Human Decision Required**; objective preservation is not mechanically proven, so Phase G is gated on the Phase F producer audit |
 | `plan_revision` | `waiting_input` pending, `deadline=None`, fallback refused | Independent no-timeout PLAN approval/recovery protocol; additionally Authorization when user-owned semantics change |
 | `requirement_revision_required` | `human_required` reason from requirement-source drift | **Human Authorization Required** (authority event, not a failure) |
@@ -251,6 +251,8 @@ correct for **Failure Escalation** and must be preserved. What must
 *not* persist is the conflation of categories inside one status: today
 `human_required` terminates failure histories (`repair_limit_reached`,
 `audit_protocol_failed`, `verification_environment_unavailable`,
+`verification_infrastructure_unresolved`,
+`verification_recovery_state_invalid`,
 `development_blocked`) but also carries `requirement_revision_required`,
 which is not a failure at all (Section 3.5), and reserves
 `human_decision_required`, which this boundary re-owns as a decision
@@ -261,10 +263,12 @@ a deadline — resolves them.
 
 ### 3.2 `human_required_reason`
 
-**Current behavior.** Closed six-value Literal
-(`src/long_agent_orchestrator/autonomous_state.py:41-53`):
+**Current behavior.** Closed eight-value Literal
+(`src/long_agent_orchestrator/autonomous_state.py:45-54`):
 `repair_limit_reached`, `audit_protocol_failed`,
 `verification_environment_unavailable`,
+`verification_infrastructure_unresolved`,
+`verification_recovery_state_invalid`,
 `requirement_revision_required`, `human_decision_required`,
 `development_blocked`. Routing is uniform stop; the reason selects
 which human entry point is *legal* (e.g. fresh-audit accepts only
@@ -277,7 +281,9 @@ which human entry point is *legal* (e.g. fresh-audit accepts only
 | `repair_limit_reached` | Failure Escalation | Terminal of PRODUCT_DEFECT repair-budget exhaustion. |
 | `audit_protocol_failed` | Failure Escalation | Terminal of AUDIT_PROTOCOL_FAILURE. |
 | `verification_environment_unavailable` | Failure Escalation | Terminal of durable ENVIRONMENT_FAILURE. |
-| `development_blocked` | Failure Escalation — **after split** | Currently overloaded (stage budget exhaustion; repair-planning protocol failure; reserved design-level blocker; the plan-revision workflow macro-state). Must be *separated* into single-meaning reasons (Failure Classification Map Sections 3.3, 7) before it can be classified cleanly. |
+| `verification_infrastructure_unresolved` | Failure Escalation | Terminal of VERIFICATION_INFRASTRUCTURE: bounded verification recovery stopped (preflight failure, no progress, exhaustion, unrepairable cause), an executed-failure diagnosis attributed the failure to verifier infrastructure without a validated repair, or the diagnosis bound itself was exhausted. |
+| `verification_recovery_state_invalid` | Failure Escalation | Terminal of CONTROL_PLANE_FAILURE: durable verification-recovery state is inconsistent with the current PLAN attempt or verification facts. |
+| `development_blocked` | Failure Escalation — **after split** | Currently overloaded (stage budget exhaustion; repair-planning protocol failure; reserved design-level blocker; the plan-revision workflow macro-state; exhausted or invalid verification-failure diagnosis). Must be *separated* into single-meaning reasons (Failure Classification Map Sections 3.3, 7) before it can be classified cleanly. |
 | `requirement_revision_required` | **Human Authorization Required** | Not an execution failure: an authority/consistency event (Section 3.5). |
 | `human_decision_required` | **Human Decision Required** | Reserved Literal with **no runtime setter**. This boundary assigns its meaning (§2.2); any future setter must implement the §2.2 fallback restrictions and must not route through the failure-escalation macro state. |
 

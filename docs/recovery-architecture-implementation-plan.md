@@ -379,11 +379,14 @@ runtime authority.
 4. Verification Failure diagnosis currently records `UNRESOLVED` unless a
    trusted semantic diagnostician is supplied. The bounded Controller escalation
    is complete; richer diagnosis is a future extension, not missing authority.
-5. The preserved uncommitted Unified Event, event-ledger, ControlContext, hook,
-   shadow-policy, and comparator candidate is observation-only and is not part of
-   the authoritative tracked architecture. Future integration must first
-   reconcile its duplicated projections with the frozen classifier, policy, and
-   budget boundaries.
+5. The Unified Event, event-ledger, ControlContext, hook, shadow-policy, and
+   comparator candidate was evaluated after Phase H and then removed from the
+   working tree (2026-08-24); only the Phase A-H authoritative artifacts
+   remain. Earlier phase entries that call it "preserved uncommitted" record
+   the historical state at the time of those phases. Any future event-ledger
+   or shadow-policy integration must be rebuilt from the frozen classifier,
+   policy, and budget boundaries, and must reconcile its projections with the
+   authoritative `failure_classification.py` / `recovery_policy.py` seams.
 
 No remaining gap grants automatic recovery, timeout, mutation, or truth-setting
 authority. The implementation therefore satisfies Definition of Done case B:

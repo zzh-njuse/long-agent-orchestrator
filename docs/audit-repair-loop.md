@@ -738,10 +738,16 @@ the Controller persists Human Evidence and enters:
 
     REPAIR_REQUIRED
 
-A future repair request may therefore contain:
+The resulting repair request contains:
 
     blocker_type = human_rejected
     source = human
+
+Implementation ruling: `RepairBlockerType` includes `human_rejected` and
+`RepairBlockerSource` includes `human`
+(`src/long_agent_orchestrator/repair_request.py`). When a required manual or
+hybrid Requirement has `human_status = rejected`, the Controller builds the
+repair blocker with the Human rejection Evidence IDs bound to it.
 
 The Development Agent receives the Human Evidence together with the
 authoritative Requirement.
