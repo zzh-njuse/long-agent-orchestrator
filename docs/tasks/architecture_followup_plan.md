@@ -1,0 +1,163 @@
+# 架构缺口后续工作计划（长期维护）
+
+Status: ACTIVE — 本文档是后续所有缺口决策与实施的唯一跟踪源
+创建日期: 2026-08-25
+基线分支: `refactor/vnext-architecture-compliance-qwen38` @ `1905b93`
+前置记录: `docs/tasks/recovery_architecture_master_implementation.md`（Phase 0–H 账本）
+
+## 0. 维护规则（防漂移）
+
+1. 任何一项开工前，把该项 Status 改为 `in_progress` 并登记开工日期；完成改为
+   `done` 并附验证摘要；受阻改为 `blocked-on:<事项>`。
+2. 每个行为变更阶段必须沿用主账本的验证门槛：聚焦测试 → 架构敏感测试 →
+   `uv run pytest -q` → `uv run ruff check .` → `uv run mypy src` →
+   `git diff --check`，结果登记进该项。
+3. 每次会话结束前，更新第 7 节"工作日志"，追加一行摘要。
+4. 新发现的缺口/问题一律先进第 5 节"发现登记"，不允许只在会话里讨论后丢失。
+5. 与主账本冲突时：主账本的 Frozen decisions / Forbidden changes 优先于本文档。
+
+## 1. 基线快照（2026-08-25 验证）
+
+| 项 | 值 |
+|---|---|
+| 分支 / HEAD | `refactor/vnext-architecture-compliance-qwen38` / `1905b93` |
+| 测试 | 2386 passed（2026-08-25 基线）；0.1 后 2390。经 WSL 登录 shell 运行；Git Bash 中 `uv` 不可用 |
+| 静态检查 | ruff 全过；mypy 142 文件零错误 |
+| 主账本进度 | Phase A–F、H complete；Phase G authority-boundary blocked |
+| 已知差异 | 主账本记录 2757 tests vs 实测 2386，原因待查（见 0.3） |
+
+**禁区（来自主账本，永久有效）：**
+- 不得修改 `/home/agent/.local/state/long-agent-orchestrator` 与
+  `/home/agent/projects/delta-loot-simulator-vnext-e2e-r2`，不得 resume/intervene 真实 R2 任务；
+- 不得为获取重试而把 context-limit 失败重分类为瞬时故障；
+- 分类、模型 prose、timeout、Operator Intervention 永远不得改变
+  Requirements/Acceptance/scope/safety/product truth。
+
+## 2. 决策登记（P1 —— 阻塞后续实施，需逐个拍板）
+
+| ID | 决策内容 | 解锁 | Status |
+|---|---|---|---|
+| D1 | **Classification 最终定位**：永远纯描述（维持冻结决定）vs 演进为权威路由输入 | 缺口四深度、v2 是否含 failure-class 路由字段、typed route 是否被消费 | pending（第一决策） |
+| D2 | **Decision 权限证明方案**：capability-driven schema vs objective-preservation validator vs 永久维持 15 分钟现状 | Phase G、v2 的 DecisionRequestState 形状 | pending |
+| D3 | **Authorization apply 设计**：运行中能否创建新 revision、Revision↔活跃 PLAN 调和、证据/审计/验证重绑定、PLAN 补 `requirement_revision_id` | 缺口三全部实现 | pending |
+
+依赖关系：D1 → 2.1、2.2；D2 → 2.4；D3 → 2.5。三个决策互不阻塞。
+
+## 3. 工作项（按优先级）
+
+### P0｜零风险清场（无决策依赖）
+
+| # | 事项 | Status | 备注 |
+|---|---|---|---|
+| 0.1 | 定性 `_escalate_verification_failure_diagnosis`（autonomous_plan_runtime.py:361-373）：忽略 `reason`/`task_directory` 是 bug 还是死参数；按结论修复或清理，补运行时路径测试 | done（2026-08-25） | **定性：bug（未完成的实现）**。修复：镜像同文件 `_escalate_verification_recovery` 的完整模式（局部事实 → `enter_human_required` → 字段回拷 → `save_autonomous_state`）。新增 `tests/test_verification_failure_diagnosis_escalation.py` 4 个集成测试（首次失败保持可重试、两次未决→development_blocked 硬停、不可修复基础设施归因→verification_infrastructure_unresolved 硬停、诊断历史损坏→development_blocked 硬停）。验证：2390 passed（2386+4）、ruff/mypy 全过、diff --check 通过，零回归 |
+| 0.2 | 回填文档漂移（见 5-N2 全部条目） | pending | |
+| 0.3 | 交接环境备注：测试运行方式（必须经 WSL 登录 shell）；排查 2386 vs 2757 测试数差异 | pending | |
+
+### P2｜实施（依赖 P1 决策）
+
+| # | 事项 | 依赖 | Status | 备注 |
+|---|---|---|---|---|
+| 2.1 | **缺口四**：信号归一化接线——补 producer（verification.py:1252 process_error、诊断升级的 development_blocked）+ 分类器快照读 provenance | D1 | pending | provenance 现状只写不读 |
+| 2.2 | **缺口六**：v2 discriminated union 冻结 + 分阶段迁移（v1 loader→内存迁移→v2 writer→消费者切换→invariant tests→删平铺读取） | D1+D2+D3 形状 | pending | 消费面约 20 文件 35+ 处；遵守 boundary 文档 §6 迁移规则 |
+| 2.3 | **缺口五**：接入受约束语义诊断器（产品错/验证器错判定） | 无 | pending | 诊断器不得持有路由权；可随时插队 |
+| 2.4 | **缺口二**：Phase G timeout 归一化（15→约30 分钟） | D2 落地 | pending | `phase_g_timeout_eligible` 门已就位 |
+| 2.5 | **缺口三**：Authorization 通用 apply 实现 | D3；建议 2.2 之后 | pending | 避免在旧平铺字段上再建一层 |
+
+### P3｜Backlog（不阻塞主线，按需取用）
+
+| # | 事项 | Status |
+|---|---|---|
+| 3.1 | 审计级无进展检测（audit-repair-loop §41，有意 deferred） | pending |
+| 3.2 | 外部可变引用（URL 类）冻结/溯源政策（三份文档留白） | pending |
+| 3.3 | selective/targeted re-audit（`audit_mode` 占位中） | pending |
+| 3.4 | LangGraph：checkpoint 复用、原生 `interrupt()`、可观测性增强 | pending |
+| 3.5 | operator 命令统一（fresh-audit/revise-plan/answer/verify 归入干预基座） | pending |
+| 3.6 | context-guard 并发请求不可区分（需 per-client 标识） | pending |
+| 3.7 | Skill/MCP 加载机制细化、AUDITING/REPAIR_REQUIRED 中的 recovery 语义细化 | pending |
+
+## 4. 六缺口 ↔ 工作项映射（防重复立项）
+
+| 缺口 | 核实结论 | 归属 |
+|---|---|---|
+| 一 分类未接管路由 | 属实；按冻结设计分类永不路由，属未决策方向而非欠账 | D1 → 2.1/2.2 |
+| 二 Decision 权限未证明 | 属实；`UNPROVEN_LEGACY` 恒打，Phase G 门无人能过 | D2 → 2.4 |
+| 三 Authorization 无 apply | 属实；运行中无法创建新 revision，唯一出口带外重启 | D3 → 2.5 |
+| 四 历史信号重载 | 属实；5 族 writer 已有，读端未接，两处 producer 仍裸奔 | D1 → 2.1 |
+| 五 诊断器缺位 | 属实；attribution 硬编码 `UNRESOLVED`，契约侧已完整 | 2.3 |
+| 六 宏状态未拆分 | 属实；`AutonomousState` 无跨字段 validator，reason 实际 8 值 | D1/D2/D3 → 2.2 |
+
+重叠关系：缺口四与六是同一次迁移的读写两面；缺口二的 schema 物理落在缺口六的
+v2 `DecisionRequestState`；缺口三包含"Revision↔活跃 PLAN 调和"子问题。
+
+## 5. 发现登记
+
+### N1｜疑似实现缺口（→ 0.1）
+`_escalate_verification_failure_diagnosis`（autonomous_plan_runtime.py:361-373）
+签名接收 `reason: HumanRequiredReason` 与 `task_directory` 但函数体全部忽略，
+只设 `paused + verification_failed`。按 Phase E 语义，诊断耗尽应产生带 typed
+reason 的 Failure Escalation 硬停；实际落回旧 `verification_failed` 同阶段重试
+路径（attempt 预算兜底，无越权风险，但语义与设计不符）。路径零测试覆盖。
+Status: resolved（2026-08-25，0.1）。定性为未完成实现：同文件
+`_escalate_verification_recovery`（Phase D）是完整版（局部事实 →
+`enter_human_required` → 字段回拷 → `save_autonomous_state`），诊断版缺失
+后半。已按同一模式修复并补 4 个集成测试
+（`tests/test_verification_failure_diagnosis_escalation.py`）。
+
+### N2｜文档漂移清单（→ 0.2）
+1. `human-autonomy-boundary.md` §3.2：reason 称"六值"，实际 8 值；
+2. `recovery-architecture-implementation-plan.md` 残留缺口 #5 及多处"preserved
+   uncommitted Unified Event/shadow candidate"表述——候选代码已被删除，仅
+   `__pycache__` 残留 .pyc；
+3. `task-auditor-protocol.md` L644、L1359-1360：protocol-repair 上限称"未定"，
+   实际已 ruling（`DEFAULT_MAX_*_PROTOCOL_REPAIRS = 2`）；
+4. `task-audit-architecture.md` §34 / `task-auditor-protocol.md` §63 两份"待完成
+   清单"未回填已决事项（预算上限、human-verification CLI→`autonomous-verify`、
+   兼容迁移、fingerprint→Project Snapshot）；
+5. `task-audit-architecture.md` L502：fingerprint 算法称"未定"，实际已由
+   Project Snapshot 实现；
+6. `audit-repair-loop.md` §30 L741-744：`blocker_type=human_rejected` 称
+   "将来可能"，实际已实现；
+7. `autonomous-langgraph-migration.md` §13：合并验收清单全未勾选，实际已完成。
+Status: open（0.2 处理）
+
+### N3｜关键设计输入（缺口三相关，勿丢）
+- PLAN 不携带 `requirement_revision_id`（autonomous_plan.py 仅 `repair_for`）；
+- `requirement_bootstrap.py:82-90` 拒绝运行中再 bootstrap；
+- `requirement-state-and-evidence.md` §31 开放项 5、`task-auditor-protocol.md`
+  §63 条目 5、`task-audit-architecture.md` §34 条目 5 三处留白的
+  "Revision↔活跃 PLAN 调和"是同一问题。
+Status: 已并入 D3 设计输入
+
+### N4｜低优先独立开放项（→ P3 已收编）
+审计级无进展检测、外部引用冻结政策、selective re-audit、LangGraph
+复用/原生 interrupt/可观测性、operator 命令统一、context-guard 并发、
+Skill/MCP 加载机制。
+Status: 已收编入 P3
+
+## 6. 关键事实速查（避免重复探索）
+
+| 事实 | 位置 |
+|---|---|
+| 真实持久化状态模型 | `autonomous_state.py`（`AutonomousState`，非 `task_state.py`），SCHEMA_VERSION=1，无跨字段 validator |
+| status 取值 | running/paused/completed/blocked/waiting_input/human_required |
+| pending_input_type | stage_decision（默认）/plan_revision/requirement_verification |
+| human_required_reason | 8 值：repair_limit_reached、audit_protocol_failed、verification_environment_unavailable、verification_infrastructure_unresolved、verification_recovery_state_invalid、requirement_revision_required、human_decision_required（无生产 writer）、development_blocked |
+| 15 分钟默认 | `cli.py:2896`（`human_wait_minutes=15`）；deadline 算术 `human_input_runtime.py:374` |
+| 唯一 Decision 生产入口 | `STAGE_RESULT.json.human_request` → `_check_and_create_pending`（cli.py:1500）→ `create_pending_for_stage` |
+| Phase G 门 | `human_request_semantics.py:140` `phase_g_timeout_eligible`，要求 `CONTROLLER_SEPARATED` |
+| 诊断 attribution 硬编码 | `autonomous_plan_runtime.py:351` `"UNRESOLVED"` |
+| 诊断上限 | `MAX_VERIFICATION_FAILURE_DIAGNOSES = 2` |
+| recovery_policy 输入 | `RecoveryPolicyContext`（recovery_policy.py:106-124）：无 failure_kind、无 FailureClass |
+| typed route 被丢弃处 | `autonomous_routing.py:23-27` 只取 `.next_action` |
+| Requirement 冻结 | `requirement_revision.py:917-1071`；活性指针 `requirements/active.json` |
+| drift 检测 | `requirement_source_authority.py:170-239`，只看字节指纹不看 mtime/git |
+| Authorization proposal | `human_authorization.py`：deadline/fallback 结构性 None，无 apply 符号 |
+| 状态字段消费面 | 约 20 文件 35+ 处（路由、CLI、graph、operator intervention、audit recovery、分类投影等） |
+| 迁移规则出处 | `docs/human-autonomy-boundary.md` §3（Split 目标）、§6（只增不改、分类先于路由） |
+
+## 7. 工作日志
+
+| 日期 | 摘要 |
+|---|---|
+| 2026-08-25 | 完成现状核实：六缺口全部确认，新发现 N1–N4，基线测试全绿（2386 passed）。计划建档。 |
+| 2026-08-25 | 0.1 完成：定性 N1 为未完成实现（非死参数），按 `_escalate_verification_recovery` 模式修复 `_escalate_verification_failure_diagnosis`，新增 4 个集成测试。全量 2390 passed、ruff/mypy/diff --check 全过，零回归。改动未提交。下一步：0.2（文档漂移回填）。 |

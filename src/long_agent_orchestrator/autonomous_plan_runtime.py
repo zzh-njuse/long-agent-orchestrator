@@ -365,12 +365,35 @@ def _escalate_verification_failure_diagnosis(
     reason: HumanRequiredReason,
     detail: str,
 ) -> None:
+    """Durable Failure Escalation at the diagnosis authority boundary.
+
+    Mirrors `_escalate_verification_recovery`: record the
+    verification-local facts first so the HUMAN_REQUIRED source
+    snapshot preserves them, then enter the durable HUMAN_REQUIRED
+    macro-state and persist atomically. An exhausted or invalid
+    diagnosis is a Failure Escalation, never a retryable
+    `verification_failed` signal and never a Human Decision.
+    """
+
     state.status = "paused"
     state.handoff_ready = False
     state.failure_kind = None
     state.last_stage_result = "verification_failed"
     state.last_plan_error = detail
     state.last_error = detail
+
+    escalated = enter_human_required(
+        state,
+        reason=reason,
+        detail=detail,
+    )
+    for field_name in AutonomousState.model_fields:
+        setattr(
+            state,
+            field_name,
+            getattr(escalated, field_name),
+        )
+    save_autonomous_state(state, task_directory)
 
 def apply_plan_progress(
     *,
