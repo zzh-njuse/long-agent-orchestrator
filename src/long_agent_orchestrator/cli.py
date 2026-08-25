@@ -1207,6 +1207,14 @@ def _print_autonomous_outcome(
                 "Failure classification reason: "
                 f"{failure_classification.reason}"
             )
+            signals = ", ".join(
+                f"{signal.name}={signal.value}"
+                for signal in failure_classification.signals
+            )
+            print(
+                "Failure classification signals: "
+                f"{signals or '-'}"
+            )
     if human_recovery is not None:
         budgets = human_recovery.relevant_budget_state
         stage_budget = "-"
@@ -1230,6 +1238,20 @@ def _print_autonomous_outcome(
         print(f"Allowed human actions: {actions}")
         print(f"Recommended action: {human_recovery.recommended_action}")
         print(f"Recovery authority: {human_recovery.recovery_authority}")
+        provenance = human_recovery.failure_provenance
+        if provenance is not None:
+            provenance_text = (
+                f"signal={provenance.signal}; "
+                f"producer={provenance.producer_domain}; "
+                f"cause={provenance.cause}"
+            )
+            if provenance.stage_id is not None:
+                provenance_text += (
+                    f"; stage={provenance.stage_id}; "
+                    f"attempts={provenance.attempts_used}/"
+                    f"{provenance.max_attempts}"
+                )
+            print(f"Failure provenance: {provenance_text}")
         print(
             "Relevant budgets: "
             f"stage={stage_budget}; "

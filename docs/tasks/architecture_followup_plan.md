@@ -52,7 +52,7 @@ Z:）时，Git Bash/MSYS 的参数路径转换会把命令串里的 POSIX 路径
 **Git：** 经 UNC 路径操作需 safe.directory 全局配置（已添加
 `%(prefix)///wsl.localhost/Ubuntu-22.04/home/agent/projects/long-agent-orchestrator`）。
 
-**收集基线：** 2405 tests（2026-08-25，2.1-C1 后）；2.1-B 后 2402；0.1 后 2390；基线 1905b93 为 2386。
+**收集基线：** 2410 tests（2026-08-25，2.1-D 后）；2.1-C1 后 2405；2.1-B 后 2402；0.1 后 2390；基线 1905b93 为 2386。
 
 **2757 差异结论：** 主账本 Phase H 的 "2757 full tests / mypy 152 source
 files" 是当时工作区的实测值。该工作区包含 11 个未跟踪候选源码模块
@@ -89,7 +89,7 @@ shadow_policy、control_context_resolver、human_decisions）与 11 个对应
 
 | # | 事项 | 依赖 | Status | 备注 |
 |---|---|---|---|---|
-| 2.1 | **缺口四**：信号归一化接线（按 D1 定案），四步走：**A** 补 producer（诊断升级 development_blocked 挂 provenance）；**B** 分类器快照读 provenance（按冻结契约窄化歧义标量）；**C** `RecoveryPolicyContext` 接入 failure-class，`decide_recovery_policy` 按类分支（UNKNOWN/歧义/weak 回退现行为）；**D** 定位/解释消费：恢复状态报告、HUMAN_REQUIRED detail、修复上下文 | D1 decided | in progress（A done d067b96；B done 9885351；C1 done 483f039；C2 deferred；D pending） | A：裸奔 producer 仅两处诊断升级路径（N6 范围修正，原 verification.py:1252 不在视野）。B：`_PROVENANCE_RULES` 四对窄化（3×CONTROL_PLANE、1×ENVIRONMENT），耗尽/未决归因三对只挂证据不窄化（绝不指向 PRODUCT_DEFECT），信号种类不匹配即忽略（fail closed）；契约表写入 failure-classification-map.md §3.6，exact-set 测试钉死；2402 passed。**C 用户裁决（2026-08-25）：先动确定的，3 个模糊分支先不动。** C1（已实施）：`RecoveryPolicyContext` 增加分类投影三字段（仅状态字段、无 I/O）+ `FAILURE_CLASS_ROUTE_MAP` 冻结常量（7 类→6 途径/权威，按 §4 矩阵，已呈用户批准）；三个 LEGACY 分支零迁移，全部决策输出逐字节不变（2405 passed，含"确定性分类下模糊分支仍不命名途径"钉死测试）。C2（暂缓）：三个模糊分支的类键迁移（PENDING_STAGE_RETRY↔重试当前执行、AMBIGUOUS_RECOVERY↔休眠、UNHANDLED↔人工裁决），待用户逐个拍板 |
+| 2.1 | **缺口四**：信号归一化接线（按 D1 定案），四步走：**A** 补 producer（诊断升级 development_blocked 挂 provenance）；**B** 分类器快照读 provenance（按冻结契约窄化歧义标量）；**C** `RecoveryPolicyContext` 接入 failure-class，`decide_recovery_policy` 按类分支（UNKNOWN/歧义/weak 回退现行为）；**D** 定位/解释消费：恢复状态报告、HUMAN_REQUIRED detail、修复上下文 | D1 decided | A done d067b96；B done 9885351；C1 done 483f039；D done 待记；**C2 deferred（余下唯一子项，待逐分支拍板）** | A：裸奔 producer 仅两处诊断升级路径（N6 范围修正，原 verification.py:1252 不在视野）。B：`_PROVENANCE_RULES` 四对窄化（3×CONTROL_PLANE、1×ENVIRONMENT），耗尽/未决归因三对只挂证据不窄化（绝不指向 PRODUCT_DEFECT），信号种类不匹配即忽略（fail closed）；契约表写入 failure-classification-map.md §3.6，exact-set 测试钉死；2402 passed。**C 用户裁决（2026-08-25）：先动确定的，3 个模糊分支先不动。** C1（已实施）：`RecoveryPolicyContext` 增加分类投影三字段（仅状态字段、无 I/O）+ `FAILURE_CLASS_ROUTE_MAP` 冻结常量（7 类→6 途径/权威，按 §4 矩阵，已呈用户批准）；三个 LEGACY 分支零迁移，全部决策输出逐字节不变（2405 passed，含"确定性分类下模糊分支仍不命名途径"钉死测试）。C2（暂缓）：三个模糊分支的类键迁移（PENDING_STAGE_RETRY↔重试当前执行、AMBIGUOUS_RECOVERY↔休眠、UNHANDLED↔人工裁决），待用户逐个拍板。D（已实施，见 N7）：`HumanRecoveryStatus` 携带 confidence/ambiguous/grounding signals/provenance 视图（全部可选默认值、extra=forbid 兼容），文本报告新增 signals 行与 provenance 行，JSON `human_recovery` 自动携带；detail/repair-schema 不改持久化语义（N7 裁决）；2410 passed |
 | 2.2 | **缺口六**：v2 discriminated union 冻结 + 分阶段迁移（v1 loader→内存迁移→v2 writer→消费者切换→invariant tests→删平铺读取） | D1+D2+D3 形状 | pending | 消费面约 20 文件 35+ 处；遵守 boundary 文档 §6 迁移规则 |
 | 2.3 | **缺口五**：接入受约束语义诊断器（产品错/验证器错判定） | 无 | pending | 诊断器不得持有路由权；可随时插队 |
 | 2.4 | **缺口二**：Phase G timeout 归一化（15→约30 分钟） | D2 落地 | pending | `phase_g_timeout_eligible` 门已就位 |
@@ -176,6 +176,21 @@ producer。实施时核实：该处位于 `verify_step`（legacy task_graph
 （autonomous_plan_runtime.py），已在 2.1-A 补齐。
 Status: resolved（2026-08-25，2.1-A）
 
+### N7｜2.1-D 范围裁决：detail/repair context 走视图层承载，不改持久化语义
+计划原文要求 "HUMAN_REQUIRED detail 与修复上下文携带分类"。实施裁决：
+(1) **不改持久化 detail 文本**——detail 是人读 prose，而定位所需的
+结构化事实已由 `human_required_reason`（权威）+ `failure_signal_provenance`
+（typed）持久化在状态里；状态报告已把 detail 与分类/证据信号/ provenance
+并排呈现，改写持久化 prose 只增历史漂移、不增区分力。
+(2) **不改 `RepairRequestDocument` schema**——`extra="forbid"` 冻结
+schema，加字段属 schema 变更；其三种 blocker（confirmed_gap /
+insufficient_evidence / human_rejected）按 §3.5 本就确定映射
+PRODUCT_DEFECT，无歧义可消；分类字段留给 2.2 的 v2 discriminated
+union 一并承载更干净。2.1-D 因此交付为：恢复视图（`HumanRecoveryStatus`）
+携带 confidence/ambiguous/grounding signals/provenance，文本+JSON 报告
+渲染之（为 2.3 诊断器提供现成的定位输入）。
+Status: resolved（2026-08-25，2.1-D；若用户要求持久化层承载，另立子项）
+
 ### N5｜2757 vs 2386 测试数差异（→ 0.3）
 主账本 Phase H 记录 2757 full tests / mypy 152 source files，基线实测
 2386 / 142。排查结论：差异 = 11 个未跟踪候选源码模块 + 11 个对应测试
@@ -224,3 +239,4 @@ Status: 已收编入 P3
 | 2026-08-25 | 2.1-A 完成：两处诊断升级 development_blocked 硬停挂上 `FailureSignalProvenance`（diagnosis_exhausted / diagnosis_history_invalid），升级 helper 增加可选 provenance 参数，escalation 测试钉住持久化内容；N6 范围修正登记。门槛全过，已提交（d067b96）。 |
 | 2026-08-25 | 2.1-B 完成：分类器消费 provenance——快照新增 3 个投影字段（`from_mapping` 兼容 dict/model 两种 dump 形态）、新信号名 `failure_signal_provenance`、`_PROVENANCE_RULES` 冻结契约表（4 对窄化：3×CONTROL_PLANE、1×ENVIRONMENT；耗尽/未决归因 3 对只挂证据，绝不 PRODUCT_DEFECT）、`development_blocked` 升级与 `process_error`（含 error:<kind> 组合）两条窄化路径、信号种类不匹配忽略（fail closed）、冲突信号仍回退 UNKNOWN；cli `_status_failure_snapshot` 投影 provenance；契约表写入 failure-classification-map.md §3.6 并更新 §3.1/§3.3；新增 12 测试（含 exact-set 钉死契约表）。2402 passed、ruff/mypy 全过，已提交（9885351）。另登记环境修正：Windows cwd 在 Z:（WSL 树映射盘）时需 `MSYS_NO_PATHCONV=1` 防参数路径改写。 |
 | 2026-08-25 | 2.1-C1 完成（用户裁决"先动确定的，3 个模糊先不动"，登记 D1a）：`RecoveryPolicyContext` 追加分类投影三字段（仅状态字段、无 I/O、可能比状态视图更粗——粗即回退）；`FAILURE_CLASS_ROUTE_MAP` 冻结常量落地（7 类→6 途径/权威，exact-set 测试钉死，权威与验证器规则互锁校验）；三个模糊 LEGACY 分支零迁移，全组合回归与新钉死测试共同保证决策输出逐字节不变。2405 passed、ruff/mypy/diff --check 全过。已提交（483f039）。C2（分支迁移）暂缓待逐分支拍板。 |
+| 2026-08-25 | 2.1-D 完成：恢复视图携带完整定位事实——`HumanRecoveryStatus` 新增 confidence/ambiguous/grounding signals/provenance 视图字段（全部可选、冻结、extra=forbid），`build_human_recovery_status` 从分类与状态 provenance 填充（provenance 仅随当前失败呈现，防陈旧记录误导）；文本报告新增"Failure classification signals"与"Failure provenance"行，JSON `human_recovery` 同步携带，为 2.3 诊断器备好定位输入。N7 裁决：不改持久化 detail prose、不改 RepairRequest schema（理由见 N7）。2410 passed、ruff/mypy/diff --check 全过。2.1 主线除 C2 外全部完成。 |

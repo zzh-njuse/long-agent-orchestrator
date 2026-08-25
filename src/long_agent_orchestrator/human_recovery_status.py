@@ -14,6 +14,7 @@ from long_agent_orchestrator.autonomous_state import AutonomousState
 from long_agent_orchestrator.failure_classification import (
     FailureClass,
     FailureClassification,
+    FailureConfidence,
 )
 from long_agent_orchestrator.human_request_semantics import (
     HumanRequestProjection,
@@ -46,8 +47,36 @@ class RelevantBudgetState(BaseModel):
     global_cost_usd: float
 
 
+class FailureClassificationSignal(BaseModel):
+    """One grounding fact behind the rendered failure classification."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    value: str
+
+
+class FailureProvenanceView(BaseModel):
+    """Trusted producer/cause facts attached to an ambiguous signal."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    signal: str
+    producer_domain: str
+    cause: str
+    call_kind: str | None = None
+    runner_subtype: str | None = None
+    stage_id: str | None = None
+    attempts_used: int | None = None
+    max_attempts: int | None = None
+
+
 class HumanRecoveryStatus(BaseModel):
-    """Complete advisory explanation for status and recovery UX."""
+    """Complete advisory explanation for status and recovery UX.
+
+    The classification fields are explanatory projections for fast
+    localization; they grant no routing, retry, or budget authority.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -61,6 +90,10 @@ class HumanRecoveryStatus(BaseModel):
     recovery_authority: RecoveryAuthority
     advisory_only: Literal[True] = True
     observability_warnings: tuple[str, ...] = ()
+    failure_classification_confidence: FailureConfidence | None = None
+    failure_classification_ambiguous: bool | None = None
+    failure_classification_signals: tuple[FailureClassificationSignal, ...] = ()
+    failure_provenance: FailureProvenanceView | None = None
 
 
 def _why_stopped(state: AutonomousState, request: HumanRequestProjection) -> str:
@@ -160,9 +193,44 @@ def build_human_recovery_status(
     """Build an immutable view without mutating or retaining input objects."""
 
     allowed, recommended, authority = _request_guidance(state, request)
+
+    # Provenance is rendered only alongside a current failure: a leftover
+    # record without a current failure signal is stale and would mislead.
+    provenance = state.failure_signal_provenance
+    provenance_view = None
+    if failure is not None and provenance is not None:
+        provenance_view = FailureProvenanceView(
+            signal=provenance.signal,
+            producer_domain=provenance.producer_domain,
+            cause=provenance.cause,
+            call_kind=provenance.call_kind,
+            runner_subtype=provenance.runner_subtype,
+            stage_id=provenance.stage_id,
+            attempts_used=provenance.attempts_used,
+            max_attempts=provenance.max_attempts,
+        )
+
     return HumanRecoveryStatus(
         why_stopped=_why_stopped(state, request),
         failure_class=None if failure is None else failure.failure_class,
+        failure_classification_confidence=(
+            None if failure is None else failure.confidence
+        ),
+        failure_classification_ambiguous=(
+            None if failure is None else failure.ambiguous
+        ),
+        failure_classification_signals=(
+            ()
+            if failure is None
+            else tuple(
+                FailureClassificationSignal(
+                    name=signal.name,
+                    value=signal.value,
+                )
+                for signal in failure.signals
+            )
+        ),
+        failure_provenance=provenance_view,
         human_request_semantic=request.semantic,
         human_protocol=request.protocol,
         allowed_human_actions=allowed,
@@ -185,6 +253,8 @@ def build_human_recovery_status(
 
 
 __all__ = [
+    "FailureClassificationSignal",
+    "FailureProvenanceView",
     "HumanRecoveryStatus",
     "RelevantBudgetState",
     "build_human_recovery_status",

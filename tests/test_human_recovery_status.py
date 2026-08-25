@@ -3,6 +3,9 @@ from long_agent_orchestrator.failure_classification import (
     FailureSignalSnapshot,
     classify_failure,
 )
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
+)
 from long_agent_orchestrator.human_recovery_status import (
     build_human_recovery_status,
 )
@@ -157,3 +160,109 @@ def test_projection_is_pure_and_preserves_observability_warnings() -> None:
     assert state.model_dump(mode="json") == before
     assert view.observability_warnings == ("pending_human_input_invalid",)
     assert view.advisory_only is True
+
+
+def _status_with_provenance(state: AutonomousState):
+    provenance = state.failure_signal_provenance
+    failure = classify_failure(
+        FailureSignalSnapshot(
+            status=state.status,
+            human_required_reason=state.human_required_reason,
+            last_stage_result=state.last_stage_result,
+            failure_provenance_signal=(
+                None if provenance is None else provenance.signal
+            ),
+            failure_provenance_producer_domain=(
+                None if provenance is None else provenance.producer_domain
+            ),
+            failure_provenance_cause=(
+                None if provenance is None else provenance.cause
+            ),
+        )
+    )
+    return build_human_recovery_status(
+        state,
+        failure=failure,
+        request=project_human_request(state),
+    )
+
+
+def test_recovery_view_carries_classification_grounding_and_provenance() -> None:
+    state = _state(
+        status="human_required",
+        human_required_reason="development_blocked",
+        human_required_detail="Failure escalation: diagnosis exhausted.",
+        last_stage_result="verification_failed",
+    )
+    state.failure_signal_provenance = FailureSignalProvenance(
+        signal="development_blocked",
+        producer_domain="verification_failure_diagnosis",
+        cause="diagnosis_exhausted",
+        stage_id="stage-002",
+        attempts_used=2,
+        max_attempts=3,
+    )
+
+    view = _status_with_provenance(state)
+
+    assert view.failure_class == "UNKNOWN_FAILURE"
+    assert view.failure_classification_confidence == "weak"
+    assert view.failure_classification_ambiguous is True
+    assert {
+        (signal.name, signal.value)
+        for signal in view.failure_classification_signals
+    } == {
+        ("human_required_reason", "development_blocked"),
+        (
+            "failure_signal_provenance",
+            "verification_failure_diagnosis:diagnosis_exhausted",
+        ),
+    }
+    assert view.failure_provenance is not None
+    assert view.failure_provenance.producer_domain == (
+        "verification_failure_diagnosis"
+    )
+    assert view.failure_provenance.cause == "diagnosis_exhausted"
+    assert view.failure_provenance.stage_id == "stage-002"
+    assert view.failure_provenance.attempts_used == 2
+    assert view.failure_provenance.max_attempts == 3
+
+
+def test_recovery_view_renders_refined_control_plane_classification() -> None:
+    state = _state(
+        status="human_required",
+        human_required_reason="development_blocked",
+        human_required_detail="Diagnosis history could not be validated.",
+        last_stage_result="verification_failed",
+    )
+    state.failure_signal_provenance = FailureSignalProvenance(
+        signal="development_blocked",
+        producer_domain="verification_failure_diagnosis",
+        cause="diagnosis_history_invalid",
+        stage_id="stage-001",
+        attempts_used=1,
+        max_attempts=3,
+    )
+
+    view = _status_with_provenance(state)
+
+    assert view.failure_class == "CONTROL_PLANE_FAILURE"
+    assert view.failure_classification_confidence == "deterministic"
+    assert view.failure_classification_ambiguous is False
+
+
+def test_stale_provenance_without_current_failure_is_not_rendered() -> None:
+    state = _state(status="completed", last_stage_result="task_complete")
+    state.failure_signal_provenance = FailureSignalProvenance(
+        signal="process_error",
+        producer_domain="model_subprocess",
+        cause="runner_reported_process_error",
+    )
+
+    view = _status_with_provenance(state)
+
+    assert view.failure_class is None
+    assert view.failure_classification_confidence is None
+    assert view.failure_classification_ambiguous is None
+    assert view.failure_classification_signals == ()
+    assert view.failure_provenance is None

@@ -3,6 +3,9 @@ from pathlib import Path
 
 from long_agent_orchestrator.autonomous_state import AutonomousState
 from long_agent_orchestrator.cli import _print_autonomous_outcome
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
+)
 
 
 def _state(**updates: object) -> AutonomousState:
@@ -90,3 +93,98 @@ def test_json_status_fails_soft_for_corrupt_optional_human_artifacts(
         path.name: path.read_bytes()
         for path in (pending_path, authorization_path)
     } == before
+
+
+def _diagnosis_escalation_state() -> AutonomousState:
+    state = _state(
+        status="human_required",
+        human_required_reason="development_blocked",
+        human_required_detail="Diagnosis history could not be validated.",
+        last_stage_result="verification_failed",
+    )
+    state.failure_signal_provenance = FailureSignalProvenance(
+        signal="development_blocked",
+        producer_domain="verification_failure_diagnosis",
+        cause="diagnosis_history_invalid",
+        stage_id="stage-001",
+        attempts_used=1,
+        max_attempts=3,
+    )
+    return state
+
+
+def test_text_status_renders_grounding_signals_and_provenance(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    _print_autonomous_outcome(
+        _diagnosis_escalation_state(),
+        json_output=False,
+        task_directory=tmp_path,
+        include_failure_classification=True,
+    )
+
+    output = capsys.readouterr().out
+    assert "Failure class: CONTROL_PLANE_FAILURE" in output
+    assert "Failure classification confidence: deterministic" in output
+    assert (
+        "failure_signal_provenance="
+        "verification_failure_diagnosis:diagnosis_history_invalid"
+    ) in output
+    assert (
+        "Failure provenance: signal=development_blocked; "
+        "producer=verification_failure_diagnosis; "
+        "cause=diagnosis_history_invalid; "
+        "stage=stage-001; attempts=1/3"
+    ) in output
+
+
+def test_json_status_carries_recovery_classification_fields(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    _print_autonomous_outcome(
+        _diagnosis_escalation_state(),
+        json_output=True,
+        task_directory=tmp_path,
+        include_failure_classification=True,
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    recovery = payload["human_recovery"]
+    assert recovery["failure_class"] == "CONTROL_PLANE_FAILURE"
+    assert recovery["failure_classification_confidence"] == "deterministic"
+    assert recovery["failure_classification_ambiguous"] is False
+    assert {
+        (signal["name"], signal["value"])
+        for signal in recovery["failure_classification_signals"]
+    } == {
+        ("human_required_reason", "development_blocked"),
+        (
+            "failure_signal_provenance",
+            "verification_failure_diagnosis:diagnosis_history_invalid",
+        ),
+    }
+    assert recovery["failure_provenance"] == {
+        "signal": "development_blocked",
+        "producer_domain": "verification_failure_diagnosis",
+        "cause": "diagnosis_history_invalid",
+        "call_kind": None,
+        "runner_subtype": None,
+        "stage_id": "stage-001",
+        "attempts_used": 1,
+        "max_attempts": 3,
+    }
+    # The dedicated classification payload keeps its grounding too.
+    classification = payload["failure_classification"]
+    assert classification["failure_class"] == "CONTROL_PLANE_FAILURE"
+    assert {
+        (signal["name"], signal["value"])
+        for signal in classification["signals"]
+    } == {
+        ("human_required_reason", "development_blocked"),
+        (
+            "failure_signal_provenance",
+            "verification_failure_diagnosis:diagnosis_history_invalid",
+        ),
+    }
