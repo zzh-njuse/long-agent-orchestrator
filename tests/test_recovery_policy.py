@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from long_agent_orchestrator import autonomous_routing, recovery_policy
 from long_agent_orchestrator.autonomous_state import AutonomousState
+from long_agent_orchestrator.failure_classification import FAILURE_CLASS_VALUES
 from long_agent_orchestrator.failure_provenance import FailureSignalProvenance
 from long_agent_orchestrator.recovery_policy import (
     AUTO_SAME_STAGE_RETRY_RESULTS,
@@ -33,6 +34,9 @@ class _StateStub:
     last_stage_result: str | None = None
     handoff_ready: bool = False
     stage_attempt_retry_pending: bool = False
+    failure_kind: str | None = None
+    human_required_reason: str | None = None
+    failure_signal_provenance: FailureSignalProvenance | None = None
 
 
 _LEGACY_AUTO_SAME_STAGE_RETRY_RESULTS = frozenset(
@@ -297,6 +301,9 @@ def test_policy_interfaces_exclude_model_event_operator_and_route_inputs() -> No
             for parameter in signature.parameters.values()
         )
 
+    # The trailing classification projection is a deterministic read of
+    # Controller-owned state fields: it is not EventLedger history, event
+    # budget, model recommendation, operator prose, or proposed route.
     assert tuple(field.name for field in fields(RecoveryPolicyContext)) == (
         "status",
         "plan_required",
@@ -305,6 +312,9 @@ def test_policy_interfaces_exclude_model_event_operator_and_route_inputs() -> No
         "stage_attempt_retry_pending",
         "stages_started",
         "max_stages",
+        "failure_class",
+        "failure_confidence",
+        "failure_ambiguous",
     )
 
 
@@ -433,3 +443,117 @@ def test_policy_module_has_no_event_shadow_or_comparator_dependency() -> None:
         "from long_agent_orchestrator.shadow_comparator",
     ):
         assert forbidden_import not in source
+
+
+def test_context_projects_failure_classification_from_state_fields() -> None:
+    typed_environment = build_recovery_policy_context(
+        _StateStub(status="paused", failure_kind="api_error"),
+        stages_started=1,
+        max_stages=3,
+    )
+    assert typed_environment.failure_class == "ENVIRONMENT_FAILURE"
+    assert typed_environment.failure_confidence == "deterministic"
+    assert typed_environment.failure_ambiguous is False
+
+    ambiguous_unknown = build_recovery_policy_context(
+        _StateStub(status="paused", last_stage_result="no_marker"),
+        stages_started=1,
+        max_stages=3,
+    )
+    assert ambiguous_unknown.failure_class == "UNKNOWN_FAILURE"
+    assert ambiguous_unknown.failure_confidence == "weak"
+    assert ambiguous_unknown.failure_ambiguous is True
+
+    refined_control_plane = build_recovery_policy_context(
+        _StateStub(
+            status="human_required",
+            human_required_reason="development_blocked",
+            failure_signal_provenance=FailureSignalProvenance(
+                signal="development_blocked",
+                producer_domain="verification_failure_diagnosis",
+                cause="diagnosis_history_invalid",
+            ),
+        ),
+        stages_started=1,
+        max_stages=3,
+    )
+    assert refined_control_plane.failure_class == "CONTROL_PLANE_FAILURE"
+    assert refined_control_plane.failure_confidence == "deterministic"
+    assert refined_control_plane.failure_ambiguous is False
+
+    no_failure_facts = build_recovery_policy_context(
+        _StateStub(status="running"),
+        stages_started=0,
+        max_stages=3,
+    )
+    assert no_failure_facts.failure_class is None
+    assert no_failure_facts.failure_confidence is None
+    assert no_failure_facts.failure_ambiguous is False
+
+
+def test_failure_class_route_map_is_the_frozen_contract() -> None:
+    mapping = recovery_policy.FAILURE_CLASS_ROUTE_MAP
+    assert tuple(mapping) == FAILURE_CLASS_VALUES
+
+    human_routes = {"PLAN_REVISION", "HUMAN_RESOLUTION"}
+    for failure_class, (route, authority) in mapping.items():
+        assert route in RECOVERY_ROUTE_VALUES
+        assert (route in human_routes) == (authority == "HUMAN_REQUIRED"), (
+            failure_class
+        )
+
+    # Fail-closed classes route to Human Resolution.
+    assert mapping["CONTROL_PLANE_FAILURE"] == (
+        "HUMAN_RESOLUTION",
+        "HUMAN_REQUIRED",
+    )
+    assert mapping["UNKNOWN_FAILURE"] == ("HUMAN_RESOLUTION", "HUMAN_REQUIRED")
+    # The contract never names a route outside the frozen six.
+    assert {route for route, _ in mapping.values()} <= set(RECOVERY_ROUTE_VALUES)
+
+
+def test_classification_projection_changes_no_decision_output() -> None:
+    """The 2026-08-25 ruling: ambiguous branches stay legacy for now."""
+
+    # Ambiguous recovery compatibility keeps no route even when the state
+    # additionally carries a deterministic classification.
+    with_classification = decide_recovery_policy(
+        _StateStub(status="running", last_stage_result="no_marker"),
+        stages_started=0,
+        max_stages=3,
+    )
+    assert with_classification.next_action == "run_recovery"
+    assert with_classification.recovery_route is None
+    assert with_classification.basis == "LEGACY_COMPATIBILITY"
+
+    # Unhandled state stays legacy even under a deterministic
+    # CONTROL_PLANE_FAILURE classification.
+    unhandled_control_plane = decide_recovery_policy(
+        _StateStub(
+            status="running",
+            last_stage_result="plan_invalid",
+            handoff_ready=True,
+            failure_kind="plan_invalid",
+        ),
+        stages_started=0,
+        max_stages=3,
+    )
+    assert unhandled_control_plane.next_action == "stop_unhandled"
+    assert unhandled_control_plane.recovery_route is None
+    assert unhandled_control_plane.basis == "LEGACY_COMPATIBILITY"
+
+    # Pending same-stage retry compatibility stays legacy even under a
+    # deterministic classification.
+    pending_retry = decide_recovery_policy(
+        _StateStub(
+            status="running",
+            last_stage_result="unhandled_result",
+            stage_attempt_retry_pending=True,
+            failure_kind="api_error",
+        ),
+        stages_started=0,
+        max_stages=3,
+    )
+    assert pending_retry.next_action == "run_development_stage"
+    assert pending_retry.recovery_route is None
+    assert pending_retry.basis == "LEGACY_COMPATIBILITY"

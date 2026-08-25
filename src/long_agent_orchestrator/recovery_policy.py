@@ -11,6 +11,13 @@ frozen recovery routes. Ambiguous legacy branches keep their exact historical
 semantic route. Later phases may migrate those branches only after adding the
 missing trusted facts and proving equivalence or explicitly approving a
 behavior change.
+
+The context also carries the observation-only failure classification projected
+from Controller-owned state fields (no file I/O, no artifact facts), and the
+module records the frozen class-to-route contract in
+``FAILURE_CLASS_ROUTE_MAP``. Both are inputs to future route naming only:
+per the 2026-08-25 ruling the ambiguous legacy branches are deliberately NOT
+migrated yet, so no decision output changes here.
 """
 
 from __future__ import annotations
@@ -21,6 +28,12 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from long_agent_orchestrator.autonomous_state import AutonomousState, AutonomousStatus
+from long_agent_orchestrator.failure_classification import (
+    FailureClass,
+    FailureConfidence,
+    FailureSignalSnapshot,
+    classify_failure,
+)
 
 SCHEMA_VERSION = 1
 
@@ -113,6 +126,13 @@ class RecoveryPolicyContext:
     history, budget derived from event counts, model recommendation, operator
     prose, or proposed route. Stage-attempt and recovery eligibility remain at
     their existing authoritative budget and validator seams.
+
+    ``failure_class`` / ``failure_confidence`` / ``failure_ambiguous`` are the
+    observation-only classification projected from Controller-owned state
+    fields alone (no file I/O, no artifact facts). It may therefore be coarser
+    than the status view's classification; coarser means the fallback keeps
+    current behavior. It grants no transition authority: ambiguous legacy
+    branches are not migrated yet and no decision output consumes it today.
     """
 
     status: AutonomousStatus
@@ -122,6 +142,28 @@ class RecoveryPolicyContext:
     stage_attempt_retry_pending: bool
     stages_started: int
     max_stages: int
+    failure_class: FailureClass | None = None
+    failure_confidence: FailureConfidence | None = None
+    failure_ambiguous: bool = False
+
+
+# Frozen class-to-route contract (recovery matrix, user-approved 2026-08-25).
+# The mapping is Controller-owned and may only name one of the six frozen
+# routes; budget and eligibility stay at their validator seams. It is recorded
+# now as the reference for future route naming, but the ambiguous legacy
+# branches are deliberately NOT migrated yet, so nothing consumes it today.
+# UNKNOWN_FAILURE maps to HUMAN_RESOLUTION fail-closed as the reference says;
+# the fallback rule (unknown/ambiguous keeps exact legacy behavior) prevents
+# it from ever firing through an ambiguous branch.
+FAILURE_CLASS_ROUTE_MAP: dict[FailureClass, tuple[RecoveryRoute, RecoveryRouteAuthority]] = {
+    "PRODUCT_DEFECT": ("DEVELOPMENT_REPAIR", "CONTROLLER"),
+    "VERIFICATION_INFRASTRUCTURE": ("VERIFICATION_REPAIR", "CONTROLLER"),
+    "VERIFICATION_FAILURE": ("RETRY_CURRENT_EXECUTION", "CONTROLLER"),
+    "ENVIRONMENT_FAILURE": ("RETRY_CURRENT_EXECUTION", "CONTROLLER"),
+    "AUDIT_PROTOCOL_FAILURE": ("AUDIT_RECOVERY", "CONTROLLER"),
+    "CONTROL_PLANE_FAILURE": ("HUMAN_RESOLUTION", "HUMAN_REQUIRED"),
+    "UNKNOWN_FAILURE": ("HUMAN_RESOLUTION", "HUMAN_REQUIRED"),
+}
 
 
 class RecoveryPolicyDecision(BaseModel):
@@ -170,6 +212,24 @@ def build_recovery_policy_context(
 ) -> RecoveryPolicyContext:
     """Project immutable current facts without I/O or state mutation."""
 
+    provenance = state.failure_signal_provenance
+    classification = classify_failure(
+        FailureSignalSnapshot(
+            failure_kind=state.failure_kind,
+            last_stage_result=state.last_stage_result,
+            human_required_reason=state.human_required_reason,
+            status=state.status,
+            failure_provenance_signal=(
+                None if provenance is None else provenance.signal
+            ),
+            failure_provenance_producer_domain=(
+                None if provenance is None else provenance.producer_domain
+            ),
+            failure_provenance_cause=(
+                None if provenance is None else provenance.cause
+            ),
+        )
+    )
     return RecoveryPolicyContext(
         status=state.status,
         plan_required=state.plan_required,
@@ -178,6 +238,15 @@ def build_recovery_policy_context(
         stage_attempt_retry_pending=state.stage_attempt_retry_pending,
         stages_started=stages_started,
         max_stages=max_stages,
+        failure_class=(
+            None if classification is None else classification.failure_class
+        ),
+        failure_confidence=(
+            None if classification is None else classification.confidence
+        ),
+        failure_ambiguous=(
+            classification.ambiguous if classification is not None else False
+        ),
     )
 
 
@@ -336,6 +405,7 @@ __all__ = [
     "AUTO_SAME_STAGE_RETRY_RESULTS",
     "AUTONOMOUS_NEXT_ACTION_VALUES",
     "AutonomousNextAction",
+    "FAILURE_CLASS_ROUTE_MAP",
     "RECOVERY_ROUTE_VALUES",
     "RecoveryDecisionBasis",
     "RecoveryRouteAuthority",
