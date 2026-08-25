@@ -35,6 +35,9 @@ from pydantic import (
     model_validator,
 )
 
+from long_agent_orchestrator.autonomous_plan import (
+    AutonomousPlanDocument,
+)
 from long_agent_orchestrator.project_snapshot import (
     ProjectSnapshotManifest,
     create_project_snapshot,
@@ -373,6 +376,52 @@ def load_active_requirement_revision(
     )
 
     return pointer, manifest
+
+
+def stamp_plan_requirement_provenance(
+    plan: AutonomousPlanDocument,
+    *,
+    task_directory: Path,
+) -> AutonomousPlanDocument:
+    """Stamp the active Requirement Revision onto one PLAN revision.
+
+    Pure provenance (D3 sub-ruling 4): recorded for audit/display and
+    never functioning as a blocking gate. Legacy tasks without an
+    active pointer, and tasks whose pointer cannot be read cleanly, are
+    returned unchanged so provenance can never obstruct a PLAN revision.
+    """
+
+    try:
+        payload = load_json_object(
+            active_requirement_revision_path(
+                task_directory
+            )
+        )
+        pointer = (
+            ActiveRequirementRevisionPointer
+            .model_validate(payload)
+        )
+    except (
+        FileNotFoundError,
+        OSError,
+        RuntimeJsonError,
+        ValidationError,
+    ):
+        return plan
+
+    if (
+        plan.requirement_revision_id
+        == pointer.requirement_revision_id
+    ):
+        return plan
+
+    return plan.model_copy(
+        update={
+            "requirement_revision_id": (
+                pointer.requirement_revision_id
+            )
+        }
+    )
 
 
 def audit_root(

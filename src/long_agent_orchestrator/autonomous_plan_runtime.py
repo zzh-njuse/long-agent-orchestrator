@@ -2,6 +2,9 @@
 
 from pathlib import Path
 
+from long_agent_orchestrator.audit_runtime import (
+    stamp_plan_requirement_provenance,
+)
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
     AutonomousPlanError,
@@ -561,6 +564,12 @@ def apply_plan_progress(
             # The first call bootstraps the technical decomposition. Runtime
             # status supplied by the model is discarded before progress is applied.
             plan = normalize_bootstrap_plan(plan)
+            # D3 sub-ruling 4: stamp the active Requirement Revision as
+            # pure provenance before the PLAN revision is materialized.
+            plan = stamp_plan_requirement_provenance(
+                plan,
+                task_directory=task_directory,
+            )
             save_autonomous_plan(repository_path, plan)
 
         current = get_plan_stage(plan, stage_id)

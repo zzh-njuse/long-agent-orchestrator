@@ -7,6 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from long_agent_orchestrator.audit_runtime import (
+    stamp_plan_requirement_provenance,
+)
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
     AutonomousPlanError,
@@ -662,6 +665,15 @@ def apply_plan_revision_resolution(
             )
     else:
         resulting_plan = current_plan
+
+    # D3 sub-ruling 4: stamp the active Requirement Revision as pure
+    # provenance before the PLAN revision is persisted to the audit
+    # record, so audit equality checks and the saved PLAN carry the
+    # same stamp.
+    resulting_plan = stamp_plan_requirement_provenance(
+        resulting_plan,
+        task_directory=task_directory,
+    )
 
     audit_result = _persist_plan_revision_audit(
         state=state,

@@ -32,6 +32,9 @@ from pydantic import (
     model_validator,
 )
 
+from long_agent_orchestrator.audit_runtime import (
+    stamp_plan_requirement_provenance,
+)
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
     AutonomousPlanError,
@@ -761,6 +764,30 @@ def create_repair_plan_application_intent(
     normalized_proposal = (
         RepairPlanProposal.model_validate(
             proposal.model_dump(
+                mode="json"
+            )
+        )
+    )
+
+    # D3 sub-ruling 4: stamp the active Requirement Revision onto the
+    # proposed resulting PLAN as pure provenance before validation and
+    # digest derivation, so the persisted intent, its digest, and the
+    # resulting PLAN all carry one consistent stamped PLAN.
+    stamped_proposed_plan = (
+        stamp_plan_requirement_provenance(
+            normalized_proposal.proposed_plan,
+            task_directory=task_directory,
+        )
+    )
+    normalized_proposal = (
+        RepairPlanProposal.model_validate(
+            normalized_proposal.model_copy(
+                update={
+                    "proposed_plan": (
+                        stamped_proposed_plan
+                    )
+                }
+            ).model_dump(
                 mode="json"
             )
         )

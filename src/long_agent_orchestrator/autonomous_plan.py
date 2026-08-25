@@ -127,6 +127,16 @@ class AutonomousPlanDocument(BaseModel):
     task_id: str = Field(min_length=1)
     objective: str = Field(min_length=1)
     revision: int = Field(default=1, ge=1)
+
+    # D3 sub-ruling ④: provenance only. The active Requirement Revision
+    # when this PLAN revision was produced, stamped mechanically at PLAN
+    # revision materialization. Used for audit/display only; it is never
+    # a gate. Legacy plans carry None.
+    requirement_revision_id: str | None = Field(
+        default=None,
+        pattern=r"^REQREV-[0-9]{6}$",
+    )
+
     stages: list[AutonomousPlanStage] = Field(
         min_length=1,
         max_length=MAX_PLAN_STAGES,
