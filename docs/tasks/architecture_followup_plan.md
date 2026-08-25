@@ -74,9 +74,10 @@ shadow_policy、control_context_resolver、human_decisions）与 11 个对应
 | D2 | **Decision 权限证明方案**：capability-driven schema vs objective-preservation validator vs 永久维持 15 分钟现状 | Phase G、v2 的 DecisionRequestState 形状 | **decided（2026-08-25）**：方案 A——**capability-driven schema（能力驱动 schema）**：封闭决策类型注册表（closed decision-kind registry）+ 封闭答案枚举（closed answer enumeration）+ 能力声明（capability declaration）；对"问题（question）/所有候选答案（all answers）/持久化兜底（persisted fallback）保持 Requirements（需求）/Acceptance（验收）/goals（目标）/scope（范围）/safety（安全）"给出**结构性证明**（答案集封闭即所有答案可证）；注册表外的请求**不可表达**（unrepresentable），fail-closed 改道无超时协议。遗留自由文本三字段（question/recommendation/fallback）的旧 `stage_decision` 保留 `UNPROVEN_LEGACY` 祖父豁免（15 分钟不变）；新 typed 请求投影 `CONTROLLER_SEPARATED`，进入 Phase G 资格门。方案 B 判不可行（自由文本无机械语义证明，退化为 A 的弱化版且"所有答案"不可先验）；方案 C 否决（冻结但不消除风险）。本决策同时钉死 2.2 v2 的 `DecisionRequestState` 形状，解锁 2.4（超时默认归一化约 30 分钟；数字不扩大资格范围） |
 | D2a | **决策类型注册表初始内容**（D2 落地细节，2026-08-25 用户拍板"三类示例起步"并批准全部能力声明）：封闭注册表初始三类型及其五保持（requirements/acceptance_criteria/user_goals/scope/safety）+ 逐类型约束 | 2.4 Step A | **decided（2026-08-25）**：`implementation_strategy_choice`（范围：验收不变前提下当前阶段内实现路径选择；约束：选项均为同一验收标准的替代路径、不得删/缓/弱任何验收标准）、`engineering_tradeoff`（范围：验收不变下的非功能权衡；约束：所有选项满足同一验收标准、只在质量属性间权衡、不得借"权衡"之名改功能行为边界）、`resource_allocation`（范围：不改变产品范围的执行资源分配；约束：不得扩缩范围、不得增删交付物）。注册表冻结于 `decision_capability.py`，测试钉死；增改类型属用户批准的裁决 |
 | D4 | **诊断器机制裁决**（2.3 的机制选择，2026-08-25 用户三案对比后拍板）：纯规则推断（rules）vs 受约束单次模型调用（方案 B）vs 把模糊失败全交给 stage 开发模型（collapse） | 2.3 | **decided（2026-08-25）**：方案 B——单次受约束语义诊断调用。否决规则：Phase E 冻结措辞 "never guesses attribution from process output"；机械可判定的信号早已在上游分类，剩余模糊区一旦误判即自动路由工作量。否决 collapse：违反冻结裁决 "Controller owns accounting and routing; models may diagnose or propose but do not acquire lifecycle authority" 与 "never let model prose change Acceptance/product truth"；被审判者自任裁判的自利偏置（诊断对象正是开发模型自己的产出）；最坏情形（验收语义被静默改写）无上界。批准方案的五条约束：(a) 无路由权威——诊断不携带 route 字段，Controller 映射独占 disposition；(b) 机械只读——仅 Read/Glob/Grep，无 Bash/写工具；(c) 封闭输出模式——三选一 attribution + rationale ≤2000；(d) 全失败模式 fail-closed 到 UNRESOLVED；(e) 预算经共享调用服务记账 |
+| D5 | **2.2 v2 落地定位裁决**（2.2 的深度选择，2026-08-25 用户拍板"只改档案格式和门"）：v2 discriminated union 改到哪一层 | 2.2 步骤拆分 | **decided（2026-08-25）**：v2 是**权威持久格式**——save 输出 v2，在唯一的读/写门（`load_autonomous_state`/`save_autonomous_state`）验证跨字段不变量，非法组合无法落盘；load 同时接受 v1（旧档案/旧 checkpoint 零迁移，§6 规则一）与 v2（边界验证，fail-closed）；内存模型与约 1,150 处访问点基本不动，收尾只加可证安全的内存校验。否决完全内存切换（1,150 处逐簇 codemod，回归面过大，与 §6 规则一"不重写状态机"张力最大）；否决纯持久格式不加边界校验（非法组合仍可落盘）。v2 形状：以 `status` 为 discriminator 的六变体联合体；`human_required` 变体独占 escalation 载荷（reason/detail/at + 5 个 source 快照）——普查证实这组字段离开 human_required 时一律被原子清除，结构互斥成立；pending 字段因 blocked 等态亦合法携带而归共享块。其余字段按语义分块（identity/调用记账/阶段交接/失败记录/决策历史/自治配置/recovery/plan/context guard/progress/环境能力），104 字段全覆盖 |
 | D3 | **Authorization apply 设计**：运行中能否创建新 revision、Revision↔活跃 PLAN 调和、证据/审计/验证重绑定、PLAN 补 `requirement_revision_id` | 缺口三全部实现 | **decided（2026-08-25）**：运行中**可以**创建新 revision，仅经一条显式人工 apply 缝。四项子裁决：**① 触发形态 = 专用 CLI 命令**——Controller lock 下执行、仅 `HUMAN_REQUIRED(requirement_revision_required)` 态可用；与 intervene（恢复基座）/resume/waiting-input 语义各自独立（否决：扩展 intervene 混淆权威变更与恢复职责；否决：waiting-input 带超时语义，与"无超时授权"根本冲突）。**② 源集合范围 = 显式完整源集**——人按 `--requirement-file/--requirement-reference` 显式供应完整新源集（与 bootstrap 同形、允许增删路径）；proposal 工件仅是 drift 的展示投影，不作为权威输入（否决：严格贴合漂移路径——不能增删源文件且把 proposal 抬成权威）。**③ PLAN 调和 = 保留 + 审计复核**——apply 不机械改动 PLAN 完成态；新 audit cycle 按新 revision 重审产品，repair loop 按需补 repair stage；人仍可主动走既有 `plan_revision` 协议改计划（否决：回退 stage——"哪些受影响"是语义判断、机械不可得且浪费已验证工作；否决：强制修订——小变更也被迫全套计划修订）。**④ PLAN `requirement_revision_id` = 仅溯源**——每次 plan revision 盖章当时的 active revision，只供审计/展示，不设阻断门（机械门与③直接冲突）。**共享机械骨架**：apply 冻结新 revision（复用 `create_requirement_revision`）→ 原子翻 `active.json`（复用 `activate_requirement_revision`，先完整性校验）→ 写独立 apply 记录（proposal 保持 PENDING 为历史证据，不重写历史）→ 恢复升级前路由态、由人显式 resume；重绑定**惰性**发生于下一次 continuation：`resolve_vnext_audit_cycle` 的休眠分支（revision id 变化 → 引导新 audit cycle，audit_cycle_resolution.py:301-314，今天不可达）自动点火，Requirement State 由新冻结集重建，旧证据经三元绑定 + §30.1/§30.2 机械降级为历史；拒绝路径不变（手工恢复源字节 + `autonomous-intervene`）。无超时语义不动：人不 apply，任务永停。模型零参与 |
 
-依赖关系：D1 → 2.1、2.2；D2（+D2a）→ 2.4；D4 → 2.3；D3 → 2.5。各决策互不阻塞。
+依赖关系：D1 → 2.1、2.2；D2（+D2a）→ 2.4；D4 → 2.3；D3 → 2.5；D5 → 2.2（落地定位）。各决策互不阻塞。
 
 ## 3. 工作项（按优先级）
 
@@ -93,7 +94,7 @@ shadow_policy、control_context_resolver、human_decisions）与 11 个对应
 | # | 事项 | 依赖 | Status | 备注 |
 |---|---|---|---|---|
 | 2.1 | **缺口四**：信号归一化接线（按 D1 定案），四步走：**A** 补 producer（诊断升级 development_blocked 挂 provenance）；**B** 分类器快照读 provenance（按冻结契约窄化歧义标量）；**C** `RecoveryPolicyContext` 接入 failure-class，`decide_recovery_policy` 按类分支（UNKNOWN/歧义/weak 回退现行为）；**D** 定位/解释消费：恢复状态报告、HUMAN_REQUIRED detail、修复上下文 | D1 decided | **done**：A d067b96；B 9885351；C1 483f039；D 3fc1769；C2 7deb546 | A：裸奔 producer 仅两处诊断升级路径（N6 范围修正，原 verification.py:1252 不在视野）。B：`_PROVENANCE_RULES` 四对窄化（3×CONTROL_PLANE、1×ENVIRONMENT），耗尽/未决归因三对只挂证据不窄化（绝不指向 PRODUCT_DEFECT），信号种类不匹配即忽略（fail closed）；契约表写入 failure-classification-map.md §3.6，exact-set 测试钉死；2402 passed。**C 用户裁决（2026-08-25）：先动确定的，3 个模糊先不动（D1a）；随后逐分支拍板迁移（D1b）。** C1（已实施）：`RecoveryPolicyContext` 增加分类投影三字段（仅状态字段、无 I/O）+ `FAILURE_CLASS_ROUTE_MAP` 冻结常量（7 类→6 途径/权威，按 §4 矩阵，已呈用户批准）；2405 passed。C2（已实施，D1b）：三个兼容分支按批准子集从 `FAILURE_CLASS_ROUTE_MAP` 命名途径——分支①（PENDING_STAGE_RETRY_COMPATIBILITY）确定性 `VERIFICATION_FAILURE`/`ENVIRONMENT_FAILURE` → `RETRY_CURRENT_EXECUTION`/CONTROLLER（`VERIFICATION_INFRASTRUCTURE` 刻意保留：其规范途径 `VERIFICATION_REPAIR` 与重跑动作不吻合）；分支②（AMBIGUOUS_RECOVERY_COMPATIBILITY）休眠接线 `ENVIRONMENT_FAILURE` → `RETRY_CURRENT_EXECUTION`/CONTROLLER（可达结果 no_marker/structured_finalizer_invalid 均归 `UNKNOWN_FAILURE`，今天永不点火）；分支③（UNHANDLED_STATE）确定性 `CONTROL_PLANE_FAILURE` → `HUMAN_RESOLUTION`/HUMAN_REQUIRED（动作仍 `stop_unhandled`，对齐 §4 矩阵）。迁移纯投影：`next_action` 全状态空间不变（路由字段当前无消费方，`autonomous_routing` 只读 `.next_action`）；分类缺失/weak/ambiguous/UNKNOWN/未批准类一律保持逐字节 `LEGACY_COMPATIBILITY`（12 行批准矩阵 + 4 组置信门 + 逐字节回退 + 休眠钉死测试共同覆盖；真实点火态 = 重试已授权 + `failure_kind=api_error/rate_limited` 且无弱结果信号冲突——弱信号冲突即回退 UNKNOWN）。2431 passed。D（已实施，见 N7）：`HumanRecoveryStatus` 携带 confidence/ambiguous/grounding signals/provenance 视图（全部可选默认值、extra=forbid 兼容），文本报告新增 signals 行与 provenance 行，JSON `human_recovery` 自动携带；detail/repair-schema 不改持久化语义（N7 裁决）；2410 passed |
-| 2.2 | **缺口六**：v2 discriminated union 冻结 + 分阶段迁移（v1 loader→内存迁移→v2 writer→消费者切换→invariant tests→删平铺读取） | D1+D2+D3 形状（**均已定案**） | pending（已解锁） | 消费面约 20 文件 35+ 处；遵守 boundary 文档 §6 迁移规则 |
+| 2.2 | **缺口六**：v2 discriminated union 冻结 + 分阶段迁移（按 D5：持久权威 + 边界验证） | D1+D2+D3 形状（均已定案）+ D5 | **in_progress**（2026-08-25 开工） | 五步走：**A** 形状冻结（新模块块模型 + 判别联合 + v1↔v2 往返转换 + 钉死测试，零运行时变更）；**B** 读门接受 v2（边界验证、fail-closed，v1 照常零迁移）；**C** 写门输出 v2（落盘前验证；on-disk 固件测试显式更新并登记）；**D** 不变量硬化（可证安全子集）；**E** 文档回填 + 平铺读取退休政策入 P3。每步全门禁 + 提交；旧档案/旧 checkpoint 全程可读。实测规模见 N8 |
 | 2.3 | **缺口五**：接入受约束语义诊断器（产品错/验证器错判定） | 无 | **done**（2026-08-25；9ec0002） | 机制裁决见 D4。实现：新增 `verification_failure_diagnoser.py`——单次有界调用、机械只读（`allowed_tools=("Read","Glob","Grep")`，无 Bash/写工具）、封闭模式 `SemanticDiagnosisProposal`（三选一 attribution + rationale ≤2000，extra=forbid，route 等多余字段一律拒绝）、全失败模式 fail-closed（调用异常/不成功/缺 `structured_output`/schema 违背 → None → Controller 记 UNRESOLVED，等价于诊断器不存在）；prompt 只装 Controller 自有事实（stage/attempt/acceptance/验证命令/逐命令事实 + 有界 stdout/stderr 尾部摘录 ≤2000 字符、命令 ≤20 条），原始验证器输出永不入持久诊断工件；预算经共享 `AutonomousInvocationService.run` 记账。接线缝：`_diagnose_executed_verification_failure`/`apply_plan_progress` 增可选 `semantic_diagnoser` 参数（缺省 → 历史行为与 rationale 措辞逐字节不变）；幂等复用前置于任何调用（同 digest 同 identity → 直接复用、零调用；同 digest 异 identity → 冲突错误；上限已满 → 不调用）。Controller 映射 `map_verification_failure_diagnosis` 不变、disposition 消费面不变；两处 CLI 缝（`_create_recovery_service`/`_create_stage_outcome_processor`）均已接线。测试：新增 30 个（封闭 schema/prompt 权威规则与界/五种失败闭合/接缝矩阵含逐字节同一/经 `apply_plan_progress` 端到端）；2527 passed、ruff/mypy/diff --check 全过 |
 | 2.4 | **缺口二**：Phase G timeout 归一化（15→约30 分钟），按批准四步走：**A** schema + 能力注册表（零运行时变更）；**B** Controller 验证缝 + pending typed 载荷；**C** 封闭集答案与兜底应用；**D** Phase G 门消费 + 超时归一化 | D2/D2a 落地 | **done**（2026-08-25；A 2103ef0；B e448a25；C 68e871c；D 55c37de） | 四步均遵守"每步全门禁 + 提交；legacy stage_decision 逐字节不变"。Step A：`decision_capability.py` 冻结注册表（D2a 三类型）+ `stage_result.py` 严格接纳第二形态（`request_schema=capability_v1` discriminator、注册类型、闭合选项、兜底∈选项）；非法形态走既有 `STAGE_RESULT_INVALID` fail-closed 路径；typed 请求在 producer 接缝保持惰性；2456 passed。Step B：Controller 验证缝接通——`create_pending_for_stage` 接受两种形态，typed 分支重新校验注册表成员资格（不信任上游）并创建携带 `TypedDecisionPayload`（kind/闭合选项集/兜底选项 id）与 `CONTROLLER_SEPARATED` 权威标记的 pending（`question`=展示文案、`fallback`=兜底选项 id、`recommendation`=空）；`PendingHumanInput.typed_decision` 附加式扩展（旧记录缺省 None、读取侧严格校验、非法载荷拒读，`typed_decision` 仅限 `stage_decision` input_type）；legacy 序列化键集/顺序逐字节不变；2482 passed。Step C：封闭集答案——`autonomous-answer` 提交点即时拒绝集外回答并展示合法选项 id；决议缝纵深防御再拒一次（清理 response、继续等待）；deadline 到期显式应用创建时登记的 `fallback_option_id`（`source="fallback"`），决议记录携带选项 id + source；legacy 自由文本答案与兜底逐字节不变；2489 passed。Step D：`project_human_request` 对携带已验证 typed 载荷的 `stage_decision` 投影 `CONTROLLER_SEPARATED` → 冻结门 `phase_g_timeout_eligible` 首次有合格者（无 pending 记录时保持 `UNPROVEN_LEGACY`，无事实可证）；超时归一化 `PHASE_G_NORMALIZED_WAIT_MINUTES=30` 作为**合格请求的协议下限**——更短的抬到下限（错误方向偏向给人更多时间）、更长的显式值生效、legacy 严格保持 `created_at + human_wait_minutes`；数字不扩大资格（准入仍是注册表成员资格）；2497 passed。文档回填：边界文档 §3 表/投影段/§3.3 权威证明段/§4.2 TARGET/§7 非目标；主账本 Phase G 行 + addendum |
 | 2.5 | **缺口三**：Authorization 通用 apply 实现（按 D3 四项子裁决） | D3 decided；建议 2.2 之后 | pending | 避免在旧平铺字段上再建一层 |
@@ -119,7 +120,7 @@ shadow_policy、control_context_resolver、human_decisions）与 11 个对应
 | 三 Authorization 无 apply | 属实；运行中无法创建新 revision，唯一出口带外重启 → **设计定案**（D3，2026-08-25）：专用 apply CLI + 显式完整源集 + 保留 PLAN 审计复核 + 溯源字段；rebind 基建多为现成/休眠接缝 | D3 decided → 2.5 |
 | 四 历史信号重载 | 属实；5 族 writer 已有，读端未接，两处 producer 仍裸奔 | D1 → 2.1 |
 | 五 诊断器缺位 | 属实；attribution 硬编码 `UNRESOLVED`，契约侧已完整 → **已解决**（2026-08-25，2.3）：受约束语义诊断器接入（机械只读、封闭模式、失败闭合 UNRESOLVED；路由权仍归 Controller 映射） | 2.3 done |
-| 六 宏状态未拆分 | 属实；`AutonomousState` 无跨字段 validator，reason 实际 8 值 | D1/D2/D3 → 2.2 |
+| 六 宏状态未拆分 | 属实；`AutonomousState` 无跨字段 validator，reason 实际 8 值（实测 104 字段/56 文件/~1,150 处，N8）→ **落地定位定案**（D5，2026-08-25）：v2 为权威持久格式 + 唯一读/写门边界验证 | D1/D2/D3/D5 → 2.2 |
 
 重叠关系：缺口四与六是同一次迁移的读写两面；缺口二的 schema 物理落在缺口六的
 v2 `DecisionRequestState`；缺口三包含"Revision↔活跃 PLAN 调和"子问题。
@@ -194,6 +195,41 @@ union 一并承载更干净。2.1-D 因此交付为：恢复视图（`HumanRecov
 渲染之（为 2.3 诊断器提供现成的定位输入）。
 Status: resolved（2026-08-25，2.1-D；若用户要求持久化层承载，另立子项）
 
+### N8｜2.2 规模修正 + 天然判别缝（→ 2.2 / D5）
+2.2 侦察实测修正原估"消费面约 20 文件 35+ 处"：`AutonomousState`
+（autonomous_state.py:77-285，SCHEMA_VERSION=1，无跨字段 validator）共
+**104 字段**、被 **56 文件**引用、**约 1,150 处**直接访问；其中约 40 字段
+零读者（只写遥测：last_unhandled_stop、last_result、last_call_* 族、
+orchestrator_pid、active_claude_executable、latest_request_*、
+context_guard_triggered_at、7 个 liveness 字段、3 个 *_session_id 等）。
+原估值只覆盖了语义路由/决策面。写入侧：26 个写入文件、约 70% 集中在 6 个
+（autonomous_plan_runtime / autonomous_recovery / autonomous_invocation /
+autonomous_completion_audit / cli / stage_runner）。持久化只有 4 个咽喉点：
+`save_autonomous_state`（52 直接 + 12 经 handler 间接）、
+`load_autonomous_state`（9 处）、autonomous_graph_store.py:46
+（checkpoint 恢复）、checkpoint_serialization.py:46（registry）。
+`human_required` 恰好 2 个写入点（canonical：human_required_escalation.py:99；
+再升级：human_required_plan_revision_reentry.py:93）。15 处 `model_copy`
+克隆-变更。status setter 分布：running 2 / paused 35 / completed 2 /
+blocked 15 / waiting_input 4 / human_required 2。
+由此得出两条设计输入：(1) 判别缝天然存在——escalation 载荷
+（reason/detail/at + 5 个 source 快照）只在 `enter_human_required` 写入、
+离开 human_required 时被原子清除（`_clear_human_required` /
+`restore_human_required_source_state` / 干预恢复路径），结构互斥可成立；
+(2) 但 `pending_input_type` 等共享字段在 blocked 等态亦合法携带
+（plan_revision_resolution.py:178-179），不可归入单变体独占载荷。
+§3 给出 split 目标（human_required→Failure Escalation 终态、
+requirement_revision_required→Human Authorization Required、
+human_decision_required→保留无运行时 setter），但**全文档无命名子状态清单**
+——v2 形状由 2.2 冻结。钉住当前形状的测试：test_checkpoint_serialization
+（model_dump 往返相等）、test_failure_classification.py:251/547-548、
+test_human_recovery_status.py:160（逐字节相等）、
+test_repair_runtime_routing、test_autonomous_stage_cli 原始
+schema_version=1 dict（含 test_F41_old_state_without_new_fields :2960）、
+test_progress_state_recovery.py:32 等；约 35 个测试文件直接构造
+AutonomousState、48 处调用 save/load。
+Status: resolved（2026-08-25，侦察）→ 落地方案见 D5
+
 ### N5｜2757 vs 2386 测试数差异（→ 0.3）
 主账本 Phase H 记录 2757 full tests / mypy 152 source files，基线实测
 2386 / 142。排查结论：差异 = 11 个未跟踪候选源码模块 + 11 个对应测试
@@ -213,7 +249,7 @@ Status: 已收编入 P3
 
 | 事实 | 位置 |
 |---|---|
-| 真实持久化状态模型 | `autonomous_state.py`（`AutonomousState`，非 `task_state.py`），SCHEMA_VERSION=1，无跨字段 validator |
+| 真实持久化状态模型 | `autonomous_state.py`（`AutonomousState`，非 `task_state.py`），SCHEMA_VERSION=1，104 字段平铺（13 个注释簇），无跨字段 validator（N8） |
 | status 取值 | running/paused/completed/blocked/waiting_input/human_required |
 | pending_input_type | stage_decision（默认）/plan_revision/requirement_verification |
 | human_required_reason | 8 值：repair_limit_reached、audit_protocol_failed、verification_environment_unavailable、verification_infrastructure_unresolved、verification_recovery_state_invalid、requirement_revision_required、human_decision_required（无生产 writer）、development_blocked |
@@ -227,7 +263,7 @@ Status: 已收编入 P3
 | Requirement 冻结 | `requirement_revision.py:917-1071`；活性指针 `requirements/active.json` |
 | drift 检测 | `requirement_source_authority.py:170-239`，只看字节指纹不看 mtime/git |
 | Authorization proposal | `human_authorization.py`：deadline/fallback 结构性 None，无 apply 符号 |
-| 状态字段消费面 | 约 20 文件 35+ 处（路由、CLI、graph、operator intervention、audit recovery、分类投影等） |
+| 状态字段消费面 | 实测约 56 文件 ~1,150 处（N8；原估"20 文件 35+ 处"只覆盖语义路由/决策面）；持久化 4 咽喉点：save（52+12）/load（9）/graph_store:46/checkpoint_serialization:46 |
 | 迁移规则出处 | `docs/human-autonomy-boundary.md` §3（Split 目标）、§6（只增不改、分类先于路由） |
 
 ## 7. 工作日志
@@ -252,3 +288,4 @@ Status: 已收编入 P3
 | 2026-08-25 | 2.4 Step D 完成 + **2.4（缺口二）全部完成**：`project_human_request` 对携带已验证 `typed_decision` 载荷的 `stage_decision` pending 投影 `CONTROLLER_SEPARATED`——冻结门 `phase_g_timeout_eligible` 首次有合格者；无 pending 记录时无事实可证、保持 `UNPROVEN_LEGACY`；legacy 投影逐字节不变。超时归一化落地为**合格请求的协议下限**：`PHASE_G_NORMALIZED_WAIT_MINUTES=30`，更短的等待抬到下限（错误方向偏向给人更多时间）、操作者更长的显式值生效、legacy 严格保持 `created_at + human_wait_minutes`（15/5/45 参数化双向钉死）；数字不扩大资格范围（准入仍是封闭注册表成员资格）。测试：2 个投影/门 + 6 个归一化参数化。2497 passed、ruff/mypy/diff --check 全过。已提交（55c37de）。文档回填：边界文档（§3 机制表、投影段、§3.3 权威证明段、§4.2 TARGET 落地、§7 非目标措辞）、主账本（Phase G 行 + addendum）。 |
 | 2026-08-25 | **D4 裁决 + 2.3（缺口五）完成**：诊断器机制三案对比后拍板方案 B（见 D4：否决规则——模糊区误判即自动路由；否决"交给开发模型"——违反 Controller 独占记账/路由裁决、裁判即被裁判、最坏情形无上界）。新增 `verification_failure_diagnoser.py`（受约束语义诊断器：机械只读、封闭模式、失败闭合）与 30 个测试；`_diagnose_executed_verification_failure`/`apply_plan_progress` 增可选 `semantic_diagnoser` 缝（缺省逐字节不变），幂等复用前置于调用，两处 CLI 缝接线，Controller 映射与证据所有权不变；另修正 `test_autonomous_stage_cli.py` 假脚本以应答诊断调用并升级断言（诊断不计入 Development 调用、持久诊断记录被钉死）。2527 passed（2497+30）、ruff/mypy/diff --check 全过。已提交（9ec0002）。文档回填：本文件基线链、2.3 条目、缺口五行、D4 登记、§6 诊断事实行更新。 |
 | 2026-08-25 | **D3 定案**（用户拍板四项子裁决，见决策登记）：apply 采用专用 CLI 命令（仅 `requirement_revision_required` 硬停态可用）+ 显式完整源集 + 保留 PLAN 审计复核 + 溯源字段。侦察确认：proposal 工件唯一 writer 为 drift guard（14 处 seam 全部复检）、全库无 approve/apply；rebind 基建大多现成——`resolve_vnext_audit_cycle` 已有"revision 变化→新 audit cycle"休眠分支、§30.1/§30.2 与三元绑定机械隔离旧证据、`plan_revision` 协议可复用为调和出口；今日逃生路径仅"恢复源字节+intervene"（作废变更）或弃船重启。缺口三设计闭环，解锁 2.5（排序仍在 2.2 之后）；2.2 的三个形状依赖（D1/D2/D3）至此全部定案。下一步：2.2 v2 实施计划。 |
+| 2026-08-25 | **2.2 侦察完成 + D5 拍板**（用户选"只改档案格式和门"）：规模修正登记（N8：104 字段/56 文件/~1,150 处，原估严重低估；4 个持久化咽喉点；human_required 恰好 2 个写入点；escalation 载荷存在天然判别缝）。D5 落地定位：v2 = 权威持久格式，唯一读/写门做跨字段不变量验证；内存模型与访问点基本不动；五步走（A 形状冻结→B 读门→C 写门→D 不变量硬化→E 文档回填与平铺退休政策），每步全门禁 + 提交。§6 规则一（旧档案零迁移）与规则二（旧值可作历史读取）由双格式读门承载。下一步：步骤 A 实施。 |
