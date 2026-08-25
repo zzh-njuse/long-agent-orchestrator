@@ -12,12 +12,21 @@ from pathlib import Path
 
 import pytest
 
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousState,
+    save_autonomous_state,
+)
+from long_agent_orchestrator.cli import _task_directory, main
 from long_agent_orchestrator.human_input import (
+    HumanResponse,
+    load_human_response,
     load_pending_human_input,
+    save_human_response,
     save_pending_human_input,
 )
 from long_agent_orchestrator.human_input_runtime import (
     create_pending_for_stage,
+    resolve_pending_input,
 )
 from long_agent_orchestrator.stage_result import (
     HumanRequest,
@@ -350,3 +359,241 @@ def test_save_legacy_pending_directly_stays_byte_identical(
     raw_after = (tmp_path / "pending-human-input.json").read_bytes()
 
     assert raw_after == raw_before
+
+
+# ── Step C：封闭集答案与兜底应用 ─────────────────────────────────
+
+
+def _cli_environment(
+    tmp_path: Path,
+    task_id: str,
+) -> tuple[Path, Path]:
+    state_root = tmp_path / "state"
+    task_dir = _task_directory(state_root, task_id)
+    task_dir.mkdir(parents=True)
+    state = AutonomousState(
+        task_id=task_id,
+        repository_path="/tmp/fake-repo",
+        task_description="typed answer test",
+        base_commit="abc123",
+    )
+    save_autonomous_state(state, task_dir)
+    return state_root, task_dir
+
+
+def test_cli_answer_accepts_closed_option_id(tmp_path: Path) -> None:
+    state_root, task_dir = _cli_environment(tmp_path, "typed-answer-ok")
+    create_pending_for_stage(
+        task_id="typed-answer-ok",
+        task_directory=task_dir,
+        stage_number=1,
+        human_wait_minutes=15,
+        human_request=_typed_request(),
+        now_fn=lambda: _NOW,
+    )
+
+    exit_code = main(
+        [
+            "autonomous-answer",
+            "--task-id",
+            "typed-answer-ok",
+            "--state-root",
+            str(state_root),
+            "--message",
+            "async",
+        ]
+    )
+
+    assert exit_code == 0
+    response = load_human_response(task_dir)
+    assert response is not None
+    assert response.message == "async"
+
+
+def test_cli_answer_rejects_out_of_set_message(tmp_path: Path) -> None:
+    state_root, task_dir = _cli_environment(tmp_path, "typed-answer-bad")
+    create_pending_for_stage(
+        task_id="typed-answer-bad",
+        task_directory=task_dir,
+        stage_number=1,
+        human_wait_minutes=15,
+        human_request=_typed_request(),
+        now_fn=lambda: _NOW,
+    )
+
+    exit_code = main(
+        [
+            "autonomous-answer",
+            "--task-id",
+            "typed-answer-bad",
+            "--state-root",
+            str(state_root),
+            "--message",
+            "let us rewrite the acceptance criteria instead",
+        ]
+    )
+
+    assert exit_code == 2
+    # 集外回答不落盘。
+    assert load_human_response(task_dir) is None
+
+
+def test_cli_answer_legacy_still_accepts_free_text(tmp_path: Path) -> None:
+    state_root, task_dir = _cli_environment(tmp_path, "legacy-answer-ok")
+    create_pending_for_stage(
+        task_id="legacy-answer-ok",
+        task_directory=task_dir,
+        stage_number=1,
+        human_wait_minutes=15,
+        human_request=_legacy_request(),
+        now_fn=lambda: _NOW,
+    )
+
+    exit_code = main(
+        [
+            "autonomous-answer",
+            "--task-id",
+            "legacy-answer-ok",
+            "--state-root",
+            str(state_root),
+            "--message",
+            "free-form human prose",
+        ]
+    )
+
+    assert exit_code == 0
+    response = load_human_response(task_dir)
+    assert response is not None
+    assert response.message == "free-form human prose"
+
+
+def _save_response(
+    tmp_path: Path,
+    pending_request_id: str,
+    task_id: str,
+    message: str,
+    *,
+    created_at: str,
+) -> None:
+    save_human_response(
+        HumanResponse(
+            schema_version=1,
+            request_id=pending_request_id,
+            task_id=task_id,
+            message=message,
+            created_at=created_at,
+        ),
+        tmp_path,
+    )
+
+
+def test_typed_resolution_adopts_in_set_answer(tmp_path: Path) -> None:
+    pending = create_pending_for_stage(
+        task_id="task-1",
+        task_directory=tmp_path,
+        stage_number=1,
+        human_wait_minutes=15,
+        human_request=_typed_request(),
+        now_fn=lambda: _NOW,
+    )
+    _save_response(
+        tmp_path,
+        pending.request_id,
+        "task-1",
+        "async",
+        created_at="2026-08-25T10:02:00+00:00",
+    )
+
+    resolution = resolve_pending_input(
+        task_directory=tmp_path,
+        pending=pending,
+        now_fn=lambda: "2026-08-25T10:05:00+00:00",
+    )
+
+    assert resolution is not None
+    assert resolution.resolution == "async"
+    assert resolution.source == "human"
+
+
+def test_typed_resolution_rejects_out_of_set_response(tmp_path: Path) -> None:
+    """纵深防御：response 文件经其他途径写入集外文本时不得采纳。"""
+    pending = create_pending_for_stage(
+        task_id="task-1",
+        task_directory=tmp_path,
+        stage_number=1,
+        human_wait_minutes=15,
+        human_request=_typed_request(),
+        now_fn=lambda: _NOW,
+    )
+    _save_response(
+        tmp_path,
+        pending.request_id,
+        "task-1",
+        "free text outside the closed set",
+        created_at="2026-08-25T10:02:00+00:00",
+    )
+
+    # deadline 前：集外回答被清理，继续等待。
+    resolution = resolve_pending_input(
+        task_directory=tmp_path,
+        pending=pending,
+        now_fn=lambda: "2026-08-25T10:05:00+00:00",
+    )
+    assert resolution is None
+    assert load_human_response(tmp_path) is None
+
+    # deadline 后：应用登记的兜底选项 id。
+    resolution = resolve_pending_input(
+        task_directory=tmp_path,
+        pending=pending,
+        now_fn=lambda: "2026-08-25T10:20:00+00:00",
+    )
+    assert resolution is not None
+    assert resolution.resolution == "sync"
+    assert resolution.source == "fallback"
+
+
+def test_typed_deadline_applies_fallback_option_id(tmp_path: Path) -> None:
+    pending = create_pending_for_stage(
+        task_id="task-1",
+        task_directory=tmp_path,
+        stage_number=1,
+        human_wait_minutes=15,
+        human_request=_typed_request(),
+        now_fn=lambda: _NOW,
+    )
+
+    resolution = resolve_pending_input(
+        task_directory=tmp_path,
+        pending=pending,
+        now_fn=lambda: "2026-08-25T10:15:00+00:00",
+    )
+
+    assert resolution is not None
+    assert resolution.resolution == "sync"
+    assert resolution.source == "fallback"
+    assert resolution.question == pending.question
+    assert resolution.input_type == "stage_decision"
+
+
+def test_legacy_deadline_still_applies_free_text_fallback(
+    tmp_path: Path,
+) -> None:
+    pending = create_pending_for_stage(
+        task_id="task-1",
+        task_directory=tmp_path,
+        stage_number=1,
+        human_wait_minutes=15,
+        human_request=_legacy_request(),
+        now_fn=lambda: _NOW,
+    )
+
+    resolution = resolve_pending_input(
+        task_directory=tmp_path,
+        pending=pending,
+        now_fn=lambda: "2026-08-25T10:15:00+00:00",
+    )
+
+    assert resolution is not None
+    assert resolution.resolution == "f"
+    assert resolution.source == "fallback"

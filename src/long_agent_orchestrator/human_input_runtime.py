@@ -513,6 +513,23 @@ def resolve_pending_input(
                 release_human_input_lock(lock_fd2)
             response = None
 
+    # 封闭集答案约束（2.4 Step C，D2 裁决）：typed 决策只采纳恰好命名
+    # 一个选项 id 的回答。闭合选项集是权威证明，集外文本不可采纳；
+    # 与过期回答同等处理——清理并继续等待（deadline 到期则兜底）。
+    # 正常提交路径（autonomous-answer）已在提交点拒绝集外回答，此处是
+    # 决议缝的纵深防御（response 文件可能经其他途径写入）。
+    if response is not None and pending.typed_decision is not None:
+        valid_ids = frozenset(
+            option.id for option in pending.typed_decision.options
+        )
+        if response.message not in valid_ids:
+            lock_fd2 = acquire_human_input_lock(task_directory)
+            try:
+                clear_human_response(task_directory)
+            finally:
+                release_human_input_lock(lock_fd2)
+            response = None
+
     if response is not None:
         # 采用人工回答
         return HumanResolution(
@@ -536,7 +553,15 @@ def resolve_pending_input(
     if pending.deadline is not None:
         deadline_dt = _require_aware_iso(pending.deadline, label="pending.deadline")
         if now_dt >= deadline_dt:
-            # deadline 已到期 → fallback
+            # deadline 已到期 → fallback。typed 决策显式应用创建时
+            # 登记的兜底选项 id（2.4 Step C，D2 裁决：兜底是闭合集的
+            # 成员，与任一回答同等可证）；旧形态应用模型写的自由文本。
+            if pending.typed_decision is not None:
+                fallback_resolution = (
+                    pending.typed_decision.fallback_option_id
+                )
+            else:
+                fallback_resolution = pending.fallback
             return HumanResolution(
                 schema_version=_RESOLUTION_SCHEMA_VERSION,
                 task_id=pending.task_id,
@@ -544,7 +569,7 @@ def resolve_pending_input(
                 question=pending.question,
                 recommendation=pending.recommendation,
                 fallback=pending.fallback,
-                resolution=pending.fallback,
+                resolution=fallback_resolution,
                 source="fallback",
                 resolved_at=now_str,
                 input_type=pending.input_type,

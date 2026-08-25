@@ -4887,6 +4887,20 @@ def _run_autonomous_answer(
                 "No pending human input for this task. The task is not waiting for a decision."
             )
 
+        # 封闭集答案约束（2.4 Step C，D2 裁决）：typed 决策的回答必须
+        # 恰好命名一个选项 id。闭合选项集是"所有答案保持用户自有语义"
+        # 的权威证明，集外自由文本不可采纳；在提交点即时拒绝，让操作者
+        # 当场看到合法选项。
+        typed = pending.typed_decision
+        if typed is not None:
+            valid_ids = tuple(option.id for option in typed.options)
+            if message not in valid_ids:
+                raise ValueError(
+                    "This decision only accepts one of its closed option "
+                    f"ids: {', '.join(valid_ids)}. "
+                    f"Got {message!r}."
+                )
+
         # 检查是否已有未消费 response
         existing_response = load_human_response(task_directory)
         overwrite = existing_response is not None
