@@ -67,6 +67,11 @@ DEFAULT_MAX_AUDIT_REPAIR_ROUNDS = 3
 
 SCHEMA_VERSION = 1
 
+# v2 权威持久格式版本号（形状冻结于 autonomous_state_v2.py）。此处
+# 不顶层导入该模块——它反向依赖本模块，顶层导入会成环；读门在函数内
+# 局部导入（2.2 步骤 B）。
+_V2_SCHEMA_VERSION = 2
+
 TASK_COMPLETE_MARKER = "<LONG_AGENT_TASK_COMPLETE>"
 STAGE_COMPLETE_MARKER = "<LONG_AGENT_STAGE_COMPLETE>"
 
@@ -295,6 +300,14 @@ def load_autonomous_state(
 ) -> AutonomousState | None:
     """从磁盘读取自主任务状态。文件不存在时返回 None。
 
+    双格式读门（D5，2.2 步骤 B）：
+
+    - ``schema_version == 1``（含缺省的旧档案）按 v1 读取，行为逐字节
+      不变——旧档案/旧 checkpoint 零迁移（boundary §6 规则一）；
+    - ``schema_version == 2`` 经 ``AutonomousStateV2`` 边界验证
+      （跨字段不变量，fail-closed）后还原为当前内存模型；
+    - 未知版本号拒绝读取（fail-closed），绝不静默按旧形状解释。
+
     向后兼容：旧 autonomous-state.json 缺少新字段时仍能正常读取。
     """
     path = _state_file_path(task_directory)
@@ -304,6 +317,23 @@ def load_autonomous_state(
 
     text = path.read_text(encoding="utf-8")
     data = json.loads(text)
+
+    schema_version = data.get("schema_version", SCHEMA_VERSION)
+
+    if schema_version == _V2_SCHEMA_VERSION:
+        # 局部导入：autonomous_state_v2 反向依赖本模块，顶层导入会成环。
+        from long_agent_orchestrator.autonomous_state_v2 import (
+            AutonomousStateV2,
+            state_from_v2,
+        )
+
+        return state_from_v2(AutonomousStateV2.model_validate(data))
+
+    if schema_version != SCHEMA_VERSION:
+        raise ValueError(
+            "unknown autonomous state schema_version: "
+            f"{schema_version!r}"
+        )
 
     # 向后兼容：补全新字段默认值
     if "last_decision_source" not in data:

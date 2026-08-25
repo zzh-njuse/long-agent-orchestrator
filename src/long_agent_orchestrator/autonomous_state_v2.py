@@ -317,39 +317,19 @@ class AutonomousStateV2(BaseModel):
     schema_version: Literal[2] = V2_SCHEMA_VERSION
     identity: TaskIdentityBlock
     lifecycle: LifecycleState
-    escalation: HumanRequiredEscalationRecord = Field(
-        default_factory=HumanRequiredEscalationRecord,
-    )
-    invocation: InvocationAccountingBlock = Field(
-        default_factory=InvocationAccountingBlock,
-    )
-    handoff: StageHandoffBlock = Field(
-        default_factory=StageHandoffBlock,
-    )
-    failure: FailureRecordBlock = Field(
-        default_factory=FailureRecordBlock,
-    )
-    human_decision: HumanDecisionBlock = Field(
-        default_factory=HumanDecisionBlock,
-    )
-    bounded_autonomy: BoundedAutonomyBlock = Field(
-        default_factory=BoundedAutonomyBlock,
-    )
-    recovery: RecoveryBlock = Field(
-        default_factory=RecoveryBlock,
-    )
-    plan: PlanRuntimeBlock = Field(
-        default_factory=PlanRuntimeBlock,
-    )
-    context_guard: ContextGuardBlock = Field(
-        default_factory=ContextGuardBlock,
-    )
-    progress: ProgressMonitorBlock = Field(
-        default_factory=ProgressMonitorBlock,
-    )
-    environment: EnvironmentCapabilityBlock = Field(
-        default_factory=EnvironmentCapabilityBlock,
-    )
+    # 所有块均为必需：v2 文件只出自本系统的写门（总是完整写出），
+    # 缺块即损坏，边界验证 fail-closed。
+    escalation: HumanRequiredEscalationRecord
+    invocation: InvocationAccountingBlock
+    handoff: StageHandoffBlock
+    failure: FailureRecordBlock
+    human_decision: HumanDecisionBlock
+    bounded_autonomy: BoundedAutonomyBlock
+    recovery: RecoveryBlock
+    plan: PlanRuntimeBlock
+    context_guard: ContextGuardBlock
+    progress: ProgressMonitorBlock
+    environment: EnvironmentCapabilityBlock
     updated_at: str
 
     @model_validator(mode="after")
