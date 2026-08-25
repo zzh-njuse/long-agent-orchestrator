@@ -39,14 +39,20 @@ Status: ACTIVE — 本文档是后续所有缺口决策与实施的唯一跟踪�
 无法使用 WSL venv（`.venv/lib64` 符号链接导致失败）；WSL 非登录 shell 的
 PATH 没有 `uv`。正确调用：
 
-    wsl -d Ubuntu-22.04 -- bash -lc "cd /home/agent/projects/long-agent-orchestrator && uv run pytest -q"
+    MSYS_NO_PATHCONV=1 wsl -d Ubuntu-22.04 -- bash -lc "cd /home/agent/projects/long-agent-orchestrator && uv run pytest -q"
 
 ruff / mypy 同理（替换 `uv run` 后的命令）。
+
+`MSYS_NO_PATHCONV=1` 是必需的（2026-08-25 发现）：当 Windows 侧工作目录
+位于映射了 WSL 文件树的盘符（如把 `/home/...` 映射为 `Z:\home\...` 的
+Z:）时，Git Bash/MSYS 的参数路径转换会把命令串里的 POSIX 路径改写成
+`Z:\...`，WSL 无法翻译，`cd` 静默失败、整个调用落到错误目录（表现为
+`uv: Failed to spawn` / 找不到 `.venv`）。
 
 **Git：** 经 UNC 路径操作需 safe.directory 全局配置（已添加
 `%(prefix)///wsl.localhost/Ubuntu-22.04/home/agent/projects/long-agent-orchestrator`）。
 
-**收集基线：** 2390 tests（2026-08-25，0.1 后）；基线 1905b93 为 2386。
+**收集基线：** 2402 tests（2026-08-25，2.1-B 后）；0.1 后 2390；基线 1905b93 为 2386。
 
 **2757 差异结论：** 主账本 Phase H 的 "2757 full tests / mypy 152 source
 files" 是当时工作区的实测值。该工作区包含 11 个未跟踪候选源码模块
@@ -82,7 +88,7 @@ shadow_policy、control_context_resolver、human_decisions）与 11 个对应
 
 | # | 事项 | 依赖 | Status | 备注 |
 |---|---|---|---|---|
-| 2.1 | **缺口四**：信号归一化接线（按 D1 定案）——(1) 补 producer（verification.py:1252 process_error、诊断升级的 development_blocked）；(2) 分类器快照读 provenance；(3) `RecoveryPolicyContext` 接入 failure-class，`decide_recovery_policy` 按类分支（UNKNOWN/歧义/weak 回退现行为）；(4) 定位/解释消费：恢复状态报告、HUMAN_REQUIRED detail、修复上下文 | D1 decided | pending | provenance 现状只写不读；路由等价回归测试为验收门槛 |
+| 2.1 | **缺口四**：信号归一化接线（按 D1 定案），四步走：**A** 补 producer（诊断升级 development_blocked 挂 provenance）；**B** 分类器快照读 provenance（按冻结契约窄化歧义标量）；**C** `RecoveryPolicyContext` 接入 failure-class，`decide_recovery_policy` 按类分支（UNKNOWN/歧义/weak 回退现行为）；**D** 定位/解释消费：恢复状态报告、HUMAN_REQUIRED detail、修复上下文 | D1 decided | in progress（A done d067b96；B done 待提交；C/D pending） | A：裸奔 producer 仅两处诊断升级路径（N6 范围修正，原 verification.py:1252 不在视野）。B：`_PROVENANCE_RULES` 四对窄化（3×CONTROL_PLANE、1×ENVIRONMENT），耗尽/未决归因三对只挂证据不窄化（绝不指向 PRODUCT_DEFECT），信号种类不匹配即忽略（fail closed）；契约表写入 failure-classification-map.md §3.6，exact-set 测试钉死；2402 passed。C 前置：class→route 映射表须先呈用户批准 |
 | 2.2 | **缺口六**：v2 discriminated union 冻结 + 分阶段迁移（v1 loader→内存迁移→v2 writer→消费者切换→invariant tests→删平铺读取） | D1+D2+D3 形状 | pending | 消费面约 20 文件 35+ 处；遵守 boundary 文档 §6 迁移规则 |
 | 2.3 | **缺口五**：接入受约束语义诊断器（产品错/验证器错判定） | 无 | pending | 诊断器不得持有路由权；可随时插队 |
 | 2.4 | **缺口二**：Phase G timeout 归一化（15→约30 分钟） | D2 落地 | pending | `phase_g_timeout_eligible` 门已就位 |
@@ -214,3 +220,5 @@ Status: 已收编入 P3
 | 2026-08-25 | 0.2 完成：N2 全部 7 项文档漂移回填（8 文件），每条先机械核实代码/git 证据再写入；发现并覆盖第三份平行待完成清单（requirement-state-and-evidence.md §37）；langgraph 验收清单全部勾选并附证据（18db73a/tag/origin 核实）。门槛：2390 passed、ruff/mypy 全过、diff --check OK，零回归。已提交（27b1082）。 |
 | 2026-08-25 | 0.3 完成：环境交接备注写入 §1.1（WSL 登录 shell 测试调用、safe.directory、收集基线）；2757 vs 2386 差异查明（N5：11 个未跟踪候选模块及其测试删除所致，非回归），主账本按历史快照保留。P0 全部完成。 |
 | 2026-08-25 | **D1 定案**（用户拍板）：分类保持描述性、无转换权威；但作为 `decide_recovery_policy` 的路由输入按类分支，统一"定位与恢复"；UNKNOWN/歧义/weak 回退现行为。构成 recovery_policy.py 前言的显式行为变更批准。下一步：2.1 实施计划。 |
+| 2026-08-25 | 2.1-A 完成：两处诊断升级 development_blocked 硬停挂上 `FailureSignalProvenance`（diagnosis_exhausted / diagnosis_history_invalid），升级 helper 增加可选 provenance 参数，escalation 测试钉住持久化内容；N6 范围修正登记。门槛全过，已提交（d067b96）。 |
+| 2026-08-25 | 2.1-B 完成：分类器消费 provenance——快照新增 3 个投影字段（`from_mapping` 兼容 dict/model 两种 dump 形态）、新信号名 `failure_signal_provenance`、`_PROVENANCE_RULES` 冻结契约表（4 对窄化：3×CONTROL_PLANE、1×ENVIRONMENT；耗尽/未决归因 3 对只挂证据，绝不 PRODUCT_DEFECT）、`development_blocked` 升级与 `process_error`（含 error:<kind> 组合）两条窄化路径、信号种类不匹配忽略（fail closed）、冲突信号仍回退 UNKNOWN；cli `_status_failure_snapshot` 投影 provenance；契约表写入 failure-classification-map.md §3.6 并更新 §3.1/§3.3；新增 12 测试（含 exact-set 钉死契约表）。2402 passed、ruff/mypy 全过。另登记环境修正：Windows cwd 在 Z:（WSL 树映射盘）时需 `MSYS_NO_PATHCONV=1` 防参数路径改写。 |

@@ -972,6 +972,7 @@ def _status_failure_snapshot(
                 if "rejected" in human_statuses:
                     human_verification_status = "rejected"
 
+    provenance = state.failure_signal_provenance
     return FailureSignalSnapshot(
         failure_kind=state.failure_kind,
         last_stage_result=state.last_stage_result,
@@ -984,6 +985,15 @@ def _status_failure_snapshot(
         human_verification_status=human_verification_status,
         verification_artifact_error=verification_artifact_error,
         requirement_state_artifact_error=requirement_state_artifact_error,
+        failure_provenance_signal=(
+            provenance.signal if provenance is not None else None
+        ),
+        failure_provenance_producer_domain=(
+            provenance.producer_domain if provenance is not None else None
+        ),
+        failure_provenance_cause=(
+            provenance.cause if provenance is not None else None
+        ),
     )
 
 

@@ -195,7 +195,7 @@ so its value space is broader than any single literal set.
 | --- | --- | --- |
 | `rate_limited`, `api_error`, quota / subscription / account-status kinds | ENVIRONMENT_FAILURE | Transient-retry policy already treats most of these as retryable. |
 | `timeout`, `idle_timeout`, `model_progress_timeout`, `tool_execution_timeout` | UNKNOWN_FAILURE | **AMBIGUOUS** without typed producer/cause provenance. A harness/environment timeout, product hang, and verifier timeout require different routes. |
-| `process_error`, spawn/setup failures | UNKNOWN_FAILURE | **AMBIGUOUS** — cause may be control-plane, environment, repository/git, review, or model subprocess. Phase A records unknown + ambiguity; Phase B producer provenance may justify a narrower class. |
+| `process_error`, spawn/setup failures | UNKNOWN_FAILURE | **AMBIGUOUS** — cause may be control-plane, environment, repository/git, review, or model subprocess. Phase B producer provenance narrows it only for the contract-mapped pairs in §3.6; every other record leaves it UNKNOWN_FAILURE + ambiguous. |
 | `permission_denied` | UNKNOWN_FAILURE | **AMBIGUOUS** without producer provenance. A verification-definition policy refusal is infrastructure; an external credential/policy denial is environment. |
 | `invalid_json`, `unknown` | UNKNOWN_FAILURE | Model-output contract violations; attribution between CONTROL_PLANE and environment is not derivable from the kind alone. |
 | `plan_invalid`, `plan_incomplete`, `plan_blocked`, `plan_revision_invalid`, `plan_revision_resolution_invalid`, `requirement_revision_invalid` | CONTROL_PLANE_FAILURE | Structural/contract validation failures of orchestration artifacts. |
@@ -233,7 +233,7 @@ history, so each maps to the class whose escalation it terminates:
 | `repair_limit_reached` | PRODUCT_DEFECT | Repair-round budget exhausted. |
 | `audit_protocol_failed` | AUDIT_PROTOCOL_FAILURE | Protocol budget/corrections exhausted. |
 | `verification_environment_unavailable` | ENVIRONMENT_FAILURE | Durable unavailability of the verification environment. |
-| `development_blocked` | UNKNOWN_FAILURE | **AMBIGUOUS — multiple meanings.** At least four senses coexist: (a) stage-local Development attempt exhaustion; (b) Development-side repair-planning/protocol failure; (c) an external blocker; (d) the macro-state that opens human PLAN Revision. Phase A records unknown + ambiguity without routing. Phase B must add typed producer provenance and keep legacy records loadable. |
+| `development_blocked` | UNKNOWN_FAILURE | **AMBIGUOUS — multiple meanings.** At least four senses coexist: (a) stage-local Development attempt exhaustion; (b) Development-side repair-planning/protocol failure; (c) an external blocker; (d) the macro-state that opens human PLAN Revision. Phase B typed producer provenance distinguishes the senses per §3.6; records without provenance remain UNKNOWN_FAILURE + ambiguous and legacy records stay loadable. |
 | `requirement_revision_required` | — (authorization request) | Requirement-source drift is an authority/consistency event, not an execution failure. It is a hard stop requiring explicit human authorization and has no timeout. |
 | `human_decision_required` | — (reserved) | Defined in the legacy reason taxonomy with no production writer. It must not be activated as a `human_required` hard-stop shortcut for timeout-able decisions. |
 
@@ -276,11 +276,30 @@ The invocation control plane also persists `last_call_failure_kind` and
 for example, a computed `context_limit` even when the provider terminal reason is
 `api_error`; it does not alter transient-retry classification or counts.
 
-These fields are descriptive only. The legacy router, recovery eligibility,
+These fields are descriptive only: they grant no routing, retry, or budget
+authority. The observation-only failure classifier consumes provenance to
+narrow the two ambiguous scalars (`development_blocked`, `process_error`)
+exactly per the frozen table below; the legacy router, recovery eligibility,
 Development commencement, Operator Intervention epochs, Audit windows, and
 budget accounting do not consume them. Missing provenance therefore remains
-`UNKNOWN_FAILURE + ambiguous`; this phase does not infer facts from error/detail
-text or retroactively rewrite history.
+`UNKNOWN_FAILURE + ambiguous`; the classifier never infers facts from
+error/detail text or retroactively rewrites history.
+
+Provenance refinement contract (classifier-only, authority-free):
+
+| `producer_domain:cause` | Signal | Refinement |
+| --- | --- | --- |
+| `verification_failure_diagnosis:diagnosis_history_invalid` | `development_blocked` | → CONTROL_PLANE_FAILURE (corrupted durable diagnosis history) |
+| `repair_planning:repair_planning_protocol_invalid` | `development_blocked` | → CONTROL_PLANE_FAILURE (invalid structured output at a contract seam) |
+| `stage_outcome_resolver:outcome_resolution_exception` | `process_error` | → CONTROL_PLANE_FAILURE (Controller cannot resolve a produced outcome) |
+| `model_subprocess:runner_reported_process_error` | `process_error` | → ENVIRONMENT_FAILURE (external execution-environment process failure) |
+| `stage_attempt_budget:stage_attempt_exhausted` | `development_blocked` | no refinement — attempt exhaustion routes to Human Resolution per §4, never PRODUCT_DEFECT |
+| `verification_failure_diagnosis:diagnosis_exhausted` | `development_blocked` | no refinement — unresolved attribution remains UNKNOWN |
+| `autonomous_invocation:invocation_exception` | `process_error` | no refinement — unresolved attribution remains UNKNOWN |
+
+A record whose signal kind does not match the ambiguous scalar it accompanies
+is ignored fail-closed. Non-refining records are still surfaced as grounding
+signals so the classification carries the facts that grounded it.
 
 The Phase B retry-set audit found only the existing CLI verification identity
 alias safe to share. Continuous-loop auto-development is intentionally a strict
