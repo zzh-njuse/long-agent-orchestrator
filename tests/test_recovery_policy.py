@@ -217,6 +217,11 @@ def test_untyped_legacy_branches_do_not_invent_a_recovery_route(
     stage_attempt_retry_pending: bool,
     expected_next_action: str,
 ) -> None:
+    """Without any classification facts the branches stay byte-identical legacy.
+
+    The contexts below carry no failure classification (the exact pre-C2
+    shape); the migration gate must not fire and no route may be invented.
+    """
     decision = evaluate_recovery_policy(
         RecoveryPolicyContext(
             status="running",
@@ -512,22 +517,30 @@ def test_failure_class_route_map_is_the_frozen_contract() -> None:
     assert {route for route, _ in mapping.values()} <= set(RECOVERY_ROUTE_VALUES)
 
 
-def test_classification_projection_changes_no_decision_output() -> None:
-    """The 2026-08-25 ruling: ambiguous branches stay legacy for now."""
+def test_c2_migrations_name_routes_without_changing_next_action() -> None:
+    """The 2026-08-25 per-branch rulings for the compatibility branches."""
 
-    # Ambiguous recovery compatibility keeps no route even when the state
-    # additionally carries a deterministic classification.
-    with_classification = decide_recovery_policy(
-        _StateStub(status="running", last_stage_result="no_marker"),
+    # Branch 1 (PENDING_STAGE_RETRY_COMPATIBILITY): today's live fire —
+    # retry pending plus a deterministic ENVIRONMENT_FAILURE (api_error)
+    # names the retry route; the action is the exact historical rerun.
+    pending_retry = decide_recovery_policy(
+        _StateStub(
+            status="running",
+            last_stage_result=None,
+            stage_attempt_retry_pending=True,
+            failure_kind="api_error",
+        ),
         stages_started=0,
         max_stages=3,
     )
-    assert with_classification.next_action == "run_recovery"
-    assert with_classification.recovery_route is None
-    assert with_classification.basis == "LEGACY_COMPATIBILITY"
+    assert pending_retry.next_action == "run_development_stage"
+    assert pending_retry.recovery_route == "RETRY_CURRENT_EXECUTION"
+    assert pending_retry.route_authority == "CONTROLLER"
+    assert pending_retry.basis == "TYPED_POLICY"
+    assert pending_retry.reason == "PENDING_STAGE_RETRY_COMPATIBILITY"
 
-    # Unhandled state stays legacy even under a deterministic
-    # CONTROL_PLANE_FAILURE classification.
+    # Branch 3 (UNHANDLED_STATE): a deterministic CONTROL_PLANE_FAILURE
+    # names the fail-closed human route; the hard stop action is unchanged.
     unhandled_control_plane = decide_recovery_policy(
         _StateStub(
             status="running",
@@ -539,21 +552,182 @@ def test_classification_projection_changes_no_decision_output() -> None:
         max_stages=3,
     )
     assert unhandled_control_plane.next_action == "stop_unhandled"
-    assert unhandled_control_plane.recovery_route is None
-    assert unhandled_control_plane.basis == "LEGACY_COMPATIBILITY"
+    assert unhandled_control_plane.recovery_route == "HUMAN_RESOLUTION"
+    assert unhandled_control_plane.route_authority == "HUMAN_REQUIRED"
+    assert unhandled_control_plane.basis == "TYPED_POLICY"
+    assert unhandled_control_plane.reason == "UNHANDLED_STATE"
 
-    # Pending same-stage retry compatibility stays legacy even under a
-    # deterministic classification.
-    pending_retry = decide_recovery_policy(
+
+@pytest.mark.parametrize("last_stage_result", ("no_marker", "structured_finalizer_invalid"))
+@pytest.mark.parametrize("failure_kind", (None, "api_error"))
+def test_ambiguous_recovery_wiring_is_dormant_today(
+    last_stage_result: str,
+    failure_kind: str | None,
+) -> None:
+    """Branch 2 wiring cannot fire: reachable results classify UNKNOWN.
+
+    A deterministic failure_kind alongside the ambiguous result conflicts
+    back to UNKNOWN_FAILURE, so the legacy fallback is what fires.
+    """
+
+    decision = decide_recovery_policy(
         _StateStub(
             status="running",
-            last_stage_result="unhandled_result",
-            stage_attempt_retry_pending=True,
-            failure_kind="api_error",
+            last_stage_result=last_stage_result,
+            failure_kind=failure_kind,
         ),
         stages_started=0,
         max_stages=3,
     )
-    assert pending_retry.next_action == "run_development_stage"
-    assert pending_retry.recovery_route is None
-    assert pending_retry.basis == "LEGACY_COMPATIBILITY"
+
+    assert decision.next_action == "run_recovery"
+    assert decision.recovery_route is None
+    assert decision.basis == "LEGACY_COMPATIBILITY"
+    assert decision.reason == "AMBIGUOUS_RECOVERY_COMPATIBILITY"
+
+
+_COMPATIBILITY_BRANCH_SHAPES: dict[str, dict[str, object]] = {
+    "PENDING_STAGE_RETRY_COMPATIBILITY": {
+        "stage_attempt_retry_pending": True,
+        "last_stage_result": "unhandled_result",
+    },
+    "AMBIGUOUS_RECOVERY_COMPATIBILITY": {
+        "stage_attempt_retry_pending": False,
+        "last_stage_result": "no_marker",
+    },
+    "UNHANDLED_STATE": {
+        "stage_attempt_retry_pending": False,
+        "last_stage_result": "unhandled_result",
+    },
+}
+
+_COMPATIBILITY_BRANCH_NEXT_ACTION = {
+    "PENDING_STAGE_RETRY_COMPATIBILITY": "run_development_stage",
+    "AMBIGUOUS_RECOVERY_COMPATIBILITY": "run_recovery",
+    "UNHANDLED_STATE": "stop_unhandled",
+}
+
+
+def _compatibility_branch_context(
+    *,
+    reason: str,
+    failure_class: str | None,
+    failure_confidence: str | None = "deterministic",
+    failure_ambiguous: bool = False,
+) -> RecoveryPolicyContext:
+    return RecoveryPolicyContext(
+        status="running",
+        plan_required=False,
+        handoff_ready=False,
+        stages_started=0,
+        max_stages=3,
+        failure_class=failure_class,
+        failure_confidence=failure_confidence,
+        failure_ambiguous=failure_ambiguous,
+        **_COMPATIBILITY_BRANCH_SHAPES[reason],  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "failure_class", "expected_route", "expected_authority"),
+    (
+        # Branch 1: the two retry-canonical classes migrate ...
+        (
+            "PENDING_STAGE_RETRY_COMPATIBILITY",
+            "VERIFICATION_FAILURE",
+            "RETRY_CURRENT_EXECUTION",
+            "CONTROLLER",
+        ),
+        (
+            "PENDING_STAGE_RETRY_COMPATIBILITY",
+            "ENVIRONMENT_FAILURE",
+            "RETRY_CURRENT_EXECUTION",
+            "CONTROLLER",
+        ),
+        # ... VERIFICATION_INFRASTRUCTURE deliberately stays legacy: its
+        # canonical VERIFICATION_REPAIR does not match the rerun action ...
+        ("PENDING_STAGE_RETRY_COMPATIBILITY", "VERIFICATION_INFRASTRUCTURE", None, "NONE"),
+        # ... and non-retry classes never enter the branch.
+        ("PENDING_STAGE_RETRY_COMPATIBILITY", "PRODUCT_DEFECT", None, "NONE"),
+        ("PENDING_STAGE_RETRY_COMPATIBILITY", "UNKNOWN_FAILURE", None, "NONE"),
+        # Branch 2: only ENVIRONMENT_FAILURE is wired.
+        (
+            "AMBIGUOUS_RECOVERY_COMPATIBILITY",
+            "ENVIRONMENT_FAILURE",
+            "RETRY_CURRENT_EXECUTION",
+            "CONTROLLER",
+        ),
+        ("AMBIGUOUS_RECOVERY_COMPATIBILITY", "VERIFICATION_FAILURE", None, "NONE"),
+        ("AMBIGUOUS_RECOVERY_COMPATIBILITY", "UNKNOWN_FAILURE", None, "NONE"),
+        # Branch 3: only CONTROL_PLANE_FAILURE matches the hard stop.
+        ("UNHANDLED_STATE", "CONTROL_PLANE_FAILURE", "HUMAN_RESOLUTION", "HUMAN_REQUIRED"),
+        ("UNHANDLED_STATE", "PRODUCT_DEFECT", None, "NONE"),
+        ("UNHANDLED_STATE", "VERIFICATION_FAILURE", None, "NONE"),
+        ("UNHANDLED_STATE", "UNKNOWN_FAILURE", None, "NONE"),
+    ),
+)
+def test_compatibility_migration_admits_only_approved_classes(
+    reason: str,
+    failure_class: str,
+    expected_route: str | None,
+    expected_authority: str,
+) -> None:
+    decision = evaluate_recovery_policy(
+        _compatibility_branch_context(reason=reason, failure_class=failure_class)
+    )
+
+    assert decision.next_action == _COMPATIBILITY_BRANCH_NEXT_ACTION[reason]
+    assert decision.reason == reason
+    assert decision.recovery_route == expected_route
+    assert decision.route_authority == expected_authority
+    assert decision.basis == (
+        "TYPED_POLICY" if expected_route is not None else "LEGACY_COMPATIBILITY"
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure_confidence", "failure_ambiguous"),
+    (
+        ("weak", False),
+        ("weak", True),
+        ("deterministic", True),
+        (None, False),
+    ),
+)
+def test_compatibility_migration_requires_deterministic_unambiguous(
+    failure_confidence: str | None,
+    failure_ambiguous: bool,
+) -> None:
+    for reason in _COMPATIBILITY_BRANCH_SHAPES:
+        decision = evaluate_recovery_policy(
+            _compatibility_branch_context(
+                reason=reason,
+                failure_class="ENVIRONMENT_FAILURE"
+                if reason != "UNHANDLED_STATE"
+                else "CONTROL_PLANE_FAILURE",
+                failure_confidence=failure_confidence,
+                failure_ambiguous=failure_ambiguous,
+            )
+        )
+
+        assert decision.next_action == _COMPATIBILITY_BRANCH_NEXT_ACTION[reason]
+        assert decision.recovery_route is None
+        assert decision.route_authority == "NONE"
+        assert decision.basis == "LEGACY_COMPATIBILITY"
+
+
+def test_compatibility_migration_keeps_byte_identical_output_without_classification() -> None:
+    """The classification-less fallback reproduces the pre-C2 decisions."""
+
+    for reason, expected_next_action in _COMPATIBILITY_BRANCH_NEXT_ACTION.items():
+        decision = evaluate_recovery_policy(
+            _compatibility_branch_context(reason=reason, failure_class=None)
+        )
+
+        assert decision == RecoveryPolicyDecision(
+            next_action=expected_next_action,
+            recovery_route=None,
+            route_authority="NONE",
+            basis="LEGACY_COMPATIBILITY",
+            reason=reason,
+        )

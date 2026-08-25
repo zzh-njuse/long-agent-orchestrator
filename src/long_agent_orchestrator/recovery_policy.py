@@ -6,18 +6,33 @@ granting a model, classifier, event, or free-form operator guidance any
 transition authority.
 
 Only branches whose current meaning is deterministic receive one of the six
-frozen recovery routes. Ambiguous legacy branches keep their exact historical
-``next_action`` under ``LEGACY_COMPATIBILITY`` and deliberately expose no
-semantic route. Later phases may migrate those branches only after adding the
-missing trusted facts and proving equivalence or explicitly approving a
-behavior change.
+frozen recovery routes. Every branch keeps its exact historical
+``next_action`` in every state; the routing precedence itself never changes.
 
 The context also carries the observation-only failure classification projected
 from Controller-owned state fields (no file I/O, no artifact facts), and the
 module records the frozen class-to-route contract in
-``FAILURE_CLASS_ROUTE_MAP``. Both are inputs to future route naming only:
-per the 2026-08-25 ruling the ambiguous legacy branches are deliberately NOT
-migrated yet, so no decision output changes here.
+``FAILURE_CLASS_ROUTE_MAP``. Per the 2026-08-25 per-branch rulings the three
+compatibility branches name a route only under a deterministic, non-ambiguous
+classification explicitly allowed for that branch:
+
+- ``PENDING_STAGE_RETRY_COMPATIBILITY`` names ``RETRY_CURRENT_EXECUTION`` for
+  ``VERIFICATION_FAILURE`` and ``ENVIRONMENT_FAILURE``.
+  ``VERIFICATION_INFRASTRUCTURE`` deliberately stays legacy: its canonical
+  route (``VERIFICATION_REPAIR``) does not match the branch's rerun-the-stage
+  action, so naming it would mislabel the action.
+- ``AMBIGUOUS_RECOVERY_COMPATIBILITY`` wires ``ENVIRONMENT_FAILURE`` to
+  ``RETRY_CURRENT_EXECUTION``. The wiring is dormant today: the branch's
+  reachable results (``no_marker``, ``structured_finalizer_invalid``)
+  classify as ``UNKNOWN_FAILURE``, so the legacy fallback is what fires.
+- ``UNHANDLED_STATE`` names ``HUMAN_RESOLUTION`` (``HUMAN_REQUIRED``) for
+  ``CONTROL_PLANE_FAILURE`` only, matching the recovery matrix's fail-closed
+  row; the action stays the hard stop.
+
+Every migration is projection-only: any classification that is absent, weak,
+ambiguous, or ``UNKNOWN_FAILURE`` keeps the byte-identical legacy output
+(``LEGACY_COMPATIBILITY``, no route), and the compatibility branch reasons
+still identify the branch even when a route is named.
 """
 
 from __future__ import annotations
@@ -131,8 +146,10 @@ class RecoveryPolicyContext:
     observation-only classification projected from Controller-owned state
     fields alone (no file I/O, no artifact facts). It may therefore be coarser
     than the status view's classification; coarser means the fallback keeps
-    current behavior. It grants no transition authority: ambiguous legacy
-    branches are not migrated yet and no decision output consumes it today.
+    current behavior. It grants no transition authority: the three
+    compatibility branches consume it only to name a semantic route and its
+    ownership; ``next_action`` stays the exact historical action in every
+    state, and budget/eligibility remain at their validator seams.
     """
 
     status: AutonomousStatus
@@ -149,12 +166,11 @@ class RecoveryPolicyContext:
 
 # Frozen class-to-route contract (recovery matrix, user-approved 2026-08-25).
 # The mapping is Controller-owned and may only name one of the six frozen
-# routes; budget and eligibility stay at their validator seams. It is recorded
-# now as the reference for future route naming, but the ambiguous legacy
-# branches are deliberately NOT migrated yet, so nothing consumes it today.
-# UNKNOWN_FAILURE maps to HUMAN_RESOLUTION fail-closed as the reference says;
-# the fallback rule (unknown/ambiguous keeps exact legacy behavior) prevents
-# it from ever firing through an ambiguous branch.
+# routes; budget and eligibility stay at their validator seams. The per-branch
+# migration gate below reads this map, restricted to each branch's approved
+# class subset (per-branch rulings, user-approved 2026-08-25). UNKNOWN_FAILURE
+# maps to HUMAN_RESOLUTION fail-closed as the reference says; no compatibility
+# branch admits UNKNOWN_FAILURE, so that row can never fire.
 FAILURE_CLASS_ROUTE_MAP: dict[FailureClass, tuple[RecoveryRoute, RecoveryRouteAuthority]] = {
     "PRODUCT_DEFECT": ("DEVELOPMENT_REPAIR", "CONTROLLER"),
     "VERIFICATION_INFRASTRUCTURE": ("VERIFICATION_REPAIR", "CONTROLLER"),
@@ -250,6 +266,51 @@ def build_recovery_policy_context(
     )
 
 
+# Per-branch migration gate (per-branch rulings, user-approved 2026-08-25).
+# Each compatibility branch admits only the classification classes whose
+# canonical route matches the branch's existing action:
+# - PENDING_STAGE_RETRY_COMPATIBILITY reruns the stage, so only the two
+#   retry-canonical classes migrate; VERIFICATION_INFRASTRUCTURE's canonical
+#   VERIFICATION_REPAIR does not match a rerun and stays legacy.
+# - AMBIGUOUS_RECOVERY_COMPATIBILITY runs bounded recovery whose historical
+#   meaning is transient retry, so only ENVIRONMENT_FAILURE is wired. The
+#   wiring is dormant today: the branch's reachable results (no_marker,
+#   structured_finalizer_invalid) classify UNKNOWN_FAILURE.
+# - UNHANDLED_STATE is the fail-closed hard stop; only CONTROL_PLANE_FAILURE
+#   matches HUMAN_RESOLUTION. Classes such as PRODUCT_DEFECT reaching the
+#   hard stop are semantically incompatible with it and stay legacy.
+_PENDING_RETRY_COMPATIBILITY_CLASSES: frozenset[FailureClass] = frozenset(
+    {"VERIFICATION_FAILURE", "ENVIRONMENT_FAILURE"}
+)
+_AMBIGUOUS_RECOVERY_COMPATIBILITY_CLASSES: frozenset[FailureClass] = frozenset(
+    {"ENVIRONMENT_FAILURE"}
+)
+_UNHANDLED_STATE_CLASSES: frozenset[FailureClass] = frozenset(
+    {"CONTROL_PLANE_FAILURE"}
+)
+
+
+def _typed_migration_route(
+    context: RecoveryPolicyContext,
+    allowed_classes: frozenset[FailureClass],
+) -> tuple[RecoveryRoute, RecoveryRouteAuthority] | None:
+    """Name the branch's frozen route under a trusted classification.
+
+    Returns ``None`` — and the branch keeps its byte-identical legacy output —
+    unless the classification is deterministic, non-ambiguous, and its class is
+    in the branch's approved subset.
+    """
+
+    if (
+        context.failure_confidence != "deterministic"
+        or context.failure_ambiguous
+        or context.failure_class is None
+        or context.failure_class not in allowed_classes
+    ):
+        return None
+    return FAILURE_CLASS_ROUTE_MAP[context.failure_class]
+
+
 def _decision(
     context: RecoveryPolicyContext,
     *,
@@ -321,6 +382,20 @@ def evaluate_recovery_policy(
                 route_authority="CONTROLLER",
             )
 
+        migration = _typed_migration_route(
+            context,
+            _PENDING_RETRY_COMPATIBILITY_CLASSES,
+        )
+        if migration is not None:
+            migration_route, migration_authority = migration
+            return _decision(
+                context,
+                next_action="run_development_stage",
+                basis="TYPED_POLICY",
+                reason="PENDING_STAGE_RETRY_COMPATIBILITY",
+                recovery_route=migration_route,
+                route_authority=migration_authority,
+            )
         return _decision(
             context,
             next_action="run_development_stage",
@@ -369,6 +444,20 @@ def evaluate_recovery_policy(
                 route_authority="CONTROLLER",
             )
 
+        migration = _typed_migration_route(
+            context,
+            _AMBIGUOUS_RECOVERY_COMPATIBILITY_CLASSES,
+        )
+        if migration is not None:
+            migration_route, migration_authority = migration
+            return _decision(
+                context,
+                next_action="run_recovery",
+                basis="TYPED_POLICY",
+                reason="AMBIGUOUS_RECOVERY_COMPATIBILITY",
+                recovery_route=migration_route,
+                route_authority=migration_authority,
+            )
         return _decision(
             context,
             next_action="run_recovery",
@@ -376,6 +465,20 @@ def evaluate_recovery_policy(
             reason="AMBIGUOUS_RECOVERY_COMPATIBILITY",
         )
 
+    migration = _typed_migration_route(
+        context,
+        _UNHANDLED_STATE_CLASSES,
+    )
+    if migration is not None:
+        migration_route, migration_authority = migration
+        return _decision(
+            context,
+            next_action="stop_unhandled",
+            basis="TYPED_POLICY",
+            reason="UNHANDLED_STATE",
+            recovery_route=migration_route,
+            route_authority=migration_authority,
+        )
     return _decision(
         context,
         next_action="stop_unhandled",
