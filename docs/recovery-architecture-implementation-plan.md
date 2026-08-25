@@ -185,8 +185,13 @@ evidence is bounded and excludes raw stdout/stderr.
 **CONTROLLER MAPPING.** `PRODUCT_DEFECT` maps only to Development Repair;
 `VERIFICATION_INFRASTRUCTURE` maps only to Verification Repair; unresolved
 attribution receives at most two diagnosis occurrences and then becomes Failure
-Escalation. The runtime safely records `UNRESOLVED` until a trusted semantic
-diagnostician is connected; it never guesses attribution from process output.
+Escalation. The runtime records `UNRESOLVED` whenever no semantic diagnostician
+is connected or the diagnostician fails closed; it never guesses attribution
+from process output. Since 2026-08-25 (architecture follow-up item 2.3, commit
+9ec0002) a trusted semantic diagnostician is connected: one bounded,
+mechanically read-only (Read/Glob/Grep only) invocation answering a closed
+attribution schema, fail-closed to `UNRESOLVED`; routing authority remains
+exclusively with the Controller mapping.
 
 **FILES.** `verification_failure_diagnosis.py` owns schema, persistence, fixed
 budget, and mapping. `autonomous_plan_runtime.py` binds executed failures and
@@ -290,7 +295,7 @@ source files), and `git diff --check` passed.
 | B | Additive producer/cause provenance, durable invocation cause, unhandled-stop raw facts, and retry-set semantic audit completed without changing authority. | `failure_provenance.py`, optional state fields, five trusted vNext producer families, invocation/graph integration; 198 focused and 2694 full tests; Ruff/mypy/diff checks pass. | Legacy records default to no provenance and remain conservative. Classic `TaskState` review/git/recovery `process_error` producers and ambiguous verification timeouts remain later migration seams. |
 | C | Typed Controller recovery projection and compatibility adapter centralize the old precedence without changing behavior. | `recovery_policy.py`, adapter, and equivalence tests; 22 policy, 50 focused, 219 architecture-sensitive, and 2716 full tests; Ruff/mypy/diff checks pass. | Only proven same-stage/finalizer recovery branches expose `RETRY_CURRENT_EXECUTION`; ambiguous branches retain the old action with no route. Broad Unified Event/shadow candidate remains unstaged. |
 | D | Fixed two-attempt Verification Infrastructure recovery implemented. | `verification_recovery.py`, runtime wiring, focused and full regression. | Only typed transient launcher failures qualify; legacy ambiguity gains no authority. |
-| E | Exact-result-bound Verification Failure diagnosis implemented. | `verification_failure_diagnosis.py`, runtime wiring; 133 architecture-sensitive tests. | Trusted semantic diagnostician remains a future extension; unresolved results escalate after two occurrences. |
+| E | Exact-result-bound Verification Failure diagnosis implemented. | `verification_failure_diagnosis.py`, runtime wiring; 133 architecture-sensitive tests. | Trusted semantic diagnostician connected as architecture follow-up item 2.3 (commit 9ec0002, 2026-08-25): bounded, read-only, fail-closed; unresolved results escalate after two occurrences. |
 | F | Human request semantics and no-timeout Requirement proposal implemented. | `human_request_semantics.py`, `human_authorization.py`; 201 architecture-sensitive and 2749 full tests. | Generic in-band Requirement apply/approval remains intentionally unavailable. |
 | G | Authority gate implemented; timeout normalization blocked. | `phase_g_timeout_eligible`; 66 focused/architecture-sensitive tests. | Legacy stage-decision objective preservation is unproven, so the 15-minute default remains unchanged. |
 | H | Complete advisory human recovery status implemented. | `human_recovery_status.py`, text/JSON CLI integration, golden/no-side-effect tests. | Recommendations remain non-authoritative; final validation recorded in the task report. |
@@ -376,9 +381,12 @@ runtime authority.
    timeout/setup signals, and old `stop_unhandled` records remain partially
    ambiguous. Backward compatibility requires conservative classification until
    typed provenance exists.
-4. Verification Failure diagnosis currently records `UNRESOLVED` unless a
-   trusted semantic diagnostician is supplied. The bounded Controller escalation
-   is complete; richer diagnosis is a future extension, not missing authority.
+4. Verification Failure diagnosis records `UNRESOLVED` when no semantic
+   diagnostician is connected or the diagnostician fails closed. A constrained
+   semantic diagnostician is connected (architecture follow-up item 2.3, commit
+   9ec0002): bounded, mechanically read-only, closed-schema, fail-closed. The
+   bounded Controller escalation is complete; diagnosis is evidence, never
+   routing authority.
 5. The Unified Event, event-ledger, ControlContext, hook, shadow-policy, and
    comparator candidate was evaluated after Phase H and then removed from the
    working tree (2026-08-24); only the Phase A-H authoritative artifacts
