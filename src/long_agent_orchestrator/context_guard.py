@@ -1,39 +1,82 @@
-"""External context-size guard based on shim request metrics.
+"""Provider-agnostic context-size guard.
 
-The NVIDIA shim writes one NDJSON record per outbound request.  This module
-observes only records appended after a Claude call starts, persists the latest
-request sizes for status reporting, and can ask the outer runner to rotate the
-session before a request grows beyond a configured hard limit.
+Two observation sources feed the same guard contract:
 
-It does not modify Claude Code prompts, tools, or internal context handling.
+1. ``UsageContextMonitor`` (default, provider-agnostic): fed live by the model
+   usage carried on Claude stream events (``assistant`` messages /
+   ``message_start`` events).  One API request's context size is
+   ``input_tokens + cache_read_input_tokens + cache_creation_input_tokens``
+   — exactly what the model saw for that request, as reported by the provider
+   itself.  No external shim is involved, so the signal is attributable to
+   this process by construction.
+2. ``ContextMetricsMonitor`` (opt-in, provider-specific): tails one NDJSON
+   request-metrics file written by an external shim (originally the NVIDIA
+   shim).  Request sizes are in bytes and carry no client identifier; this
+   source is only used when a metrics file is explicitly configured.
+
+Both sources observe only activity after a Claude call starts, persist the
+latest request sizes for status reporting, and can ask the outer runner to
+rotate the session before a request grows beyond a configured hard limit.
+
+The guard never modifies Claude Code prompts, tools, or internal context
+handling, and liveness never depends on it.
 """
 
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ContextGuardLevel = Literal["normal", "warning", "hard_limit"]
 
+# Approved 2026-08-26 (3.6 generalization): thresholds are percentages of a
+# configurable context window.  Defaults assume a 200k-token window:
+# warning = 70% (140k), hard = 85% (170k).  Industry reference points:
+# Codex auto-compaction fires at ~90-95% of the effective window; Claude
+# Code's internal compaction around 80-83%.  Our hard limit is the safety
+# net that rotates the session before either limit is reached.
+DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000
+DEFAULT_CONTEXT_WARNING_TOKENS = 140_000
+DEFAULT_CONTEXT_HARD_LIMIT_TOKENS = 170_000
+
 
 class ContextGuardObservation(BaseModel):
-    """Latest usable request metric observed after monitoring began."""
+    """Latest usable request metric observed after monitoring began.
+
+    Byte fields are populated by the file-tail source; token fields are
+    populated by the usage-based source.  Fields that do not apply to the
+    source stay at their defaults so consumers can branch on content.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     timestamp: str
     model: str | None = None
-    raw_body_bytes: int = Field(ge=0)
+    raw_body_bytes: int = Field(default=0, ge=0)
     messages_bytes: int = Field(default=0, ge=0)
     tools_bytes: int = Field(default=0, ge=0)
+    input_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+    total_context_tokens: int | None = None
     level: ContextGuardLevel = "normal"
 
 
 class ContextGuardConfig(BaseModel):
-    """Persistable context guard settings."""
+    """Persistable context guard settings.
+
+    ``metrics_file`` selects the observation source: when it is set, the
+    file-tail monitor reads request bytes from that file; when it is ``None``
+    the usage-based monitor consumes model usage from stream events and
+    applies the token thresholds.  An enabled guard therefore no longer
+    requires a metrics file.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -41,6 +84,15 @@ class ContextGuardConfig(BaseModel):
     metrics_file: str | None = None
     warning_bytes: int = Field(default=400_000, ge=1)
     hard_limit_bytes: int = Field(default=520_000, ge=1)
+    context_window_tokens: int = Field(
+        default=DEFAULT_CONTEXT_WINDOW_TOKENS, ge=1
+    )
+    warning_tokens: int = Field(
+        default=DEFAULT_CONTEXT_WARNING_TOKENS, ge=1
+    )
+    hard_limit_tokens: int = Field(
+        default=DEFAULT_CONTEXT_HARD_LIMIT_TOKENS, ge=1
+    )
     poll_seconds: float = Field(default=2.0, gt=0)
 
     @model_validator(mode="after")
@@ -49,11 +101,161 @@ class ContextGuardConfig(BaseModel):
             raise ValueError(
                 "context warning_bytes must be smaller than hard_limit_bytes"
             )
-        if self.enabled and not self.metrics_file:
+        if self.warning_tokens >= self.hard_limit_tokens:
             raise ValueError(
-                "context metrics_file is required when the guard is enabled"
+                "context warning_tokens must be smaller than hard_limit_tokens"
             )
         return self
+
+
+class ContextUsageSnapshot(BaseModel):
+    """One provider-reported usage record for a single API request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_tokens: int = Field(ge=0)
+    cache_read_input_tokens: int = Field(default=0, ge=0)
+    cache_creation_input_tokens: int = Field(default=0, ge=0)
+
+    @property
+    def total_context_tokens(self) -> int:
+        return (
+            self.input_tokens
+            + self.cache_read_input_tokens
+            + self.cache_creation_input_tokens
+        )
+
+
+def _coerce_usage_tokens(usage: Any) -> ContextUsageSnapshot | None:
+    """Build a snapshot from a provider usage dict, or ``None`` if unusable."""
+    if not isinstance(usage, dict):
+        return None
+    input_tokens = usage.get("input_tokens")
+    if not isinstance(input_tokens, int) or isinstance(input_tokens, bool):
+        return None
+    if input_tokens < 0:
+        return None
+
+    def _field(name: str) -> int:
+        value = usage.get(name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 0
+        return value if value >= 0 else 0
+
+    return ContextUsageSnapshot(
+        input_tokens=input_tokens,
+        cache_read_input_tokens=_field("cache_read_input_tokens"),
+        cache_creation_input_tokens=_field("cache_creation_input_tokens"),
+    )
+
+
+def extract_context_usage(event: Any) -> ContextUsageSnapshot | None:
+    """Extract per-request context usage from one stream-json event.
+
+    Only per-request usage shapes are accepted: an ``assistant`` message, a
+    wrapped ``stream_event`` carrying ``message_start``, or a flat
+    ``message_start``.  Cumulative ``result`` usage is deliberately rejected —
+    it sums every request of a run and is not a context size.  Any missing or
+    malformed usage returns ``None`` (fail-open: the guard simply has no
+    observation).
+    """
+    if not isinstance(event, dict):
+        return None
+
+    event_type = event.get("type")
+
+    if event_type == "assistant":
+        message = event.get("message")
+        if isinstance(message, dict):
+            return _coerce_usage_tokens(message.get("usage"))
+        return None
+
+    if event_type == "stream_event":
+        inner = event.get("event")
+        if isinstance(inner, dict) and inner.get("type") == "message_start":
+            message = inner.get("message")
+            if isinstance(message, dict):
+                return _coerce_usage_tokens(message.get("usage"))
+        return None
+
+    if event_type == "message_start":
+        message = event.get("message")
+        if isinstance(message, dict):
+            return _coerce_usage_tokens(message.get("usage"))
+        return None
+
+    return None
+
+
+class UsageContextMonitor:
+    """Context guard fed by provider usage observed on stream events.
+
+    Thread-safe: ``observe_usage`` is called from the stream-reader path and
+    ``poll`` from the process-monitor callback.  ``poll`` returns each new
+    snapshot exactly once, mirroring the file-tail monitor's semantics.
+    """
+
+    def __init__(
+        self,
+        config: ContextGuardConfig,
+        utc_now_iso: Callable[[], str] | None = None,
+    ) -> None:
+        self.config = config
+        self._utc_now_iso = utc_now_iso or (
+            lambda: datetime.now(UTC).isoformat()
+        )
+        self._lock = threading.Lock()
+        self._sequence = 0
+        self._served_sequence = 0
+        self._pending: (
+            tuple[ContextUsageSnapshot, str] | None
+        ) = None
+        self.latest: ContextGuardObservation | None = None
+
+    def observe_usage(self, event: Any) -> ContextUsageSnapshot | None:
+        """Feed one stream event; returns the snapshot when one was usable."""
+        snapshot = extract_context_usage(event)
+        if snapshot is None:
+            return None
+        with self._lock:
+            self._sequence += 1
+            self._pending = (snapshot, self._utc_now_iso())
+        return snapshot
+
+    def poll(self) -> ContextGuardObservation | None:
+        """Return the newest usage observation not yet served, or ``None``."""
+        if not self.config.enabled:
+            return None
+
+        with self._lock:
+            if self._pending is None or self._sequence == self._served_sequence:
+                return None
+            snapshot, timestamp = self._pending
+            self._served_sequence = self._sequence
+
+        total = snapshot.total_context_tokens
+        if total >= self.config.hard_limit_tokens:
+            level: ContextGuardLevel = "hard_limit"
+        elif total >= self.config.warning_tokens:
+            level = "warning"
+        else:
+            level = "normal"
+
+        observation = ContextGuardObservation(
+            timestamp=timestamp,
+            model=None,
+            input_tokens=snapshot.input_tokens,
+            cache_read_input_tokens=(
+                snapshot.cache_read_input_tokens
+            ),
+            cache_creation_input_tokens=(
+                snapshot.cache_creation_input_tokens
+            ),
+            total_context_tokens=total,
+            level=level,
+        )
+        self.latest = observation
+        return observation
 
 
 class ContextMetricsMonitor:
