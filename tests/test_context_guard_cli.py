@@ -123,6 +123,100 @@ fi
     assert invocation_counter.read_text(encoding="utf-8") == "2"
 
 
+def test_usage_source_stops_large_context_and_runs_fresh_finalizer(
+    tmp_path: Path,
+) -> None:
+    # 3.6 generalization: no metrics file → provider-agnostic usage source.
+    # The fake Claude emits one assistant usage event whose context tokens
+    # exceed the hard limit, then idles; the guard must stop the session
+    # and rotate to a fresh-session finalizer.
+    repository = tmp_path / "repository"
+    _initialize_repository(repository)
+
+    state_root = tmp_path / "state"
+    invocation_counter = tmp_path / "invocations.txt"
+
+    usage_event = json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "usage": {
+                    "input_tokens": 120,
+                    "cache_read_input_tokens": 60,
+                    "cache_creation_input_tokens": 10,
+                    "output_tokens": 5,
+                }
+            },
+        }
+    )
+
+    fake_claude = write_fake_script(
+        tmp_path / "fake-claude.sh",
+        f"""
+COUNT=0
+if [ -f "{invocation_counter}" ]; then
+  COUNT=$(cat "{invocation_counter}")
+fi
+COUNT=$((COUNT + 1))
+printf '%s' "$COUNT" > "{invocation_counter}"
+
+if [ "$COUNT" -eq 1 ]; then
+  printf '%s\\n' '{usage_event}'
+  sleep 30
+  exit 0
+fi
+
+{handoff_write_bash()}
+{stage_result_write_bash(outcome="stage_complete")}
+{claude_json_response(session_id="fresh-finalizer")}
+""",
+    )
+
+    exit_code = main(
+        [
+            "autonomous-start",
+            "--task-id",
+            "usage-guard-task",
+            "--state-root",
+            str(state_root),
+            "--repository",
+            str(repository),
+            "--description",
+            "Perform one test stage.",
+            "--claude-executable",
+            str(fake_claude),
+            "--context-guard",
+            "--context-window-tokens",
+            "300",
+            "--context-warning-tokens",
+            "120",
+            "--context-hard-limit-tokens",
+            "150",
+            "--context-poll-seconds",
+            "0.05",
+            "--max-stages",
+            "1",
+        ]
+    )
+
+    assert exit_code == 1
+    task_directory = _task_directory(state_root, "usage-guard-task")
+    state = load_autonomous_state(task_directory)
+    assert state is not None
+    assert state.status == "paused"
+    assert state.context_rotation_count == 1
+    assert state.context_guard_triggered_at is not None
+    assert state.context_metrics_file is None
+    assert state.latest_request_total_context_tokens == 190
+    assert state.latest_request_input_tokens == 120
+    assert state.latest_request_cache_read_input_tokens == 60
+    assert state.latest_request_cache_creation_input_tokens == 10
+    assert state.latest_request_body_bytes is None
+    assert state.context_guard_level == "hard_limit"
+    assert state.last_finalizer_session_id == "fresh-finalizer"
+    assert invocation_counter.read_text(encoding="utf-8") == "2"
+
+
 def test_resume_preserves_context_guard_settings_without_overrides(
     tmp_path: Path,
 ) -> None:
@@ -189,3 +283,6 @@ def test_resume_preserves_context_guard_settings_without_overrides(
     assert state.context_warning_bytes == 1234
     assert state.context_hard_limit_bytes == 2345
     assert state.context_poll_seconds == 0.25
+    assert state.context_window_tokens == 200_000
+    assert state.context_warning_tokens == 140_000
+    assert state.context_hard_limit_tokens == 170_000

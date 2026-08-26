@@ -43,6 +43,9 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedRunResult,
 )
+from long_agent_orchestrator.context_guard import (
+    UsageContextMonitor,
+)
 from long_agent_orchestrator.progress_monitor import (
     RuntimeProgressState,
 )
@@ -371,6 +374,12 @@ class AutonomousInvocationService:
 
             progress.observe_stream_event(event)
 
+            # Provider-agnostic context-size signal (3.6 generalization):
+            # feed per-request model usage to the usage-based monitor.
+            # Unusable events are ignored; liveness never depends on this.
+            if isinstance(context_monitor, UsageContextMonitor):
+                context_monitor.observe_usage(event)
+
             lifecycle_changed = (
                 progress.active_actor != previous_actor
                 or len(progress.active_tool_ids)
@@ -401,17 +410,33 @@ class AutonomousInvocationService:
                 state.latest_request_model = (
                     observation.model
                 )
-                state.latest_request_body_bytes = (
-                    observation
-                    .raw_body_bytes
-                )
-                state.latest_request_messages_bytes = (
-                    observation
-                    .messages_bytes
-                )
-                state.latest_request_tools_bytes = (
-                    observation.tools_bytes
-                )
+                if observation.total_context_tokens is not None:
+                    # Usage-based (provider-agnostic) source: token telemetry.
+                    state.latest_request_input_tokens = (
+                        observation.input_tokens
+                    )
+                    state.latest_request_cache_read_input_tokens = (
+                        observation.cache_read_input_tokens
+                    )
+                    state.latest_request_cache_creation_input_tokens = (
+                        observation.cache_creation_input_tokens
+                    )
+                    state.latest_request_total_context_tokens = (
+                        observation.total_context_tokens
+                    )
+                else:
+                    # Shim file-tail source: byte telemetry.
+                    state.latest_request_body_bytes = (
+                        observation
+                        .raw_body_bytes
+                    )
+                    state.latest_request_messages_bytes = (
+                        observation
+                        .messages_bytes
+                    )
+                    state.latest_request_tools_bytes = (
+                        observation.tools_bytes
+                    )
                 state.context_guard_level = (
                     observation.level
                 )
@@ -424,7 +449,8 @@ class AutonomousInvocationService:
                 # signature and do not refresh progress.
                 signature = (
                     f"{observation.timestamp}:"
-                    f"{observation.raw_body_bytes}"
+                    f"{observation.raw_body_bytes}:"
+                    f"{observation.total_context_tokens}"
                 )
                 progress.observe_request_sent(signature)
 
@@ -437,14 +463,24 @@ class AutonomousInvocationService:
                     )
                     state.context_rotation_count += 1
 
-                    context_guard_error = (
-                        "Context guard stopped "
-                        "the current Claude session at "
-                        f"{observation.raw_body_bytes:,} "
-                        "request bytes "
-                        "(hard limit "
-                        f"{state.context_hard_limit_bytes:,})."
-                    )
+                    if observation.total_context_tokens is not None:
+                        context_guard_error = (
+                            "Context guard stopped "
+                            "the current Claude session at "
+                            f"{observation.total_context_tokens:,} "
+                            "context tokens "
+                            "(hard limit "
+                            f"{state.context_hard_limit_tokens:,})."
+                        )
+                    else:
+                        context_guard_error = (
+                            "Context guard stopped "
+                            "the current Claude session at "
+                            f"{observation.raw_body_bytes:,} "
+                            "request bytes "
+                            "(hard limit "
+                            f"{state.context_hard_limit_bytes:,})."
+                        )
 
                     self._sync_progress_to_state(
                         state,
