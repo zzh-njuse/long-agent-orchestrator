@@ -150,7 +150,7 @@ run_autonomous_graph_control_step() ──► LangGraph（一次 START→END）
 | checkpoint resume / `get_state_history` | ⚠️ resume 仍归档不实施（Phase 3E）；`get_state_history` 经 A3 用于只读诊断 |
 | 原生 `interrupt()` | ❌ 文件协议承担人工边界 |
 | streaming（`astream` / stream_mode） | ❌ 只有模型级 stream-json |
-| 节点级可观测性 | ❌ 零图级事件暴露 |
+| 节点级可观测性 | ✅ A4 落地：`_measure_node` 全节点墙钟测量 → 转移历史 + `autonomous-status` |
 | 拓扑可视化（mermaid） | ✅ A2 落地：`autonomous_graph_mermaid()` 权威渲染 + 测试钉死（§1.2 内嵌块） |
 | 运行时对象复用 | ❌ 每步重建（§12.1 门槛拦截） |
 
@@ -244,7 +244,17 @@ A 组只新增"读与观测"，耦合面几乎不扩大；B 组每项都显著�
   最新 checkpoint 与对 `autonomous-state.json` 的**提示性**一致性结论。
   只读契约：无锁、无写、无路由输入——checkpoint 保持诊断证据
   （Phase 3E），B2 的"续跑"诉求到此转化为"可查证诊断"。
-- A4 节点级耗时：进行中。
+- A4 节点级耗时：**done**（2026-08-26，07acece）——全部八个图节点经
+  `_measure_node` 闭包测量墙钟耗时，写入图状态
+  `node_duration_seconds`（`NotRequired`，旧 checkpoint 仍可校验）；
+  生命周期把它持久进每条转移记录，`autonomous-status` 同屏呈现
+  `step=` 与 `node=` 两个维度——二者之差即单控制步基础设施开销
+  （路由 + checkpointer 重建 + 序列化），这正是 §12 门槛在未来
+  审议任何"运行时复用"优化前所要求的性能数据。机械遥测簇
+  （3.8 政策）：永不进路由与预算。
+
+**A 组四项至此全部完成**：A1 8b40f24 / A2 50fc4bb / A3 d4e0ff7 /
+A4 07acece。B/C 组维持归档不实施（§3、§4 裁决不变）。
 
 ---
 
