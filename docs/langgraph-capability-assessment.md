@@ -147,7 +147,7 @@ run_autonomous_graph_control_step() ──► LangGraph（一次 START→END）
 | StateGraph + 条件路由 + checkpointer | ✅ 生产核心（第二代宏观路由引擎） |
 | 显式序列化白名单硬化（我方自建防御） | ✅ `checkpoint_serialization.py` |
 | 图内循环（条件边回指） | ❌ 外置 Python while 循环 |
-| checkpoint resume / `get_state_history` | ❌ 写而不读 |
+| checkpoint resume / `get_state_history` | ⚠️ resume 仍归档不实施（Phase 3E）；`get_state_history` 经 A3 用于只读诊断 |
 | 原生 `interrupt()` | ❌ 文件协议承担人工边界 |
 | streaming（`astream` / stream_mode） | ❌ 只有模型级 stream-json |
 | 节点级可观测性 | ❌ 零图级事件暴露 |
@@ -236,7 +236,15 @@ A 组只新增"读与观测"，耦合面几乎不扩大；B 组每项都显著�
   直接渲染编译后的生产图；`tests/test_autonomous_graph_topology.py`
   三重钉死（拓扑精确 pin、薄星形结构不变量、档案同步）；权威图内嵌
   本文 §1.2（`A2-TOPOLOGY-PIN` 标记块，禁止手工修改）。
-- A3 checkpoint 只读诊断 / A4 节点级耗时：进行中。
+- A3 checkpoint 只读诊断：**done**（2026-08-26，d4e0ff7）——
+  `inspect_autonomous_graph_checkpoints`（`get_state_history` 计数 +
+  最新快照经既有 `_validated_graph_state` fail-closed 校验 +
+  task_id==thread_id 守卫）为 checkpoint 数据库的唯一许可读路径；
+  新 CLI `autonomous-graph-status`（文本/JSON）报告数据库、计数、
+  最新 checkpoint 与对 `autonomous-state.json` 的**提示性**一致性结论。
+  只读契约：无锁、无写、无路由输入——checkpoint 保持诊断证据
+  （Phase 3E），B2 的"续跑"诉求到此转化为"可查证诊断"。
+- A4 节点级耗时：进行中。
 
 ---
 
