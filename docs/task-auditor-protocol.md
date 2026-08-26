@@ -1680,6 +1680,16 @@ This protocol does not yet finalize:
    or migrate the schema version explicitly so old state is detected rather
    than silently misread (`docs/requirement-state-and-evidence.md` §34).
 8. exact Skill/MCP loading mechanism;
+   Implementation ruling (architecture follow-up item 3.7, 2026-08-26):
+   the Controller deliberately implements no Skill/MCP loading of its
+   own — Skills are a Claude Code host concern and neither a Skill nor
+   a Tool grants verified status; the Controller supplies no MCP
+   configuration to any invocation, only a read-only sanitized
+   availability probe before each invocation; the mechanical exclusion
+   surfaces (Phase A zero-tool audit, Phase B isolated safe_mode
+   workspace, structured finalizer MCP ban) stay unchanged; any future
+   loading mechanism requires an explicit protocol version change (full
+   ruling: `docs/audit-repair-loop.md` §64 item 11).
 9. mutable external-reference freezing policy.
    Implementation ruling (architecture follow-up item 3.2, 2026-08-26):
    URL-class external references are display-only context. The

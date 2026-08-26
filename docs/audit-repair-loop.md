@@ -1391,10 +1391,48 @@ The following implementation-level topics remain:
    on this status; no automatic recovery protocol exists in this version.
 6. exact human-verification CLI/interface;
 7. exact recovery behavior while in AUDITING or REPAIR_REQUIRED;
+   Implementation ruling (architecture follow-up item 3.7, 2026-08-26):
+   AUDITING and REPAIR_REQUIRED stay task-level conceptual states
+   represented through existing status/last_stage_result combinations;
+   they gain no dedicated persistent status, counters, or recovery
+   budgets. While AUDITING, the Project Snapshot is frozen and
+   snapshot-mutating Development is paused, so Development-stage
+   recovery accounting (local recovery chains, per-stage totals) does
+   not apply in this state; the only in-state recovery line is Auditor
+   protocol repair (bounded per-surface budgets), which fails closed to
+   HUMAN_REQUIRED(audit_protocol_failed) on exhaustion and never
+   consumes repair_round (§35). While REPAIR_REQUIRED, the state is
+   short-lived and resolves through the repair transaction (Repair
+   Request → new PLAN revision → back to Development); transaction
+   failures fail closed through existing reconciliation without silent
+   retry; a repair_round is consumed only when the transaction commits;
+   round exhaustion fails closed to HUMAN_REQUIRED(repair_limit_reached).
+   Recovery accounting resumes in the Development domain once
+   Development restarts. This ruling adds no routing authority, no
+   timeout semantics, and no model participation.
 8. exact project/worktree fingerprint algorithm;
 9. persistence migration from the current autonomous-state format;
 10. backward compatibility for tasks without authoritative Requirement files;
 11. exact Skill/MCP loading mechanism;
+    Implementation ruling (architecture follow-up item 3.7, 2026-08-26):
+    the Controller deliberately implements no Skill/MCP loading of its
+    own. Skills are never loaded, enumerated, or injected by the
+    Controller (Skill availability is a Claude Code host concern); the
+    mechanical boundary holds that neither a Skill nor a Tool grants
+    verified status and Skills never replace authoritative
+    Requirements. The Controller supplies no MCP configuration to any
+    invocation; MCP availability is observed read-only before each
+    logical Claude invocation (sanitized capability snapshot, rotating
+    current/previous), probe failure never interrupts the task and is
+    not proof of absence. Mechanical exclusion surfaces stay unchanged:
+    the Phase A audit invocation runs a zero-tool surface and skips the
+    capability probe; the Phase B Auditor runs in a Controller-owned
+    workspace with safe_mode so the product repository's CLAUDE.md,
+    skills, plugins, hooks, MCP configuration, and custom agents are
+    never loaded; the structured finalizer forbids MCP tools. Any
+    future loading/configuration mechanism requires an explicit
+    protocol version change and must preserve these surfaces and
+    boundaries.
 12. mutable external-reference freezing policy.
    Resolved (architecture follow-up item 3.2, 2026-08-26): URL-class
    external references are display-only context — never fetched,
