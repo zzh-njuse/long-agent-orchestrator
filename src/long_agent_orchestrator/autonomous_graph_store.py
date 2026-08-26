@@ -186,6 +186,77 @@ def autonomous_graph_database_path(
     return task_directory / AUTONOMOUS_GRAPH_DATABASE_NAME
 
 
+@dataclass(frozen=True, slots=True)
+class AutonomousGraphCheckpointDiagnostics:
+    """Read-only view of one task's checkpoint database (A3)."""
+
+    database_exists: bool
+    checkpoint_count: int
+    latest: AutonomousGraphState | None
+
+
+def inspect_autonomous_graph_checkpoints(
+    *,
+    task_id: str,
+    database_path: Path,
+) -> AutonomousGraphCheckpointDiagnostics:
+    """Read-only checkpoint diagnostics for one autonomous task (A3).
+
+    This is the sanctioned read path for the checkpoint database:
+    checkpoints remain DIAGNOSTIC EVIDENCE, never the task authority
+    (Phase 3E — ``autonomous-state.json`` is the sole authority). The
+    function never writes, never resumes, and its output is never
+    consumed by routing or budget accounting.
+    """
+
+    normalized_task_id = _normalize_task_id(task_id)
+
+    if not database_path.exists():
+        return AutonomousGraphCheckpointDiagnostics(
+            database_exists=False,
+            checkpoint_count=0,
+            latest=None,
+        )
+
+    config = make_autonomous_graph_config(
+        task_id=normalized_task_id,
+    )
+
+    with open_checkpoint_saver(database_path) as checkpointer:
+        graph = build_autonomous_graph().compile(
+            checkpointer=checkpointer,
+        )
+
+        checkpoint_count = sum(
+            1 for _ in graph.get_state_history(config)
+        )
+        snapshot = graph.get_state(config)
+
+    if not snapshot.values:
+        return AutonomousGraphCheckpointDiagnostics(
+            database_exists=True,
+            checkpoint_count=checkpoint_count,
+            latest=None,
+        )
+
+    state = _validated_graph_state(snapshot.values)
+
+    if (
+        state["autonomous_state"].task_id
+        != normalized_task_id
+    ):
+        raise RuntimeError(
+            "Persisted autonomous task_id does not match "
+            "thread_id"
+        )
+
+    return AutonomousGraphCheckpointDiagnostics(
+        database_exists=True,
+        checkpoint_count=checkpoint_count,
+        latest=state,
+    )
+
+
 def run_autonomous_graph_control_step(
     *,
     autonomous_state: AutonomousState,

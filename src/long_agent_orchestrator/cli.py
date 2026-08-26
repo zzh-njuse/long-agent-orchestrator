@@ -23,6 +23,11 @@ from long_agent_orchestrator.autonomous_graph import AutonomousLoopDirective
 from long_agent_orchestrator.autonomous_graph_handlers import (
     create_autonomous_runtime_action_handlers,
 )
+from long_agent_orchestrator.autonomous_graph_store import (
+    AutonomousGraphCheckpointDiagnostics,
+    autonomous_graph_database_path,
+    inspect_autonomous_graph_checkpoints,
+)
 from long_agent_orchestrator.autonomous_invocation import (
     AutonomousInvocationService,
 )
@@ -5153,6 +5158,144 @@ def _run_autonomous_status(
     return 0
 
 
+def _print_autonomous_graph_diagnostics(
+    *,
+    task_id: str,
+    task_directory: Path,
+    authoritative_status: str,
+    diagnostics: AutonomousGraphCheckpointDiagnostics,
+    json_output: bool,
+) -> None:
+    """打印 checkpoint 只读诊断（A3 可观测性）。
+
+    一致性结论仅为提示：checkpoint 是诊断证据，
+    ``autonomous-state.json`` 才是任务权威（Phase 3E）。
+    """
+
+    latest = diagnostics.latest
+    database_path = autonomous_graph_database_path(task_directory)
+
+    consistent: bool | None = (
+        None
+        if latest is None
+        else (
+            latest["autonomous_state"].status
+            == authoritative_status
+        )
+    )
+
+    if json_output:
+        payload: dict[str, object] = {
+            "task_id": task_id,
+            "database_path": str(database_path),
+            "database_exists": diagnostics.database_exists,
+            "checkpoint_count": diagnostics.checkpoint_count,
+            "latest_checkpoint": (
+                None
+                if latest is None
+                else {
+                    "status": (
+                        latest["autonomous_state"].status
+                    ),
+                    "next_action": latest["next_action"],
+                    "reached_node": latest["reached_node"],
+                    "loop_directive": latest["loop_directive"],
+                    "stages_started": latest["stages_started"],
+                }
+            ),
+            "authoritative_status": authoritative_status,
+            "checkpoint_matches_authority": consistent,
+        }
+        print(
+            json.dumps(
+                payload,
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            )
+        )
+        return
+
+    print(f"Autonomous graph diagnostics: {task_id}")
+    print(
+        "Checkpoint database: "
+        f"{database_path} "
+        f"({'exists' if diagnostics.database_exists else 'missing'})"
+    )
+    print(
+        f"Checkpoint count: {diagnostics.checkpoint_count}"
+    )
+
+    if latest is None:
+        print("Latest checkpoint: none")
+    else:
+        print(
+            "Latest checkpoint: "
+            f"status={latest['autonomous_state'].status}, "
+            f"next_action={latest['next_action']}, "
+            f"reached_node={latest['reached_node']}, "
+            f"loop_directive={latest['loop_directive']}, "
+            f"stages_started={latest['stages_started']}"
+        )
+
+    print(
+        f"Authoritative state status: {authoritative_status}"
+    )
+
+    if consistent is None:
+        print("Consistency: no checkpoint to compare")
+    elif consistent:
+        print(
+            "Consistency: checkpoint status matches "
+            "authoritative state"
+        )
+    else:
+        print(
+            "Consistency: checkpoint status differs from "
+            "authoritative state (advisory only; checkpoints "
+            "are diagnostic evidence, autonomous-state.json "
+            "is the task authority)"
+        )
+
+
+def _run_autonomous_graph_status(
+    arguments: argparse.Namespace,
+) -> int:
+    """autonomous-graph-status 命令：checkpoint 只读诊断（A3）。
+
+    不获取任何锁、不写任何工件、不调用 Claude、不影响路由：
+    checkpoint 是诊断证据（Phase 3E），权威永远是
+    ``autonomous-state.json``。
+    """
+
+    task_id = str(arguments.task_id).strip()
+    state_root = Path(arguments.state_root).expanduser().resolve()
+    task_directory = _task_directory(state_root, task_id)
+
+    authoritative = load_autonomous_state(task_directory)
+    if authoritative is None:
+        raise ValueError(
+            f"Autonomous task does not exist: {task_id}"
+        )
+
+    diagnostics = inspect_autonomous_graph_checkpoints(
+        task_id=task_id,
+        database_path=autonomous_graph_database_path(
+            task_directory
+        ),
+    )
+
+    _print_autonomous_graph_diagnostics(
+        task_id=task_id,
+        task_directory=task_directory,
+        authoritative_status=authoritative.status,
+        diagnostics=diagnostics,
+        json_output=arguments.json_output,
+    )
+
+    return 0
+
+
 def _run_autonomous_answer(
     arguments: argparse.Namespace,
 ) -> int:
@@ -6457,6 +6600,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_lookup_arguments(autonomous_status_parser)
 
+    autonomous_graph_status_parser = commands.add_parser(
+        "autonomous-graph-status",
+        help=(
+            "Show read-only LangGraph checkpoint "
+            "diagnostics for an autonomous task"
+        ),
+    )
+    _add_lookup_arguments(autonomous_graph_status_parser)
+
     autonomous_answer_parser = commands.add_parser(
         "autonomous-answer",
         help="Submit a human answer to a pending decision",
@@ -6583,6 +6735,9 @@ def main(
 
         if arguments.command == "autonomous-status":
             return _run_autonomous_status(arguments)
+
+        if arguments.command == "autonomous-graph-status":
+            return _run_autonomous_graph_status(arguments)
 
         if arguments.command == "autonomous-answer":
             return _run_autonomous_answer(arguments)
