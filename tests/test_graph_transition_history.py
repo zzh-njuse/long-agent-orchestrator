@@ -26,6 +26,7 @@ def _record(
     stages: int = 1,
     status: str = "running",
     duration: float = 1.5,
+    node_duration: float | None = None,
     at: str = "2026-08-26T00:00:00+00:00",
 ) -> None:
     record_graph_transition(
@@ -35,6 +36,7 @@ def _record(
         stages_started=stages,
         status_after=status,
         duration_seconds=duration,
+        node_duration_seconds=node_duration,
         utc_now_iso=lambda: at,
     )
 
@@ -51,6 +53,7 @@ def test_record_and_load_round_trip(tmp_path: Path) -> None:
         stages=2,
         status="paused",
         duration=0.25,
+        node_duration=0.2,
         at="2026-08-26T00:01:00+00:00",
     )
 
@@ -65,11 +68,13 @@ def test_record_and_load_round_trip(tmp_path: Path) -> None:
     assert first.status_after == "running"
     assert first.duration_seconds == 1.5
     assert first.recorded_at == "2026-08-26T00:00:00+00:00"
+    assert first.node_duration_seconds is None
 
     assert second.next_action == "stop"
     assert second.loop_directive == "break"
     assert second.status_after == "paused"
     assert second.duration_seconds == 0.25
+    assert second.node_duration_seconds == 0.2
 
 
 def test_load_missing_file_returns_empty(tmp_path: Path) -> None:
@@ -225,10 +230,67 @@ def test_negative_duration_is_clamped(tmp_path: Path) -> None:
     task_directory = tmp_path / "task"
     task_directory.mkdir()
 
-    _record(task_directory, duration=-3.0)
+    _record(task_directory, duration=-3.0, node_duration=-1.0)
 
     records = load_graph_transitions(task_directory)
     assert records[0].duration_seconds == 0.0
+    assert records[0].node_duration_seconds == 0.0
+
+
+def test_legacy_lines_without_node_duration_parses(
+    tmp_path: Path,
+) -> None:
+    """A4 evolution: pre-A4 artifacts lack the key and stay readable."""
+
+    task_directory = tmp_path / "task"
+    task_directory.mkdir()
+
+    graph_transition_history_path(task_directory).write_text(
+        json.dumps(
+            {
+                "sequence": 1,
+                "recorded_at": "2026-08-26T00:00:00+00:00",
+                "next_action": "stop",
+                "loop_directive": "break",
+                "stages_started": 0,
+                "status_after": "paused",
+                "duration_seconds": 0.5,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    records = load_graph_transitions(task_directory)
+
+    assert [record.sequence for record in records] == [1]
+    assert records[0].node_duration_seconds is None
+
+
+def test_invalid_node_duration_rejects_line(
+    tmp_path: Path,
+) -> None:
+    task_directory = tmp_path / "task"
+    task_directory.mkdir()
+
+    graph_transition_history_path(task_directory).write_text(
+        json.dumps(
+            {
+                "sequence": 1,
+                "recorded_at": "2026-08-26T00:00:00+00:00",
+                "next_action": "stop",
+                "loop_directive": "break",
+                "stages_started": 0,
+                "status_after": "paused",
+                "duration_seconds": 0.5,
+                "node_duration_seconds": "fast",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert load_graph_transitions(task_directory) == []
 
 
 def test_artifact_name_and_record_shape_are_stable() -> None:
@@ -282,7 +344,10 @@ def test_status_text_displays_recent_transitions(
     assert "Graph transitions:" in output
     assert "#1 run_development_stage -> continue" in output
     assert "#2 stop -> break" in output
-    assert "(status=paused, stages=1, 1.50s)" in output
+    assert (
+        "(status=paused, stages=1, step=1.50s, node=n/a)"
+        in output
+    )
 
 
 def test_status_json_includes_transition_payload(
@@ -314,3 +379,4 @@ def test_status_json_includes_transition_payload(
     assert transitions[1]["stages_started"] == 1
     assert transitions[1]["duration_seconds"] == 1.5
     assert transitions[1]["recorded_at"] == "2026-08-26T00:00:00+00:00"
+    assert transitions[1]["node_duration_seconds"] is None

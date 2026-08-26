@@ -1,8 +1,9 @@
 """LangGraph structure for the autonomous workflow migration."""
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -24,6 +25,10 @@ class AutonomousGraphState(TypedDict):
     next_action: AutonomousNextAction | None
     reached_node: AutonomousNextAction | None
     loop_directive: AutonomousLoopDirective
+    # A4 observability: wall-clock seconds of the node that last ran.
+    # NotRequired so pre-A4 checkpoints still validate; mechanical
+    # telemetry only — never consulted by routing or budgets.
+    node_duration_seconds: NotRequired[float | None]
 
 
 def create_autonomous_graph_state(
@@ -117,6 +122,29 @@ AutonomousActionNode = Callable[
 ]
 
 
+def _measure_node(
+    node: AutonomousActionNode,
+    state: AutonomousGraphState,
+) -> dict[str, object]:
+    """A4 observability: measure one node call's wall-clock time.
+
+    The measurement wraps the bound node function only, so the
+    step-level duration recorded by the lifecycle minus this value is
+    the infrastructure overhead of one control step (routing,
+    checkpointer rebuild, serialization). Mechanical telemetry only —
+    never consulted by routing or budgets.
+    """
+
+    started = time.monotonic()
+    result = node(state)
+    elapsed = time.monotonic() - started
+
+    return {
+        **result,
+        "node_duration_seconds": elapsed,
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class AutonomousGraphActionHandlers:
     """Action-node implementations used by the autonomous graph."""
@@ -165,44 +193,55 @@ def build_autonomous_graph(
         else default_autonomous_graph_action_handlers()
     )
 
+    def decide_next_action_node(
+        state: AutonomousGraphState,
+    ) -> dict[str, object]:
+        return _measure_node(_decide_next_action, state)
+
     def stop_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
-        return handlers.stop(state)
+        return _measure_node(handlers.stop, state)
 
     def handle_waiting_input_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
-        return handlers.handle_waiting_input(state)
+        return _measure_node(handlers.handle_waiting_input, state)
 
     def run_completion_audit_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
-        return handlers.run_completion_audit(state)
+        return _measure_node(handlers.run_completion_audit, state)
 
     def run_development_stage_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
-        return handlers.run_development_stage(state)
+        return _measure_node(
+            handlers.run_development_stage,
+            state,
+        )
 
     def run_recovery_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
-        return handlers.run_recovery(state)
+        return _measure_node(handlers.run_recovery, state)
 
     def stop_unhandled_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
-        return handlers.stop_unhandled(state)
+        return _measure_node(handlers.stop_unhandled, state)
 
     def pause_max_stages_node(
         state: AutonomousGraphState,
     ) -> dict[str, object]:
-        return handlers.pause_max_stages(state)
+        return _measure_node(handlers.pause_max_stages, state)
 
     builder = StateGraph(AutonomousGraphState)
 
-    builder.add_node("decide_next_action", _decide_next_action)
+    builder.add_node(
+        "decide_next_action",
+        decide_next_action_node,
+    )
 
     builder.add_node("stop", stop_node)
     builder.add_node(

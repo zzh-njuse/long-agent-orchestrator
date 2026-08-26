@@ -269,6 +269,9 @@ def run_autonomous_lifecycle(
             stages_started=stages_started,
             status_after=state.status,
             duration_seconds=clock() - step_started_mono,
+            node_duration_seconds=(
+                graph_step.node_duration_seconds
+            ),
         )
 
         if (

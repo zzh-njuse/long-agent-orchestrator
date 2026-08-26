@@ -148,6 +148,24 @@ def test_pause_node_transitions_autonomous_state() -> None:
     assert autonomous_state.status == "running"
 
 
+def test_nodes_report_wall_clock_duration() -> None:
+    """A4: every node wrapper measures its wall-clock execution."""
+
+    graph_input = create_autonomous_graph_state(
+        autonomous_state=_state(status="completed"),
+        stages_started=0,
+        max_stages=3,
+    )
+
+    result = build_autonomous_graph().compile().invoke(graph_input)
+
+    assert result["next_action"] == "stop"
+    # The field reflects the node that ran last (the action node).
+    node_seconds = result["node_duration_seconds"]
+    assert isinstance(node_seconds, float)
+    assert node_seconds >= 0.0
+
+
 def test_graph_accepts_injected_action_handler() -> None:
     from long_agent_orchestrator.autonomous_graph import (
         AutonomousGraphActionHandlers,

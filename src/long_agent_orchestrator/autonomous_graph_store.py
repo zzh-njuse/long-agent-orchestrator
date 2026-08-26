@@ -54,6 +54,8 @@ def _validated_graph_state(values: Any) -> AutonomousGraphState:
         next_action=state["next_action"],
         reached_node=state["reached_node"],
         loop_directive=state["loop_directive"],
+        # NotRequired: pre-A4 checkpoints legitimately lack the key.
+        node_duration_seconds=state.get("node_duration_seconds"),
     )
 
 
@@ -65,6 +67,9 @@ class AutonomousGraphStepResult:
     autonomous_state: AutonomousState
     loop_directive: AutonomousLoopDirective
     stages_started: int
+    # A4 observability: wall-clock seconds of the executed node
+    # (None for pre-A4 shapes). Mechanical telemetry only.
+    node_duration_seconds: float | None = None
 
 
 def _normalize_task_id(task_id: str) -> str:
@@ -294,4 +299,7 @@ def run_autonomous_graph_control_step(
         autonomous_state=result["autonomous_state"],
         loop_directive=result["loop_directive"],
         stages_started=result["stages_started"],
+        node_duration_seconds=result.get(
+            "node_duration_seconds"
+        ),
     )

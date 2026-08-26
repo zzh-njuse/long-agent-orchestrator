@@ -1801,6 +1801,12 @@ def test_lifecycle_records_transition_history_per_control_step(
         record.duration_seconds >= 0.0 for record in records
     )
     assert all(record.recorded_at.strip() for record in records)
+    # A4: every executed graph node carries a wall-clock measurement.
+    assert all(
+        record.node_duration_seconds is not None
+        and record.node_duration_seconds >= 0.0
+        for record in records
+    )
 
     # A second invocation on the same task directory (the resume path)
     # continues the sequence monotonically across processes.
@@ -1845,6 +1851,8 @@ def test_lifecycle_records_break_directive_transition(
     assert [record.sequence for record in records] == [1]
     assert records[0].loop_directive == "break"
     assert records[0].next_action == "run_development_stage"
+    assert records[0].node_duration_seconds is not None
+    assert records[0].node_duration_seconds >= 0.0
 
 
 def test_lifecycle_transition_recorder_is_injectable(
@@ -1878,3 +1886,6 @@ def test_lifecycle_transition_recorder_is_injectable(
     assert captured[0]["loop_directive"] == "break"
     assert captured[0]["status_after"] == "paused"
     assert captured[0]["duration_seconds"] == 2.5
+    node_seconds = captured[0]["node_duration_seconds"]
+    assert isinstance(node_seconds, float)
+    assert node_seconds >= 0.0

@@ -1082,6 +1082,7 @@ def _graph_transition_payload(
         "stages_started": record.stages_started,
         "status_after": record.status_after,
         "duration_seconds": record.duration_seconds,
+        "node_duration_seconds": record.node_duration_seconds,
     }
 
 
@@ -1478,13 +1479,19 @@ def _print_autonomous_outcome(
             for record in (
                 transitions[-_STATUS_GRAPH_TRANSITION_LIMIT:]
             ):
+                node_seconds = (
+                    "n/a"
+                    if record.node_duration_seconds is None
+                    else f"{record.node_duration_seconds:.2f}s"
+                )
                 print(
                     f"  #{record.sequence} "
                     f"{record.next_action} -> "
                     f"{record.loop_directive} "
                     f"(status={record.status_after}, "
                     f"stages={record.stages_started}, "
-                    f"{record.duration_seconds:.2f}s)"
+                    f"step={record.duration_seconds:.2f}s, "
+                    f"node={node_seconds})"
                 )
 
 

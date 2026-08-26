@@ -44,6 +44,11 @@ class GraphTransitionRecord:
     stages_started: int
     status_after: str
     duration_seconds: float
+    # A4: wall-clock seconds of the executed graph node. None for
+    # records written before A4 or when the measurement is absent;
+    # ``duration_seconds - node_duration_seconds`` approximates the
+    # step's infrastructure overhead (routing, checkpointer rebuild).
+    node_duration_seconds: float | None = None
 
 
 def graph_transition_history_path(
@@ -68,6 +73,7 @@ def _serialize_record(
         "stages_started": record.stages_started,
         "status_after": record.status_after,
         "duration_seconds": record.duration_seconds,
+        "node_duration_seconds": record.node_duration_seconds,
     }
 
 
@@ -132,6 +138,21 @@ def _parse_record(
     ):
         return None
 
+    # A4 evolution: pre-A4 lines legitimately lack the key (None).
+    # A present-but-invalid value rejects the whole line fail-closed.
+    node_duration_raw = values.get("node_duration_seconds")
+    node_duration_seconds: float | None
+    if node_duration_raw is None:
+        node_duration_seconds = None
+    elif (
+        isinstance(node_duration_raw, bool)
+        or not isinstance(node_duration_raw, (int, float))
+        or node_duration_raw < 0
+    ):
+        return None
+    else:
+        node_duration_seconds = float(node_duration_raw)
+
     return GraphTransitionRecord(
         sequence=sequence,
         recorded_at=recorded_at,
@@ -140,6 +161,7 @@ def _parse_record(
         stages_started=stages_started,
         status_after=status_after,
         duration_seconds=float(duration_seconds),
+        node_duration_seconds=node_duration_seconds,
     )
 
 
@@ -187,6 +209,7 @@ def record_graph_transition(
     stages_started: int,
     status_after: str,
     duration_seconds: float,
+    node_duration_seconds: float | None = None,
     max_transitions: int = DEFAULT_MAX_GRAPH_TRANSITIONS,
     utc_now_iso: UtcNowIso = (
         lambda: datetime.now(UTC).isoformat()
@@ -220,6 +243,13 @@ def record_graph_transition(
             status_after=status_after,
             duration_seconds=(
                 round(max(0.0, duration_seconds), 6)
+            ),
+            node_duration_seconds=(
+                None
+                if node_duration_seconds is None
+                else round(
+                    max(0.0, node_duration_seconds), 6
+                )
             ),
         )
 
