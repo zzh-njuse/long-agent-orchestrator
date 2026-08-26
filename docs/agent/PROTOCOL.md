@@ -438,29 +438,58 @@ interruption, preventing a stopped process from looking indefinitely active.
 
 ## 8.2 External context-size protection
 
-When enabled explicitly with `--context-guard`, the orchestrator tails the
-shim request-metrics NDJSON file while Claude Code runs. It reads only records
-appended after the current call began. This mechanism is outside Claude Code:
-it does not replace the system prompt, remove tools, summarize messages, or
-change the model's internal context management.
+When enabled explicitly with `--context-guard`, the orchestrator observes
+context size while Claude Code runs. The mechanism is outside Claude Code: it
+does not replace the system prompt, remove tools, summarize messages, or change
+the model's internal context management. Two observation sources sit behind one
+guard contract, and the guard is fail-open: liveness never depends on it.
+
+Default source: model usage (provider-agnostic). When no shim metrics file is
+configured, the guard reads per-request provider usage from the Claude stream
+events of the guarded process itself (`assistant` / `message_start` lines).
+Per-request context size is
+`input_tokens + cache_read_input_tokens + cache_creation_input_tokens`;
+cumulative `result` usage is deliberately not used. Token thresholds are
+persisted and configurable:
+
+```text
+context_window_tokens      (default 200,000)
+context_warning_tokens     (default 140,000 = 70% of window)
+context_hard_limit_tokens  (default 170,000 = 85% of window)
+```
+
+The 85% hard limit keeps roughly 15% of the window as headroom for the final
+request/response pair; rotation is placed before the range where repeated
+compaction degrades quality. The defaults target a 200k-token model; operators
+using smaller or larger models should scale all three values together. Because
+usage events come from the guarded process's own stream, this source is
+attributable to the task by construction.
+
+Opt-in source: shim byte metrics. Only when `--context-metrics-file` is
+explicitly given does the orchestrator tail the shim request-metrics NDJSON
+file, reading only records appended after the current call began. Its
+thresholds (`context_warning_bytes`, `context_hard_limit_bytes`) are raw
+serialized request-body bytes and must not be presented as exact token counts.
 
 The persisted settings are:
 
 ```text
-context_metrics_file
+context_metrics_file            (None selects the usage source)
+context_window_tokens
+context_warning_tokens
+context_hard_limit_tokens
 context_warning_bytes
 context_hard_limit_bytes
 context_poll_seconds
 ```
 
-Thresholds are raw serialized request-body bytes and must not be presented as
-exact token counts. At the warning threshold, status health becomes
-`context_warning`. At the hard limit, the outer runner terminates the current
-Claude process group and records `context_limit`. If the interrupted call had
-already written a valid new `STAGE_RESULT.json`, that result is accepted.
-Otherwise, the orchestrator starts one independent fresh-session finalizer for
-the same stage. The interrupted development session is never resumed
-automatically.
+Threshold behavior is identical for both sources. At the warning threshold,
+status health becomes `context_warning`. At the hard limit, the outer runner
+terminates the current Claude process group and records `context_limit`. If the
+interrupted call had already written a valid new `STAGE_RESULT.json`, that
+result is accepted. Otherwise, the orchestrator starts one independent
+fresh-session finalizer for the same stage. The interrupted development session
+is never resumed automatically.
 
 Provider responses containing recognized context-overflow messages, including
 maximum input-length and prompt-length errors, are also classified as
@@ -468,13 +497,15 @@ maximum input-length and prompt-length errors, are also classified as
 produce a trustworthy handoff pauses the task rather than recursively spawning
 more finalizers.
 
-`autonomous-status` exposes the latest observed request timestamp, model, body
-size, message bytes, tool bytes, guard level, trigger time, and rotation count.
-The latest completed metric remains available after rotation, while the active
+`autonomous-status` exposes the latest observed request timestamp, model, guard
+level, trigger time, and rotation count, plus per-source telemetry: for the
+usage source, total context tokens and the input / cache-read / cache-creation
+breakdown; for the shim source, body size, message bytes, and tool bytes. The
+latest completed metric remains available after rotation, while the active
 guard level is cleared when the child process ends. Because the current shim
-metrics format has no per-client task identifier, the guarded task should use a
-dedicated metrics stream; unrelated concurrent requests in the same file may
-not be distinguishable.
+metrics format has no per-client task identifier, a guarded task using the
+opt-in shim source should use a dedicated metrics stream; unrelated concurrent
+requests in the same file may not be distinguishable.
 
 ## 8.3 Persistent-plan authority boundaries
 
