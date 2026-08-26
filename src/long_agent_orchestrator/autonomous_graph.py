@@ -252,3 +252,21 @@ def build_autonomous_graph(
     builder.add_edge("stop_unhandled", END)
 
     return builder
+
+
+def autonomous_graph_mermaid() -> str:
+    """Authoritative topology diagram (A2 observability).
+
+    Renders the compiled production graph itself, so the diagram and
+    the executed graph always come from one source: any topology drift
+    is caught by the pin test instead of silently diverging from the
+    hand-written documentation. Checkpointers are irrelevant to
+    topology, so the graph is compiled without one.
+    """
+
+    return (
+        build_autonomous_graph()
+        .compile()
+        .get_graph()
+        .draw_mermaid()
+    )

@@ -48,6 +48,50 @@
 run_autonomous_lifecycle()` 的 `while True` 每圈调用一次
 `run_autonomous_graph_control_step()`。
 
+<!-- A2-TOPOLOGY-PIN:BEGIN -->
+下方权威拓扑图由 `autonomous_graph.autonomous_graph_mermaid()`
+（编译后的生产图 `draw_mermaid()` 输出）机器生成，由
+`tests/test_autonomous_graph_topology.py` 双重钉死：拓扑精确
+pin 测试 + 档案同步测试。拓扑变更会直接失败，禁止手工改此块：
+
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	decide_next_action(decide_next_action)
+	stop(stop)
+	handle_waiting_input(handle_waiting_input)
+	run_completion_audit(run_completion_audit)
+	pause_max_stages(pause_max_stages)
+	run_development_stage(run_development_stage)
+	run_recovery(run_recovery)
+	stop_unhandled(stop_unhandled)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> decide_next_action;
+	decide_next_action -.-> handle_waiting_input;
+	decide_next_action -.-> pause_max_stages;
+	decide_next_action -.-> run_completion_audit;
+	decide_next_action -.-> run_development_stage;
+	decide_next_action -.-> run_recovery;
+	decide_next_action -.-> stop;
+	decide_next_action -.-> stop_unhandled;
+	handle_waiting_input --> __end__;
+	pause_max_stages --> __end__;
+	run_completion_audit --> __end__;
+	run_development_stage --> __end__;
+	run_recovery --> __end__;
+	stop --> __end__;
+	stop_unhandled --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+```
+<!-- A2-TOPOLOGY-PIN:END -->
+
 ### 1.3 每控制步的机制
 
 每一圈：① `prepare_plan_revision_recovery_state` 预处理；② 重建
@@ -107,7 +151,7 @@ run_autonomous_graph_control_step() ──► LangGraph（一次 START→END）
 | 原生 `interrupt()` | ❌ 文件协议承担人工边界 |
 | streaming（`astream` / stream_mode） | ❌ 只有模型级 stream-json |
 | 节点级可观测性 | ❌ 零图级事件暴露 |
-| 拓扑可视化（mermaid） | ❌ 文档为手写 ASCII |
+| 拓扑可视化（mermaid） | ✅ A2 落地：`autonomous_graph_mermaid()` 权威渲染 + 测试钉死（§1.2 内嵌块） |
 | 运行时对象复用 | ❌ 每步重建（§12.1 门槛拦截） |
 
 ---
@@ -188,7 +232,11 @@ A 组只新增"读与观测"，耦合面几乎不扩大；B 组每项都显著�
   驱动层，可注入）；`autonomous-status` 文本/JSON 呈现。写失败
   fail-open、解析逐行 fail-closed；不动状态模型（不触 v2 frozen
   shape）。
-- A2 拓扑权威图 / A3 checkpoint 只读诊断 / A4 节点级耗时：进行中。
+- A2 拓扑权威图：**done**（2026-08-26）——`autonomous_graph_mermaid()`
+  直接渲染编译后的生产图；`tests/test_autonomous_graph_topology.py`
+  三重钉死（拓扑精确 pin、薄星形结构不变量、档案同步）；权威图内嵌
+  本文 §1.2（`A2-TOPOLOGY-PIN` 标记块，禁止手工修改）。
+- A3 checkpoint 只读诊断 / A4 节点级耗时：进行中。
 
 ---
 
