@@ -45,6 +45,11 @@ from long_agent_orchestrator.autonomous_state import (
     PendingInputType,
 )
 from long_agent_orchestrator.budget import BudgetUsage
+from long_agent_orchestrator.context_guard import (
+    DEFAULT_CONTEXT_HARD_LIMIT_TOKENS,
+    DEFAULT_CONTEXT_WARNING_TOKENS,
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+)
 from long_agent_orchestrator.effort import (
     DEFAULT_CLAUDE_EFFORT,
     ClaudeEffort,
@@ -275,12 +280,19 @@ class ContextGuardBlock(_FrozenBlock):
     context_metrics_file: str | None = None
     context_warning_bytes: int = 400_000
     context_hard_limit_bytes: int = 520_000
+    context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
+    context_warning_tokens: int = DEFAULT_CONTEXT_WARNING_TOKENS
+    context_hard_limit_tokens: int = DEFAULT_CONTEXT_HARD_LIMIT_TOKENS
     context_poll_seconds: float = 2.0
     latest_request_metric_at: str | None = None
     latest_request_model: str | None = None
     latest_request_body_bytes: int | None = None
     latest_request_messages_bytes: int | None = None
     latest_request_tools_bytes: int | None = None
+    latest_request_input_tokens: int | None = None
+    latest_request_cache_read_input_tokens: int | None = None
+    latest_request_cache_creation_input_tokens: int | None = None
+    latest_request_total_context_tokens: int | None = None
     last_activity_at: str | None = None
     context_guard_level: str | None = None
     active_context_guard_level: str | None = None
@@ -538,6 +550,9 @@ def state_to_v2(state: AutonomousState) -> AutonomousStateV2:
             context_metrics_file=state.context_metrics_file,
             context_warning_bytes=state.context_warning_bytes,
             context_hard_limit_bytes=state.context_hard_limit_bytes,
+            context_window_tokens=state.context_window_tokens,
+            context_warning_tokens=state.context_warning_tokens,
+            context_hard_limit_tokens=state.context_hard_limit_tokens,
             context_poll_seconds=state.context_poll_seconds,
             latest_request_metric_at=state.latest_request_metric_at,
             latest_request_model=state.latest_request_model,
@@ -547,6 +562,18 @@ def state_to_v2(state: AutonomousState) -> AutonomousStateV2:
             ),
             latest_request_tools_bytes=(
                 state.latest_request_tools_bytes
+            ),
+            latest_request_input_tokens=(
+                state.latest_request_input_tokens
+            ),
+            latest_request_cache_read_input_tokens=(
+                state.latest_request_cache_read_input_tokens
+            ),
+            latest_request_cache_creation_input_tokens=(
+                state.latest_request_cache_creation_input_tokens
+            ),
+            latest_request_total_context_tokens=(
+                state.latest_request_total_context_tokens
             ),
             last_activity_at=state.last_activity_at,
             context_guard_level=state.context_guard_level,
@@ -720,6 +747,11 @@ def state_from_v2(v2: AutonomousStateV2) -> AutonomousState:
         context_hard_limit_bytes=(
             v2.context_guard.context_hard_limit_bytes
         ),
+        context_window_tokens=v2.context_guard.context_window_tokens,
+        context_warning_tokens=v2.context_guard.context_warning_tokens,
+        context_hard_limit_tokens=(
+            v2.context_guard.context_hard_limit_tokens
+        ),
         context_poll_seconds=v2.context_guard.context_poll_seconds,
         latest_request_metric_at=(
             v2.context_guard.latest_request_metric_at
@@ -733,6 +765,18 @@ def state_from_v2(v2: AutonomousStateV2) -> AutonomousState:
         ),
         latest_request_tools_bytes=(
             v2.context_guard.latest_request_tools_bytes
+        ),
+        latest_request_input_tokens=(
+            v2.context_guard.latest_request_input_tokens
+        ),
+        latest_request_cache_read_input_tokens=(
+            v2.context_guard.latest_request_cache_read_input_tokens
+        ),
+        latest_request_cache_creation_input_tokens=(
+            v2.context_guard.latest_request_cache_creation_input_tokens
+        ),
+        latest_request_total_context_tokens=(
+            v2.context_guard.latest_request_total_context_tokens
         ),
         last_activity_at=v2.context_guard.last_activity_at,
         context_guard_level=v2.context_guard.context_guard_level,

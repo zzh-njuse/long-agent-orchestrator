@@ -15,6 +15,11 @@ from long_agent_orchestrator.autonomous_environment_capabilities import (
     EnvironmentCapabilitySnapshot,
 )
 from long_agent_orchestrator.budget import BudgetUsage
+from long_agent_orchestrator.context_guard import (
+    DEFAULT_CONTEXT_HARD_LIMIT_TOKENS,
+    DEFAULT_CONTEXT_WARNING_TOKENS,
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+)
 from long_agent_orchestrator.effort import (
     DEFAULT_CLAUDE_EFFORT,
     ClaudeEffort,
@@ -235,19 +240,32 @@ class AutonomousState(BaseModel):
     lifecycle_no_progress_detail: str | None = None
 
     # ── 外部上下文容量保护 ──
-    # 这些字段只观察 shim 写出的请求尺寸，不修改 Claude Code 的系统
-    # prompt、工具或内部上下文管理。达到 hard limit 时终止当前 CLI
-    # 调用并交给 fresh-session finalizer 收尾。
+    # 这些字段只观察请求尺寸（默认来自模型 usage 流，可选来自外部
+    # shim 的 metrics 文件），不修改 Claude Code 的系统 prompt、工具
+    # 或内部上下文管理。达到 hard limit 时终止当前 CLI 调用并交给
+    # fresh-session finalizer 收尾。
     context_guard_enabled: bool = False
     context_metrics_file: str | None = None
     context_warning_bytes: int = 400_000
     context_hard_limit_bytes: int = 520_000
+    # Token thresholds for the provider-agnostic usage-based source
+    # (3.6 generalization, 2026-08-26 ruling): percentages of a
+    # configurable context window — default window 200k, warning 70%
+    # (140k), hard 85% (170k).
+    context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
+    context_warning_tokens: int = DEFAULT_CONTEXT_WARNING_TOKENS
+    context_hard_limit_tokens: int = DEFAULT_CONTEXT_HARD_LIMIT_TOKENS
     context_poll_seconds: float = 2.0
     latest_request_metric_at: str | None = None
     latest_request_model: str | None = None
     latest_request_body_bytes: int | None = None
     latest_request_messages_bytes: int | None = None
     latest_request_tools_bytes: int | None = None
+    # Token-based telemetry from the usage-based source.
+    latest_request_input_tokens: int | None = None
+    latest_request_cache_read_input_tokens: int | None = None
+    latest_request_cache_creation_input_tokens: int | None = None
+    latest_request_total_context_tokens: int | None = None
     # Updated whenever the active Claude session shows signs of progress.
     last_activity_at: str | None = None
     context_guard_level: str | None = None
