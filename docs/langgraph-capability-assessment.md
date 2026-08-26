@@ -180,6 +180,16 @@ A 组只新增"读与观测"，耦合面几乎不扩大；B 组每项都显著�
 **既有裁决维持不变**：§2 三条冻结裁决 + `vnext_control_flow`
 双入口同一契约 + 3.8 平铺遥测政策（A4 遥测归机械遥测簇）。
 
+**实施进度**：
+- A1 控制步转移历史：**done**（2026-08-26，8b40f24）——任务目录工件
+  `graph-transition-history.ndjson`，每持久化图控制步一条（序列号跨
+  进程续号、动作、loop directive、stages_started、步后宏状态、耗时），
+  上限 500；记录点在 `run_autonomous_lifecycle`（start/resume 同一
+  驱动层，可注入）；`autonomous-status` 文本/JSON 呈现。写失败
+  fail-open、解析逐行 fail-closed；不动状态模型（不触 v2 frozen
+  shape）。
+- A2 拓扑权威图 / A3 checkpoint 只读诊断 / A4 节点级耗时：进行中。
+
 ---
 
 ## 5. 答辩材料（"为什么不用 X"）
