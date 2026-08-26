@@ -14,7 +14,10 @@ from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
-from long_agent_orchestrator.context_guard import ContextGuardConfig
+from long_agent_orchestrator.context_guard import (
+    ContextGuardConfig,
+    UsageContextMonitor,
+)
 
 
 def test_autonomous_invocation_context_exposes_runtime_paths(
@@ -207,6 +210,9 @@ def test_create_context_monitor_uses_persisted_settings(
             context_metrics_file=str(metrics_file),
             context_warning_bytes=400_000,
             context_hard_limit_bytes=520_000,
+            context_window_tokens=200_000,
+            context_warning_tokens=140_000,
+            context_hard_limit_tokens=170_000,
             context_poll_seconds=2.5,
         ),
     )
@@ -222,6 +228,39 @@ def test_create_context_monitor_uses_persisted_settings(
     assert config.warning_bytes == 400_000
     assert config.hard_limit_bytes == 520_000
     assert config.poll_seconds == 2.5
+
+
+def test_create_context_monitor_defaults_to_usage_source(
+    tmp_path: Path,
+) -> None:
+    # 3.6 generalization: without an explicit shim metrics file the guard
+    # uses the provider-agnostic usage-based monitor.
+    runtime = AutonomousInvocationContext(
+        task_directory=tmp_path / "task",
+        repository_path=tmp_path / "repository",
+        claude_executable="fake-claude",
+    )
+    state = cast(
+        AutonomousState,
+        SimpleNamespace(
+            context_guard_enabled=True,
+            context_metrics_file=None,
+            context_warning_bytes=400_000,
+            context_hard_limit_bytes=520_000,
+            context_window_tokens=128_000,
+            context_warning_tokens=90_000,
+            context_hard_limit_tokens=110_000,
+            context_poll_seconds=2.5,
+        ),
+    )
+
+    monitor = runtime.create_context_monitor(state)
+
+    assert isinstance(monitor, UsageContextMonitor)
+    assert monitor.config.metrics_file is None
+    assert monitor.config.warning_tokens == 90_000
+    assert monitor.config.hard_limit_tokens == 110_000
+    assert monitor.config.context_window_tokens == 128_000
 
 
 def test_load_permission_allow_rules_reads_only_string_rules(

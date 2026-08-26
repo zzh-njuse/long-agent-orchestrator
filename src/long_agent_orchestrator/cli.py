@@ -87,7 +87,12 @@ from long_agent_orchestrator.budgeted_claude_runner import (
     BudgetedClaudeRunner,
     BudgetedRunResult,
 )
-from long_agent_orchestrator.context_guard import ContextGuardConfig
+from long_agent_orchestrator.context_guard import (
+    DEFAULT_CONTEXT_HARD_LIMIT_TOKENS,
+    DEFAULT_CONTEXT_WARNING_TOKENS,
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    ContextGuardConfig,
+)
 from long_agent_orchestrator.effort import (
     CLAUDE_EFFORT_LEVELS,
     DEFAULT_CLAUDE_EFFORT,
@@ -359,10 +364,6 @@ def _positive_float(value: str) -> float:
     if fvalue <= 0:
         raise argparse.ArgumentTypeError(f"must be a positive number > 0, got {value!r}")
     return fvalue
-
-
-def _default_context_metrics_file() -> Path:
-    return Path.home() / ".local" / "share" / "nvidia-model-shim" / "request-metrics.ndjson"
 
 
 def _positive_int_or_none(value: str) -> int | None:
@@ -1324,14 +1325,30 @@ def _print_autonomous_outcome(
 
     print(f"Context guard: {state.context_guard_enabled}")
     if state.context_guard_enabled:
-        print(f"Context metrics: {state.context_metrics_file or '-'}")
-        print(
-            "Context thresholds: "
-            f"warning={state.context_warning_bytes:,} bytes, "
-            f"hard={state.context_hard_limit_bytes:,} bytes"
-        )
+        if state.context_metrics_file:
+            print(f"Context source: metrics file {state.context_metrics_file}")
+            print(
+                "Context thresholds: "
+                f"warning={state.context_warning_bytes:,} bytes, "
+                f"hard={state.context_hard_limit_bytes:,} bytes"
+            )
+        else:
+            print("Context source: model usage (provider-agnostic)")
+            print(
+                "Context thresholds: "
+                f"warning={state.context_warning_tokens:,} tokens, "
+                f"hard={state.context_hard_limit_tokens:,} tokens "
+                f"(window={state.context_window_tokens:,})"
+            )
         print(f"Context rotations: {state.context_rotation_count}")
-        if state.latest_request_body_bytes is not None:
+        if state.latest_request_total_context_tokens is not None:
+            print(
+                "Latest request: "
+                f"{state.latest_request_total_context_tokens:,} context tokens "
+                f"({state.context_guard_level or 'normal'})"
+            )
+            print(f"Latest request at: {state.latest_request_metric_at or '-'}")
+        elif state.latest_request_body_bytes is not None:
             print(
                 "Latest request: "
                 f"{state.latest_request_body_bytes:,} bytes "
@@ -3151,12 +3168,19 @@ def _run_autonomous_start(
             "activate vNext Requirement authority"
         )
 
-    context_metrics_path = Path(arguments.context_metrics_file).expanduser().resolve()
+    context_metrics_file: str | None = None
+    if arguments.context_metrics_file is not None:
+        context_metrics_file = str(
+            Path(arguments.context_metrics_file).expanduser().resolve()
+        )
     context_config = ContextGuardConfig(
         enabled=bool(arguments.context_guard),
-        metrics_file=str(context_metrics_path),
+        metrics_file=context_metrics_file,
         warning_bytes=arguments.context_warning_bytes,
         hard_limit_bytes=arguments.context_hard_limit_bytes,
+        context_window_tokens=arguments.context_window_tokens,
+        warning_tokens=arguments.context_warning_tokens,
+        hard_limit_tokens=arguments.context_hard_limit_tokens,
         poll_seconds=arguments.context_poll_seconds,
     )
 
@@ -3227,6 +3251,9 @@ def _run_autonomous_start(
             context_metrics_file=context_config.metrics_file,
             context_warning_bytes=context_config.warning_bytes,
             context_hard_limit_bytes=context_config.hard_limit_bytes,
+            context_window_tokens=context_config.context_window_tokens,
+            context_warning_tokens=context_config.warning_tokens,
+            context_hard_limit_tokens=context_config.hard_limit_tokens,
             context_poll_seconds=context_config.poll_seconds,
         )
         save_autonomous_state(initial_state, task_directory)
@@ -3595,11 +3622,11 @@ def _run_autonomous_resume(
         if arguments.context_guard is not None:
             context_enabled = bool(arguments.context_guard)
 
+        # No metrics file means the provider-agnostic usage-based source;
+        # the shim default is no longer silently substituted (3.6 ruling).
         metrics_file = existing.context_metrics_file
         if arguments.context_metrics_file is not None:
             metrics_file = str(Path(arguments.context_metrics_file).expanduser().resolve())
-        if context_enabled and not metrics_file:
-            metrics_file = str(_default_context_metrics_file().resolve())
 
         context_config = ContextGuardConfig(
             enabled=context_enabled,
@@ -3614,6 +3641,21 @@ def _run_autonomous_resume(
                 if arguments.context_hard_limit_bytes is not None
                 else existing.context_hard_limit_bytes
             ),
+            context_window_tokens=(
+                arguments.context_window_tokens
+                if arguments.context_window_tokens is not None
+                else existing.context_window_tokens
+            ),
+            warning_tokens=(
+                arguments.context_warning_tokens
+                if arguments.context_warning_tokens is not None
+                else existing.context_warning_tokens
+            ),
+            hard_limit_tokens=(
+                arguments.context_hard_limit_tokens
+                if arguments.context_hard_limit_tokens is not None
+                else existing.context_hard_limit_tokens
+            ),
             poll_seconds=(
                 arguments.context_poll_seconds
                 if arguments.context_poll_seconds is not None
@@ -3624,6 +3666,9 @@ def _run_autonomous_resume(
         existing.context_metrics_file = context_config.metrics_file
         existing.context_warning_bytes = context_config.warning_bytes
         existing.context_hard_limit_bytes = context_config.hard_limit_bytes
+        existing.context_window_tokens = context_config.context_window_tokens
+        existing.context_warning_tokens = context_config.warning_tokens
+        existing.context_hard_limit_tokens = context_config.hard_limit_tokens
         existing.context_poll_seconds = context_config.poll_seconds
         save_autonomous_state(existing, task_directory)
 
@@ -5894,11 +5939,16 @@ def _add_context_guard_arguments(
     *,
     resume: bool,
 ) -> None:
-    """Add external request-size monitoring options.
+    """Add context-size monitoring options.
 
     Start commands receive concrete defaults. Resume commands use ``None``
     defaults so persisted task settings remain authoritative unless explicitly
     overridden.
+
+    The default observation source is provider-agnostic: model usage carried
+    on the Claude stream (token thresholds).  ``--context-metrics-file``
+    opts a task into the external shim NDJSON source (byte thresholds)
+    instead.
     """
     if resume:
         enabled_group = parser.add_mutually_exclusive_group()
@@ -5907,17 +5957,20 @@ def _add_context_guard_arguments(
             action="store_true",
             dest="context_guard",
             default=None,
-            help="Enable shim request-size monitoring for this resumed task",
+            help="Enable context-size monitoring for this resumed task",
         )
         enabled_group.add_argument(
             "--no-context-guard",
             action="store_false",
             dest="context_guard",
-            help="Disable persisted shim request-size monitoring",
+            help="Disable persisted context-size monitoring",
         )
         default_metrics: Path | None = None
         default_warning: int | None = None
         default_hard: int | None = None
+        default_window_tokens: int | None = None
+        default_warning_tokens: int | None = None
+        default_hard_tokens: int | None = None
         default_poll: float | None = None
     else:
         parser.add_argument(
@@ -5925,13 +5978,16 @@ def _add_context_guard_arguments(
             action="store_true",
             default=False,
             help=(
-                "Monitor shim request metrics and rotate to a fresh-session "
-                "finalizer before the configured hard request-size limit"
+                "Monitor request context size and rotate to a fresh-session "
+                "finalizer before the configured hard limit"
             ),
         )
-        default_metrics = _default_context_metrics_file()
+        default_metrics = None
         default_warning = _DEFAULT_CONTEXT_WARNING_BYTES
         default_hard = _DEFAULT_CONTEXT_HARD_LIMIT_BYTES
+        default_window_tokens = DEFAULT_CONTEXT_WINDOW_TOKENS
+        default_warning_tokens = DEFAULT_CONTEXT_WARNING_TOKENS
+        default_hard_tokens = DEFAULT_CONTEXT_HARD_LIMIT_TOKENS
         default_poll = _DEFAULT_CONTEXT_POLL_SECONDS
 
     parser.add_argument(
@@ -5939,8 +5995,9 @@ def _add_context_guard_arguments(
         type=Path,
         default=default_metrics,
         help=(
-            "Shim NDJSON request metrics file "
-            "(default: ~/.local/share/nvidia-model-shim/request-metrics.ndjson)"
+            "Opt-in external shim NDJSON request metrics file (byte "
+            "thresholds). When omitted, monitoring uses provider-reported "
+            "model usage from the Claude stream (token thresholds)"
         ),
     )
     parser.add_argument(
@@ -5948,8 +6005,8 @@ def _add_context_guard_arguments(
         type=_positive_int,
         default=default_warning,
         help=(
-            "Request body size that changes health to context_warning "
-            f"(start default: {_DEFAULT_CONTEXT_WARNING_BYTES})"
+            "Shim-source request body size that changes health to "
+            f"context_warning (start default: {_DEFAULT_CONTEXT_WARNING_BYTES})"
         ),
     )
     parser.add_argument(
@@ -5957,8 +6014,40 @@ def _add_context_guard_arguments(
         type=_positive_int,
         default=default_hard,
         help=(
-            "Request body size that stops the current session and starts a "
-            f"fresh finalizer (start default: {_DEFAULT_CONTEXT_HARD_LIMIT_BYTES})"
+            "Shim-source request body size that stops the current session "
+            "and starts a fresh finalizer "
+            f"(start default: {_DEFAULT_CONTEXT_HARD_LIMIT_BYTES})"
+        ),
+    )
+    parser.add_argument(
+        "--context-window-tokens",
+        type=_positive_int,
+        default=default_window_tokens,
+        help=(
+            "Model context window the token thresholds are sized against "
+            f"(start default: {DEFAULT_CONTEXT_WINDOW_TOKENS})"
+        ),
+    )
+    parser.add_argument(
+        "--context-warning-tokens",
+        type=_positive_int,
+        default=default_warning_tokens,
+        help=(
+            "Per-request context tokens (input + cache read + cache "
+            "creation) that change health to context_warning "
+            f"(start default: {DEFAULT_CONTEXT_WARNING_TOKENS} = 70% of "
+            f"{DEFAULT_CONTEXT_WINDOW_TOKENS})"
+        ),
+    )
+    parser.add_argument(
+        "--context-hard-limit-tokens",
+        type=_positive_int,
+        default=default_hard_tokens,
+        help=(
+            "Per-request context tokens that stop the current session and "
+            "start a fresh finalizer "
+            f"(start default: {DEFAULT_CONTEXT_HARD_LIMIT_TOKENS} = 85% of "
+            f"{DEFAULT_CONTEXT_WINDOW_TOKENS})"
         ),
     )
     parser.add_argument(

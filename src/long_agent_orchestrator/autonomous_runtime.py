@@ -16,6 +16,7 @@ from long_agent_orchestrator.budgeted_claude_runner import (
 from long_agent_orchestrator.context_guard import (
     ContextGuardConfig,
     ContextMetricsMonitor,
+    UsageContextMonitor,
 )
 
 MCP_PROBE_TIMEOUT_SECONDS = 12.0
@@ -112,8 +113,12 @@ class AutonomousInvocationContext:
     def create_context_monitor(
         self,
         state: AutonomousState,
-    ) -> ContextMetricsMonitor | None:
-        """根据持久化状态创建本次调用的上下文监控器。"""
+    ) -> ContextMetricsMonitor | UsageContextMonitor | None:
+        """根据持久化状态创建本次调用的上下文监控器。
+
+        显式配置了 metrics 文件 → 外部 shim 字节源（opt-in）；否则
+        使用 provider 无关的 usage token 源（3.6 通用化裁决）。
+        """
         if not state.context_guard_enabled:
             return None
 
@@ -122,9 +127,14 @@ class AutonomousInvocationContext:
             metrics_file=state.context_metrics_file,
             warning_bytes=state.context_warning_bytes,
             hard_limit_bytes=state.context_hard_limit_bytes,
+            context_window_tokens=state.context_window_tokens,
+            warning_tokens=state.context_warning_tokens,
+            hard_limit_tokens=state.context_hard_limit_tokens,
             poll_seconds=state.context_poll_seconds,
         )
-        return ContextMetricsMonitor(config)
+        if state.context_metrics_file:
+            return ContextMetricsMonitor(config)
+        return UsageContextMonitor(config)
 
     def probe_environment_capabilities(
         self,
