@@ -232,7 +232,7 @@ A 组只新增"读与观测"，耦合面几乎不扩大；B 组每项都显著�
   驱动层，可注入）；`autonomous-status` 文本/JSON 呈现。写失败
   fail-open、解析逐行 fail-closed；不动状态模型（不触 v2 frozen
   shape）。
-- A2 拓扑权威图：**done**（2026-08-26）——`autonomous_graph_mermaid()`
+- A2 拓扑权威图：**done**（2026-08-26，50fc4bb）——`autonomous_graph_mermaid()`
   直接渲染编译后的生产图；`tests/test_autonomous_graph_topology.py`
   三重钉死（拓扑精确 pin、薄星形结构不变量、档案同步）；权威图内嵌
   本文 §1.2（`A2-TOPOLOGY-PIN` 标记块，禁止手工修改）。
