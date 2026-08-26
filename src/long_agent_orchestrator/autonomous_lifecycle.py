@@ -64,6 +64,7 @@ cannot truncate valid work; it only catches continuation-policy defects.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -80,12 +81,19 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
+from long_agent_orchestrator.graph_transition_history import (
+    record_graph_transition,
+)
 
 UtcNowIso = Callable[[], str]
 SaveStateHandler = Callable[
     [AutonomousState, Path],
     Path,
 ]
+Clock = Callable[[], float]
+# A1 observability: one transition entry per completed control step.
+# Injectable for deterministic tests; the default never raises.
+TransitionRecorder = Callable[..., None]
 
 # Consecutive no-progress control steps tolerated before the lifecycle
 # invocation stops itself. This is NOT a cap on total transitions: any step
@@ -204,6 +212,10 @@ def run_autonomous_lifecycle(
     utc_now_iso: UtcNowIso = (
         lambda: datetime.now(UTC).isoformat()
     ),
+    clock: Clock = time.monotonic,
+    transition_recorder: TransitionRecorder = (
+        record_graph_transition
+    ),
 ) -> AutonomousLifecycleRunResult:
     """Drive the persisted control graph until a true operator boundary.
 
@@ -227,6 +239,8 @@ def run_autonomous_lifecycle(
     no_progress_steps = 0
 
     while True:
+        step_started_mono = clock()
+
         graph_step: AutonomousGraphStepResult = (
             run_autonomous_graph_control_step(
                 autonomous_state=state,
@@ -243,6 +257,18 @@ def run_autonomous_lifecycle(
 
         stages_started = (
             graph_step.stages_started
+        )
+
+        # A1 observability: one transition entry per completed
+        # control step. The recorder is fail-open by contract and is
+        # never consulted by routing or any semantic decision.
+        transition_recorder(
+            task_directory,
+            next_action=graph_step.next_action,
+            loop_directive=graph_step.loop_directive,
+            stages_started=stages_started,
+            status_after=state.status,
+            duration_seconds=clock() - step_started_mono,
         )
 
         if (

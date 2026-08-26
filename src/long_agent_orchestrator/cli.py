@@ -103,6 +103,10 @@ from long_agent_orchestrator.failure_classification import (
     FailureSignalSnapshot,
     classify_failure,
 )
+from long_agent_orchestrator.graph_transition_history import (
+    GraphTransitionRecord,
+    load_graph_transitions,
+)
 from long_agent_orchestrator.handoff_docs import (
     DevDocsSnapshot,
     HandoffValidationError,
@@ -1055,6 +1059,27 @@ def _status_human_recovery_view(
     )
 
 
+# A1 observability: status displays the most recent graph control-step
+# transitions; the full bounded history stays in the task artifact.
+_STATUS_GRAPH_TRANSITION_LIMIT = 20
+
+
+def _graph_transition_payload(
+    record: GraphTransitionRecord,
+) -> dict[str, object]:
+    """Project one transition record for the status JSON payload."""
+
+    return {
+        "sequence": record.sequence,
+        "recorded_at": record.recorded_at,
+        "next_action": record.next_action,
+        "loop_directive": record.loop_directive,
+        "stages_started": record.stages_started,
+        "status_after": record.status_after,
+        "duration_seconds": record.duration_seconds,
+    }
+
+
 def _print_autonomous_outcome(
     state: AutonomousState,
     *,
@@ -1182,6 +1207,19 @@ def _print_autonomous_outcome(
             payload["request_id"] = pending.request_id
         if state.last_decision_source is not None:
             payload["last_decision_source"] = state.last_decision_source
+        if task_directory is not None:
+            transitions = load_graph_transitions(task_directory)
+            payload["graph_transitions"] = [
+                _graph_transition_payload(record)
+                for record in (
+                    transitions[
+                        -_STATUS_GRAPH_TRANSITION_LIMIT:
+                    ]
+                )
+            ]
+            payload["graph_transitions_total"] = (
+                len(transitions)
+            )
         print(
             json.dumps(
                 payload,
@@ -1426,6 +1464,23 @@ def _print_autonomous_outcome(
     # 决策来源
     if state.last_decision_source is not None:
         print(f"Human decision source: {state.last_decision_source}")
+
+    # 图控制步转移历史（A1 可观测性）
+    if task_directory is not None:
+        transitions = load_graph_transitions(task_directory)
+        if transitions:
+            print("Graph transitions:")
+            for record in (
+                transitions[-_STATUS_GRAPH_TRANSITION_LIMIT:]
+            ):
+                print(
+                    f"  #{record.sequence} "
+                    f"{record.next_action} -> "
+                    f"{record.loop_directive} "
+                    f"(status={record.status_after}, "
+                    f"stages={record.stages_started}, "
+                    f"{record.duration_seconds:.2f}s)"
+                )
 
 
 def _autonomous_exit_code(state: AutonomousState) -> int:

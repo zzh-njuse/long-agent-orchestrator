@@ -52,6 +52,9 @@ from long_agent_orchestrator.cli import (
     _task_directory,
     main,
 )
+from long_agent_orchestrator.graph_transition_history import (
+    load_graph_transitions,
+)
 from long_agent_orchestrator.stage_runner import (
     STAGE_COMPLETE_RESULT,
 )
@@ -1751,3 +1754,127 @@ def test_durable_checkpoint_persisted_between_stages(
     saved = load_autonomous_state(task_directory)
     assert saved is not None
     assert saved.status == "completed"
+
+
+# ══════════════════════════════════════════════════════════════════
+# A1: control-step transition history
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_lifecycle_records_transition_history_per_control_step(
+    tmp_path: Path,
+) -> None:
+    """Each persisted control step appends exactly one transition."""
+
+    task_directory = tmp_path / "task-state"
+    task_directory.mkdir()
+
+    result = run_autonomous_lifecycle(
+        state=_paused_stage_complete_state(
+            repository_path="/tmp/repo",
+        ),
+        task_directory=task_directory,
+        stages_started=0,
+        max_stages=10,
+        action_handlers=_static_handlers(),
+    )
+
+    assert result.stopped_no_progress is True
+
+    records = load_graph_transitions(task_directory)
+
+    # One record per control step (the no-progress guard ran three
+    # zero-progress steps before stopping the invocation).
+    assert [record.sequence for record in records] == [1, 2, 3]
+    assert all(
+        record.next_action == "run_development_stage"
+        for record in records
+    )
+    assert all(
+        record.loop_directive == "continue"
+        for record in records
+    )
+    assert all(
+        record.status_after == "paused" for record in records
+    )
+    assert all(
+        record.duration_seconds >= 0.0 for record in records
+    )
+    assert all(record.recorded_at.strip() for record in records)
+
+    # A second invocation on the same task directory (the resume path)
+    # continues the sequence monotonically across processes.
+    run_autonomous_lifecycle(
+        state=_paused_stage_complete_state(
+            repository_path="/tmp/repo",
+        ),
+        task_directory=task_directory,
+        stages_started=0,
+        max_stages=10,
+        action_handlers=_static_handlers(),
+    )
+
+    records = load_graph_transitions(task_directory)
+    assert [record.sequence for record in records] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+    ]
+
+
+def test_lifecycle_records_break_directive_transition(
+    tmp_path: Path,
+) -> None:
+    task_directory = tmp_path / "task-state"
+    task_directory.mkdir()
+
+    result = run_autonomous_lifecycle(
+        state=_paused_stage_complete_state(),
+        task_directory=task_directory,
+        stages_started=0,
+        max_stages=10,
+        action_handlers=_static_handlers(directive="break"),
+    )
+
+    assert result.stopped_no_progress is False
+
+    records = load_graph_transitions(task_directory)
+    assert [record.sequence for record in records] == [1]
+    assert records[0].loop_directive == "break"
+    assert records[0].next_action == "run_development_stage"
+
+
+def test_lifecycle_transition_recorder_is_injectable(
+    tmp_path: Path,
+) -> None:
+    task_directory = tmp_path / "task-state"
+    task_directory.mkdir()
+
+    ticks = iter([100.0, 102.5])
+    captured: list[dict[str, object]] = []
+
+    def recorder(
+        recorder_task_directory: Path,
+        **kwargs: object,
+    ) -> None:
+        assert recorder_task_directory == task_directory
+        captured.append(kwargs)
+
+    run_autonomous_lifecycle(
+        state=_paused_stage_complete_state(),
+        task_directory=task_directory,
+        stages_started=0,
+        max_stages=10,
+        action_handlers=_static_handlers(directive="break"),
+        clock=lambda: next(ticks),
+        transition_recorder=recorder,
+    )
+
+    assert len(captured) == 1
+    assert captured[0]["next_action"] == "run_development_stage"
+    assert captured[0]["loop_directive"] == "break"
+    assert captured[0]["status_after"] == "paused"
+    assert captured[0]["duration_seconds"] == 2.5
