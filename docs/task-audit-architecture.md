@@ -1215,3 +1215,9 @@ The remaining topics are primarily implementation-level:
    (`docs/requirement-state-and-evidence.md` §34).
 8. Exact Skill and MCP loading/configuration mechanism.
 9. Mutable external-reference freezing policy.
+   Resolved (architecture follow-up item 3.2, 2026-08-26): URL-class
+   external references are display-only context. The Controller never
+   fetches, freezes, fingerprints, or drift-tracks URL contents;
+   Requirement authority lives only in repository files frozen by a
+   Requirement Revision; the Auditor must not treat URL-derived claims
+   as verified Evidence (`docs/task-auditor-protocol.md` §10).

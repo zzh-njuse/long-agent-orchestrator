@@ -1232,6 +1232,12 @@ The remaining topics are primarily implementation-level:
    changes must increment or migrate the schema version explicitly.
 8. Exact Skill and MCP loading/configuration mechanism.
 9. Mutable external-reference freezing policy.
+   Resolved (architecture follow-up item 3.2, 2026-08-26): URL-class
+   external references are display-only context. The Controller never
+   fetches, freezes, fingerprints, or drift-tracks URL contents;
+   Requirement authority lives only in repository files frozen by a
+   Requirement Revision; URL-derived claims are never verified Evidence
+   (`docs/task-auditor-protocol.md` §10).
 
 ## Project Snapshot fingerprint v0.1
 

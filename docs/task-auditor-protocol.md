@@ -274,9 +274,21 @@ or:
       "value": "https://example.com/specification"
     }
 
-External mutable references may require a future freezing/provenance policy.
+External mutable references (the URL class) are deliberately
+display-only context. The finalized policy (architecture follow-up
+item 3.2, 2026-08-26):
 
-That policy is not finalized in protocol version 0.1.
+- The Controller never fetches, freezes, fingerprints, or
+  drift-tracks URL contents.
+- URL contents never carry Requirement authority. Authoritative
+  Requirement content must exist as repository files frozen by a
+  Requirement Revision.
+- The Auditor must not treat URL-derived claims as verified.
+  Verified Evidence must come from frozen Requirement Revision,
+  Project Snapshot, and Audit Cycle artifacts.
+- The `kind: "url"` slot remains informational for display. Any
+  future freezing/provenance policy requires an explicit protocol
+  version change and must not be assumed by implementations.
 
 ---
 
@@ -1647,6 +1659,15 @@ This protocol does not yet finalize:
    creates the immutable Human Verification Response
    (`docs/task-audit-runtime-foundation.md`, Phase 3D-5b2c13).
 5. active PLAN reconciliation after Requirement Revision;
+   Implementation ruling (D3 ruling, architecture follow-up item 2.5,
+   2026-08-25): apply never mechanically alters the PLAN. The PLAN is
+   retained and re-reviewed: the next continuation's audit-cycle
+   resolution detects the `active.json` pointer change and bootstraps a
+   fresh Audit Cycle whose rebuilt all-pending Requirement State is
+   bound to the new Requirement Revision + Project Snapshot + Cycle;
+   old Evidence remains historical in its old cycle directory. Each PLAN
+   revision is stamped with the active Requirement Revision id as pure
+   provenance, never a gate (`docs/human-autonomy-boundary.md` §3.5).
 6. backward compatibility for tasks without authoritative requirements;
    Implementation ruling: the legacy compatibility path. Without an active
    Requirement Revision, `bootstrap_audit_runtime` returns None and the
@@ -1660,6 +1681,12 @@ This protocol does not yet finalize:
    than silently misread (`docs/requirement-state-and-evidence.md` §34).
 8. exact Skill/MCP loading mechanism;
 9. mutable external-reference freezing policy.
+   Implementation ruling (architecture follow-up item 3.2, 2026-08-26):
+   URL-class external references are display-only context. The
+   Controller never fetches, freezes, fingerprints, or drift-tracks URL
+   contents; Requirement authority lives only in repository files frozen
+   by a Requirement Revision; the Auditor must not treat URL-derived
+   claims as verified Evidence (§10).
 
 The remaining open topics are handled in later implementation-design stages.
 

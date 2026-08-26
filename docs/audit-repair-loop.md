@@ -1396,6 +1396,11 @@ The following implementation-level topics remain:
 10. backward compatibility for tasks without authoritative Requirement files;
 11. exact Skill/MCP loading mechanism;
 12. mutable external-reference freezing policy.
+   Resolved (architecture follow-up item 3.2, 2026-08-26): URL-class
+   external references are display-only context — never fetched,
+   frozen, or drift-tracked; Requirement authority lives only in
+   frozen repository files; URL-derived claims are never verified
+   Evidence (`docs/task-auditor-protocol.md` §10).
 
 These should be resolved during staged implementation design rather than by
 expanding the core architecture further.
