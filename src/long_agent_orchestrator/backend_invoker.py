@@ -146,6 +146,23 @@ def _payload_text(
     return value if isinstance(value, str) else None
 
 
+_TIMEOUT_FAILURE_KINDS: frozenset[FailureKind] = frozenset(
+    {
+        "timeout",
+        "idle_timeout",
+        "model_progress_timeout",
+        "tool_execution_timeout",
+    },
+)
+"""Every normalized failure kind that represents an actual timeout.
+
+Wall-clock timeout plus the three watchdog policies. The specific
+kinds stay distinct (recovery routing keys on them); only the
+legacy-compatible ``timed_out`` flag folds them together. Explicit
+cancellation is never a timeout.
+"""
+
+
 def _project_attempt_result(
     outcome: InvocationOutcome,
 ) -> BackendAttemptResult:
@@ -197,7 +214,9 @@ def _project_attempt_result(
     return BackendAttemptResult(
         exit_code=exit_code,
         timed_out=(
-            failure is not None and failure.kind == "timeout"
+            execution.status != "cancelled"
+            and failure is not None
+            and failure.kind in _TIMEOUT_FAILURE_KINDS
         ),
         duration_seconds=usage.runtime_seconds,
         is_error=not completed,

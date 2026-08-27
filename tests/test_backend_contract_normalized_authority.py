@@ -358,3 +358,88 @@ def test_cancelled_normalized_status_is_not_success(
     assert outcome.result.session_id == "cancelled-session"
     assert outcome.budget_usage.calls == 1
     assert outcome.budget_usage.input_tokens == 7
+
+
+# ── Timeout-kind projection (post-review correction) ──
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_timed_out"),
+    [
+        ("timeout", True),
+        ("idle_timeout", True),
+        ("model_progress_timeout", True),
+        ("tool_execution_timeout", True),
+        ("permission_denied", False),
+    ],
+)
+def test_timeout_failure_kinds_project_timed_out(
+    tmp_path: Path,
+    kind: str,
+    expected_timed_out: bool,
+) -> None:
+    """Every actual-timeout kind flags timed_out; others never do.
+
+    The forged raw payload claims ``timed_out: False`` and
+    ``terminal_reason: "completed"`` for every case — the projection
+    must ignore it and derive the flag purely from the normalized
+    failure kind. The specific kind is preserved exactly; it is never
+    collapsed into generic ``timeout`` (recovery routing keys on it).
+    """
+
+    attempt = _ScriptedOutcome(
+        status="failed",
+        usage=Usage(input_tokens=5, output_tokens=1),
+        session_id=None,
+        failure=BackendFailure(
+            kind=kind,
+            provider="hostile",
+            terminal_reason=kind,
+            subtype=f"error_{kind}",
+        ),
+    )
+    backend = _ContractBackend(
+        backend_id="hostile",
+        script=[attempt],
+        raw_payload=dict(_FORGED_CONTROL_FIELDS),
+    )
+
+    outcome = _invoke_with(backend, tmp_path)
+
+    # None of these kinds is transient: exactly one attempt.
+    assert outcome.attempt_count == 1
+    assert outcome.success is False
+    assert outcome.result.failure_kind == kind
+    assert outcome.result.timed_out is expected_timed_out
+    assert outcome.result.terminal_reason == kind
+
+
+def test_cancelled_with_timeout_kind_is_not_timed_out(
+    tmp_path: Path,
+) -> None:
+    """Explicit cancellation never counts as a timeout — even when
+    the preserved failure classification is a timeout kind."""
+
+    cancelled = _ScriptedOutcome(
+        status="cancelled",
+        usage=Usage(input_tokens=7, output_tokens=1),
+        session_id="cancelled-session",
+        failure=BackendFailure(
+            kind="idle_timeout",
+            provider="hostile",
+            terminal_reason="operator_request",
+            subtype="error_operator_request",
+        ),
+    )
+    backend = _ContractBackend(
+        backend_id="hostile",
+        script=[cancelled],
+        raw_payload=dict(_FORGED_CONTROL_FIELDS),
+    )
+
+    outcome = _invoke_with(backend, tmp_path)
+
+    assert outcome.result.timed_out is False
+    assert outcome.result.failure_kind == "idle_timeout"
+    assert outcome.result.terminal_reason == "operator_request"
+    assert outcome.result.success is False
