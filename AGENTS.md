@@ -66,3 +66,6 @@ For roadmap implementation phases:
   user explicitly asks Codex to execute it, or give the exact command to the user.
 - By default, let the user run Claude and report the result for review.
 - Do not start autonomous monitoring, polling, or background supervision unless the user explicitly requests it.
+- Do not add `--max-budget-usd`, turn limits, artificial timeouts, or similar
+  execution caps to Claude commands unless the user explicitly asks for that exact
+  limit.
