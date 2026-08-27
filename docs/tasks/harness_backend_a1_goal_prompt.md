@@ -1,0 +1,19 @@
+/goal Complete Stage A1 of the HarnessBackend plan, and only A1, in this repository. The goal is achieved only when the neutral type module and synchronous port exist, FailureKind has been mechanically relocated without behavior change, the focused tests and the full quality gate all pass, and the final response reports exact evidence.
+
+Before editing, read AGENTS.md, docs/architecture/ADR-0001-harness-backend-boundary.md, Stage A1 in docs/tasks/harness_backend_a1_a4_implementation_plan.md, and the C2/C7/C10/C15 entries in docs/architecture/harness-backend-coupling-inventory.md. Treat ADR-0001 as authoritative. Do not repeat broad repository research and do not launch subagents.
+
+Implement only:
+1. Add src/long_agent_orchestrator/harness_backend.py with the neutral A1 vocabulary and synchronous HarnessBackend Protocol frozen by ADR-0001: BackendId, request-gated BackendCapabilities, opaque HarnessSessionRef, InvocationRequest, InvocationOutcome, ExecutionOutcome, ExecutionStatus with only completed/failed/cancelled, neutral BackendFailure, BackendCompatibilityError, the existing 17-value FailureKind, immutable per-provider-attempt Usage distinct from budget.BudgetUsage, ArtifactRef, CancellationResult, UsageSnapshot, ModelActivity, ToolPhase, ApiRetry, EventObserver, UnsupportedCapability, and invoke/cancel only.
+2. Model the contract with Python 3.12 typing and existing dependencies only. Value objects must be immutable, reject unknown fields where Pydantic is used, avoid provider-specific names and imports, and expose enough typed fields to represent the ADR without implementing runtime behavior. BackendFailure.provider is a neutral string. CancellationResult and cancel are mandatory. environment_probe is the sole optional observation. UnsupportedCapability and BackendCompatibilityError are pre-invocation exceptions, not outcome statuses.
+3. Move only the FailureKind Literal definition from claude_runner.py into harness_backend.py. claude_runner.py must directly import and re-export the identical object so every existing importer and classification behavior remains unchanged.
+4. Add tests/test_harness_backend_types.py covering frozen shapes, rejected extra fields where applicable, exact closed Literal vocabularies, capability request semantics that can be tested at the type level, event-kind shapes, immutable Usage versus cumulative BudgetUsage distinction, exception types, synchronous Protocol signatures, CancellationResult, and identity of claude_runner.FailureKind and harness_backend.FailureKind.
+
+Scope restrictions:
+- No A2 adapter package, registry, consumer migration, state/schema change, CLI change, async API, prompt change, documentation status update, or commit.
+- Apart from the new module and tests, the only permitted production edit is the mechanical FailureKind import/re-export in claude_runner.py. An optional package __init__ export is allowed only if required by the existing public API style.
+- Do not weaken tests, lint, typing, fail-closed behavior, or any frozen controller authority rule.
+- If an ADR detail is genuinely impossible to express in A1 without active-path changes, keep the active path unchanged, encode the neutral shape, and explain the deferred integration in the final report rather than implementing A2.
+
+Run tests/test_harness_backend_types.py and tests/test_failure_classification.py first. Then run exactly: uv run pytest -q; uv run ruff check .; uv run mypy src; git diff --check. Resolve all failures within A1 scope. Do not claim completion from focused tests alone.
+
+In the final response, surface the focused and full gate outputs, list every changed file, summarize the frozen public shapes and any deliberate non-runtime choices, confirm no A2 work or commits occurred, and include git status --short and git diff --stat so the goal evaluator can verify the condition.
