@@ -8,7 +8,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -18,30 +18,14 @@ from long_agent_orchestrator.effort import (
     validate_claude_effort,
 )
 
+# FailureKind moved to harness_backend.py (ADR-0001 §2.2); imported and
+# re-exported here unchanged so existing importers keep working.
+from long_agent_orchestrator.harness_backend import FailureKind
+
 # Linux commonly limits one execve argument to roughly 128 KiB,
 # independently of the much larger aggregate ARG_MAX. Keep large
 # prompts out of argv with a conservative safety margin.
 _PROMPT_STDIN_THRESHOLD_BYTES = 64 * 1024
-
-FailureKind = Literal[
-    "timeout",
-    "max_turns",
-    "budget_exhausted",
-    "api_quota_exhausted",
-    "api_subscription_invalid",
-    "api_account_frozen",
-    "api_account_blocked",
-    "rate_limited",
-    "api_error",
-    "invalid_json",
-    "permission_denied",
-    "process_error",
-    "context_limit",
-    "idle_timeout",
-    "model_progress_timeout",
-    "tool_execution_timeout",
-    "unknown",
-]
 
 
 _PERMISSION_MODES = {

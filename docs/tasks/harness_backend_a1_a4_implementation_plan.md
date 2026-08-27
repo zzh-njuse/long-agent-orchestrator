@@ -1,15 +1,15 @@
 # Harness Backend A1–A4 Implementation Plan
 
-Status: **planned — no stage started (A0 output)**
+Status: **A1 implemented and validated; A2–A4 planned**
 Date: 2026-08-27
 Authority: ADR-0001 (`docs/architecture/ADR-0001-harness-backend-boundary.md`);
 evidence: `docs/architecture/harness-backend-coupling-inventory.md`
 Governing frozen decisions: `docs/tasks/recovery_architecture_master_implementation.md`,
 `docs/tasks/architecture_followup_plan.md` (unchanged by this plan)
 
-Status language: everything below is `planned`. Nothing in A1–A4 is `implemented`
-or `validated` at authoring time. Track B (Task Pack SDK), Track C (Fault Lab),
-and a second real Harness are out of scope.
+Status language: A1 is implemented and validated as a neutral contract with no
+active-path behavior change. A2–A4 remain planned. Track B (Task Pack SDK),
+Track C (Fault Lab), and a second real Harness are out of scope.
 
 ## 0. Cross-stage rules
 
@@ -48,7 +48,7 @@ Intended files/modules:
   `ExecutionStatus`, `BackendFailure` (neutral `provider` string),
   `BackendCompatibilityError`, `FailureKind` (the 17-value vocabulary **moved
   here** from `claude_runner.py:26-44`; `claude_runner.py` then imports and
-  re-exports it), `Usage` (immutable per-provider-attempt measurement — the
+  re-exports it), `Usage` (immutable per-attempt measurement — the
   cumulative `BudgetUsage` ledger remains the distinct Controller-owned type in
   `budget.py`), `ArtifactRef`, `CancellationResult`, incremental event types
   (`UsageSnapshot`, `ModelActivity`, `ToolPhase`, `ApiRetry`), `EventObserver`
@@ -56,6 +56,23 @@ Intended files/modules:
   launch, no state mutation, no usage, no outcome), and the synchronous
   `HarnessBackend` Protocol (`invoke`/`cancel` only — single-operation model,
   ADR §2.1; `cancel` is mandatory for all backends).
+- 2026-08-27 correction (ADR §2.7, attempt-level invoke review):
+  `InvocationRequest` additionally carries `attempt_ordinal` (≥ 1 — replay
+  partner of the stable `invocation_id`; one invoke = one backend execution
+  attempt), `process_monitor_interval_seconds` (default 1.0, must be positive —
+  preserves watchdog cadence), an extensible non-empty Controller-owned
+  `call_kind` role string (autonomous `development`/`finalizer`/
+  `completion_audit` and legacy roles such as `plan_task`/`review_step`; the
+  backend transports but never interprets it), and neutral artifact/log context
+  (`task_id`, `operation_name` replacing `node_name`, `metadata`).
+  `BackendCapabilities` additionally declares supported provider-option names
+  (`provider_options`; undeclared names fail pre-invocation, effort additionally
+  requires value membership in `effort_levels`) and `tool_controls` (required by
+  non-empty `allowed_tools` or any non-None `available_tools`;
+  `permission_modes`/`safe_mode` checks remain separate). Construction-time
+  validation fails closed on blank `invocation_id`/`prompt`/`call_kind`,
+  `attempt_ordinal < 1`, `max_turns < 1`, non-positive `timeout_seconds`, and
+  non-positive monitor interval.
 - New tests: `tests/test_harness_backend_types.py` (frozen shapes, closed
   vocabularies, extra=forbid where pydantic is used, event-kind enumeration) plus
   a relocation equivalence check asserting `claude_runner.FailureKind` is the
@@ -103,19 +120,27 @@ Intended files/modules:
 - New: `src/long_agent_orchestrator/backends/registry.py` — the **sole backend
   composition root**: the only module permitted to import concrete adapters
   (ADR §2.5). It exposes a neutral factory (resolve by `BackendId`, construct
-  `ClaudeBackend` wrapping the existing `BudgetedClaudeRunner` stack).
+  `ClaudeBackend` wrapping the existing single-attempt runner stack —
+  `ClaudeRunner`/`LoggedClaudeRunner`; never a retry loop, ADR §2.7).
 - Adapted (factory seams only): `autonomous_runtime.py` (`create_runner`
-  delegates to the registry's neutral interface — it does not import
-  `backends.claude`); `autonomous_invocation.py`,
+  composes the Controller-side invoker over a registry-resolved backend — it
+  does not import `backends.claude`); `autonomous_invocation.py`,
   `autonomous_stage_execution.py`, `structured_finalizer.py`,
   `task_runtime.py`/`execution.py` (legacy chain) — switch their typed
   dependencies from runner types to port types, in separate commits per consumer.
 - Kept as neutral core modules (policy stays): `progress_monitor.py` (consumes
   normalized events), `context_guard.py` (thresholds/decisions),
-  `transient_api_retry.py` (policy over `BackendFailure`), `budget.py`,
-  `run_logger.py` (retyped to `ExecutionOutcome`/artifacts),
-  `budgeted_claude_runner.py`/`logged_claude_runner.py` (become internal to
-  `backends/claude/`, still composing the moved runner).
+  `transient_api_retry.py` (policy over `BackendFailure` — stays core),
+  `budget.py`, `run_logger.py` (retyped to `ExecutionOutcome`/artifacts).
+- **Controller-side invoker (ADR §2.7, corrected 2026-08-27)**:
+  `budgeted_claude_runner.py`'s budget checks and transient-retry loop are
+  adapted/refactored into a neutral Controller-side invoker around
+  `HarnessBackend` — one `invoke` per backend execution attempt; the
+  `invocation_id` stays stable across retries while `attempt_ordinal`
+  increments from 1; a budget refusal before launch performs no invoke and
+  produces no `Usage`; adapters must not hide retries inside `invoke`.
+  `logged_claude_runner.py` (logged single-attempt provider execution) stays
+  inside `backends/claude/`.
 
 Allowed behavior changes: observable behavior must be identical — same argv, same
 artifacts (`logs/*.json`, `*.events.ndjson`), same failure kinds, same kill
@@ -172,10 +197,14 @@ Intended files/modules:
   invented; the CLI prints the error and exits non-zero. Legacy archives missing
   the new fields default to `backend_id="claude"`/contract v0 and proceed
   normally.
-- Idempotent replay: invocation identity `(invocation_id, turn_ordinal)` persisted
-  before the call (extending `active_call_sequence`/`active_call_kind` semantics).
-  Accounting is unchanged — **every real provider/API retry attempt remains
-  billable and counted** in `budget.py`/`budgeted_claude_runner` bookkeeping.
+- Idempotent replay: invocation identity `(invocation_id, attempt_ordinal)`
+  persisted before the call (extending `active_call_sequence`/
+  `active_call_kind` semantics; corrected 2026-08-27 from turn ordinal per ADR
+  §2.7 — one entry per backend execution attempt).
+  Accounting is unchanged — **every Controller-visible backend retry attempt remains
+  billable and counted** in `budget.py`/Controller-side-invoker bookkeeping,
+  each returned `Usage` recorded exactly once, and a budget refusal before
+  launch performs no invoke and produces no `Usage`.
   Only duplicate delivery or replay of the exact same invocation attempt's
   terminal outcome is applied once: the first terminal outcome wins, later
   deliveries are logged as replay evidence, and no second state transition or
@@ -278,12 +307,12 @@ capability row; "cross-Harness validated" remains unclaimed).
 | C6 session identity/`--resume` chain | A2 (ref semantics) + A3 (durable guard) | |
 | C7 effort vocabulary | A1 + A2 | capability-declared option |
 | C8 structured-output contract | A2 | `BackendCapabilities.structured_output` |
-| C9 transient retry policy | A1 + A2 | policy over `BackendFailure` |
-| C10 budget typed on ClaudeRunResult | A1 | retyped to `Usage` |
+| C9 transient retry policy | A1 + A2 | policy over `BackendFailure`; retry loop moves to the Controller-side invoker (ADR §2.7) |
+| C10 budget typed on ClaudeRunResult | A1 | retyped to per-attempt `Usage`, recorded once by the Controller-side invoker (ADR §2.7) |
 | C11 run artifacts | A2 | `ArtifactRef` handles |
 | C12 environment capability probe | A2 | declared capability; fail-open preserved |
 | C13 persisted Claude-named fields | A3 | additive trio; names retained |
-| C14 legacy pipeline runner typing | A2 | `TaskRuntimeContext.runner` → port type |
+| C14 legacy pipeline runner typing | A2 | `TaskRuntimeContext.runner` → Controller-side invoker over the port (ADR §2.7) |
 | C15 cancellation/lifecycle | A1 (contract) + A2 (semantics) | SIGTERM-drain preserved |
 | C16 CLI flag naming (`--claude-executable` etc.) | **retained-compatibility** | no migration; may gain `--backend` in a future track |
 | C17 verification.py `failure_kind` collision | **retained-compatibility** | orchestrator-local vocabulary (follow-up plan N6); documented, untouched |

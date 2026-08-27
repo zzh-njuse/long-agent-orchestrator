@@ -28,7 +28,7 @@ A0 修正的两处本档案假设（详见清单 §5 与 ADR §3）：`HarnessBa
 的 async 最小接口草案已在原处标注 superseded）；core 需要**少量规范化增量
 事件**（usage/model activity/tool phase/api retry），不能是
 outcome-only——`progress_monitor` 与 `context_guard` 的超时/上下文策略依赖
-逐事件事实。A1–A4 仍为 `planned`；本节不改变第 10 节其余各行状态。
+逐事件事实。A1 已于 2026-08-27 实现并通过契约与全量门禁；A2–A4 仍为 planned。
 
 ## 1. 项目重新定位
 
@@ -333,7 +333,7 @@ Pack 不得：
 |---|---|---|
 | 0 | 本总体设计、术语和状态口径归档 | **design archived** |
 | A0 | Claude coupling inventory 与 ADR | **done（2026-08-27）：inventory + ADR-0001 + A1–A4 计划交付；见 §0.1，运行时未变** |
-| A1 | Backend Port + 归一化模型 | planned |
+| A1 | Backend Port + 归一化模型 | **implemented + validated（2026-08-27）：中性 contract/types、FailureKind 机械迁移；无 active-path 行为变更，尚无真实 Backend adapter** |
 | A2 | ClaudeBackend | planned |
 | A3 | 状态兼容与幂等恢复 | planned |
 | A4 | ScriptedBackend + contract tests + import guard | planned |

@@ -32,12 +32,14 @@ resumes.
 
 Introduce a **synchronous** `HarnessBackend` port with normalized types in a new
 neutral module (`src/long_agent_orchestrator/harness_backend.py`, new), implemented
-for v0 by `backends/claude/` (new package) wrapping the existing runner stack
-unchanged in behavior. The port covers exactly: one invocation operation (fresh or
-continuing a prior session), cancellation of an active invocation, session
-identity, capabilities, incremental events, terminal outcomes, failures, usage,
-artifacts, and raw diagnostic provenance. Migration stages A1–A4 are defined in
-`docs/tasks/harness_backend_a1_a4_implementation_plan.md`.
+for v0 by `backends/claude/` (new package) wrapping the existing single-attempt
+runner stack unchanged in behavior. One `invoke` is exactly one backend execution
+attempt (§2.7): budget checks, retry policy and scheduling, usage aggregation, and
+replay deduplication stay Controller-owned. The port covers exactly: one invocation
+operation (fresh or continuing a prior session), cancellation of an active
+invocation, session identity, capabilities, incremental events, terminal outcomes,
+failures, usage, artifacts, and raw diagnostic provenance. Migration stages A1–A4
+are defined in `docs/tasks/harness_backend_a1_a4_implementation_plan.md`.
 
 ### 2.1 Operation model (v0, frozen)
 
@@ -46,15 +48,22 @@ Session creation and execution are **one operation**. There is no separate
 
 | Operation | Signature shape | Maps to today |
 |---|---|---|
-| `invoke` | `invoke(request: InvocationRequest) -> InvocationOutcome` | `ClaudeRunner.run(...)` full argv assembly `claude_runner.py:288-441`; fresh-session conventions in `autonomous_recovery.py:763-765` (finalizer), `autonomous_completion_audit.py:156-160` (audit), `autonomous_development_stage.py:339` — all are invocations with no prior ref |
+| `invoke` | `invoke(request: InvocationRequest) -> InvocationOutcome` | `ClaudeRunner.run(...)` — one backend execution attempt (§2.7) — full argv assembly `claude_runner.py:288-441`; fresh-session conventions in `autonomous_recovery.py:763-765` (finalizer), `autonomous_completion_audit.py:156-160` (audit), `autonomous_development_stage.py:339` — all are invocations with no prior ref |
 | `cancel` | `cancel(invocation_id, *, reason) -> CancellationResult`; idempotent; mandatory for every backend; targets an active invocation, never a durable session | `_terminate_process_group` `claude_runner.py:1149-1164`; monitor kill reasons `claude_runner.py:659-730` |
 
-`InvocationRequest` carries: prompt; the stable `invocation_id`; `call_kind`
-(development/finalizer/completion_audit — a property of the request's role, not of
-session identity); an optional prior `HarnessSessionRef` for continuation;
-structured-output schema (optional); turn budget (max_turns); provider options map
-(effort etc.); tool/permission policy; additional directories; timeouts; and
-callbacks (process started, monitor, event observer). `InvocationOutcome` =
+`InvocationRequest` carries: prompt; the stable `invocation_id`;
+`attempt_ordinal` (from 1 — each retry of one logical Controller call reuses the
+`invocation_id` and increments it, §2.7); `call_kind` (an extensible, non-empty,
+Controller-owned role string — autonomous `development`/`finalizer`/
+`completion_audit` today and legacy roles such as `plan_task`/`review_step`; a
+property of the request, not of session identity; the backend transports it for
+attribution/logging and never interprets it); an optional prior
+`HarnessSessionRef` for continuation; structured-output schema (optional); turn
+budget (max_turns); provider options map (effort etc.); tool/permission policy;
+additional directories; timeouts including the process monitor interval
+(watchdog cadence); artifact/log context (`task_id`, `operation_name` replacing
+`node_name`, `metadata`); and callbacks (process started, monitor, event
+observer). `InvocationOutcome` =
 `ExecutionOutcome` (§2.2) plus the resulting optional `HarnessSessionRef`, present
 when the backend created or continued a session. Rationale:
 `budgeted_claude_runner.run` (:149-171) and `autonomous_invocation.run`
@@ -76,9 +85,13 @@ False` and returns no ref (every invoke is fresh).
   feature. A fresh invocation (no prior ref) does **not** require
   `session_resume`; an invocation carrying a prior `HarnessSessionRef` does. A
   structured-output schema in the request requires `structured_output`;
-  registered event observers require `stream_events`; an effort option requires
-  membership in `effort_levels`; a tool/permission policy requires
-  `permission_modes`/`safe_mode`. Motivation: CLI flags `cli.py:6408-6414`
+  registered event observers require `stream_events`; a provider option whose
+  name is not among the declared `provider_options` names fails pre-invocation,
+  and an effort option additionally requires membership in `effort_levels`; a
+  tool/permission policy requires `permission_modes`/`safe_mode`, and non-empty
+  `allowed_tools` or any non-None `available_tools` requires `tool_controls`
+  (permission-mode and safe-mode checks remain separate from it). Motivation:
+  CLI flags `cli.py:6408-6414`
   (effort choices), probe `autonomous_runtime.py:171`, structured-output
   reliance (`structured_finalizer.py:917-933`). A request that uses a missing
   capability fails closed **before invocation** with `UnsupportedCapability` —
@@ -97,8 +110,10 @@ False` and returns no ref (every invoke is fresh).
   the adapter in A2; threshold/timeout policy stays in core.
 - **`ExecutionOutcome`** — terminal status (`completed | failed | cancelled`;
   there is no `unsupported` status — see below), `BackendFailure | None`, `Usage`
-  — the **immutable per-provider-attempt** measurement (tokens, cost, runtime),
-  distinct from `BudgetUsage`, the cumulative Controller-owned ledger
+  — the **immutable per-attempt** measurement (tokens, cost, runtime) describing
+  exactly the one attempt identified by `invocation_id` + `attempt_ordinal`
+  (§2.7), never an aggregated retry series, distinct from `BudgetUsage`, the
+  cumulative Controller-owned ledger
   (`budget.py:6-33`) — `num_turns`, artifacts (log path + events path —
   `run_logger.py:18-34`), `raw_payload` (diagnostic only, never control flow).
 - **`BackendFailure`** — normalized `kind` (the existing 17-value `FailureKind`
@@ -130,18 +145,23 @@ during cancellation) is preserved: a cancelled invocation may still carry the
 flushed final result's usage/session metadata, with the cancellation reason owning
 the terminal status (`claude_runner.py:665-718`).
 
-Accounting and replay protection are distinct rules. **Every real provider/API
-attempt remains billable and counted**: each transient retry attempt inside
-`budgeted_claude_runner` (:269-283) is a real attempt and stays in the budget,
-exactly as today — the port does not change what counts as an attempt. The stable
-`invocation_id` (controller-generated, persisted before the call — today's
-`active_call_sequence`/`active_call_kind`, `autonomous_state.py:163-169`) plus a
-turn ordinal provide **duplicate-delivery protection only**: if the exact same
-invocation attempt's terminal outcome is delivered more than once (restart,
-duplicate callback, re-read result event), the Controller applies the first
-terminal outcome and records later deliveries as replay evidence — no state
-transition or budget entry is applied twice. Current flows have a single writer
-and never trigger this path; it is new machinery delivered with new tests in A3.
+Accounting and replay protection are distinct rules. **One `invoke` is exactly
+one backend execution attempt, and every attempt remains billable and counted**:
+the Controller-side invoker performs the budget check before launch (a refusal
+performs no invoke and produces no `Usage`), keeps the stable `invocation_id`
+(controller-generated, persisted before the call — today's
+`active_call_sequence`/`active_call_kind`, `autonomous_state.py:163-169`) across
+the retries of one logical call, and increments `attempt_ordinal` from 1 — the
+transient-retry loop that `budgeted_claude_runner` (:269-283) hides today moves
+to that invoker in A2 (§2.7); adapters must not hide retries inside `invoke`.
+Replay identity is `(invocation_id, attempt_ordinal)` — **not** any turn ordinal
+(corrected 2026-08-27): if the same attempt's terminal outcome is delivered more
+than once (restart, duplicate callback, re-read result event), the Controller
+applies the first terminal outcome and records later deliveries as replay
+evidence — no state transition or budget entry is applied twice, and each
+attempt's returned `Usage` is recorded exactly once. Current flows have a single
+writer and never trigger this path; it is new machinery delivered with new tests
+in A3.
 
 ### 2.4 Failure normalization with provenance
 
@@ -166,6 +186,11 @@ its motivating R2 incident noted in code.
   `claude_runner`/`budgeted_claude_runner`/`logged_claude_runner`/`effort`.
 - `effort.ClaudeEffort` becomes a Claude-backend option validated against declared
   `effort_levels`; core passes it opaquely.
+- `BudgetedClaudeRunner`'s budget checks and transient-retry loop are
+  adapted/refactored in A2 into a neutral **Controller-side invoker** around
+  `HarnessBackend` (a core module; `transient_api_retry.py` stays core) — one
+  `invoke` per backend execution attempt (§2.7). Logged single-attempt provider
+  execution may remain inside the Claude adapter.
 - A4 adds a static guard (AST-import test, optionally ruff `banned-api` config)
   enforcing this rule. The guard's allowlist contains exactly
   `backends/registry.py`; there is no broad exemption for `cli.py` or
@@ -195,6 +220,27 @@ its motivating R2 incident noted in code.
   `backend_contract_version` → same; legacy archives missing the fields → default
   `backend_id="claude"`/v0 and proceed normally. Never guess a recovery.
 
+### 2.7 Attempt-level invocation (2026-08-27 review correction)
+
+One `HarnessBackend.invoke` is **exactly one backend execution attempt**. A
+logical Controller call keeps a stable `invocation_id`; each retry reuses it and
+increments `attempt_ordinal` from 1; `ExecutionOutcome.usage` and `ArtifactRef`
+describe only that attempt. The **Controller owns** budget checks, retry policy
+and scheduling, usage aggregation, and replay deduplication — `ClaudeBackend`
+must not schedule Controller-level retries inside `invoke`. A single backend
+attempt may still contain harness/provider-internal retries surfaced as
+`ApiRetry`; those do not increment `attempt_ordinal`, and `Usage` is the
+provider-reported aggregate for that backend attempt. Consequently A2 adapts/refactors
+`BudgetedClaudeRunner` into a neutral Controller-side invoker around the port
+(`transient_api_retry.py` stays core), while logged provider execution may
+remain inside the Claude adapter. A budget refusal before launch performs no
+backend invoke and produces no `Usage`; every returned `Usage` is recorded once,
+and duplicate delivery of the same `(invocation_id, attempt_ordinal)` is
+recorded as replay evidence only (A3 replay identity — corrected from the
+earlier turn-ordinal wording). The §2.1–§2.3 wording above is amended in place;
+the archived roadmap contains no contradictory normative sentence about retry
+ownership, so it is untouched.
+
 ## 3. Considered alternatives
 
 1. **Outcome-only port** (no incremental events). Rejected: `progress_monitor` and
@@ -220,6 +266,9 @@ its motivating R2 incident noted in code.
 - The v0 port is synchronous, threaded, and preserves observable behavior: same
   argv, same artifacts, same failure kinds, same recovery routing. A2's gate is
   behavioral equivalence, not improvement.
+- Per-attempt accounting (§2.7): observable budget and retry behavior is
+  preserved by moving the retry loop to the Controller-side invoker — what
+  counts as an attempt, and that every real attempt is billed, never changes.
 - Deliberate semantic losses / non-lossless points (recorded, not hidden):
   - `structured_output_retry_exhausted` (CLI inner retry terminal reason,
     `structured_finalizer.py:96-103`) is Claude-specific: normalized as
