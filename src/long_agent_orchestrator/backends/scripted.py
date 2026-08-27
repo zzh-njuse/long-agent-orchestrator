@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +46,15 @@ from long_agent_orchestrator.harness_backend import (
 )
 
 SCRIPTED_PROVIDER: BackendId = "scripted"
+
+FINISHED_INVOCATION_RETENTION = 64
+"""Bounded per-backend retention of finished-invocation bookkeeping.
+
+Late ``cancel`` calls keep their observable ``already_terminal``
+reporting for recent invocations; invocations older than this window
+are reported as ``unknown_invocation`` instead of leaking memory for
+the process lifetime.
+"""
 
 _DEFAULT_CAPABILITIES = BackendCapabilities(
     session_resume=True,
@@ -132,6 +142,12 @@ class ScriptedBackend:
         self._cursor = 0
         self._artifact_sequence = 0
         self._active: dict[str, _ActiveInvocation] = {}
+        # Bounded retention of finished invocations: late-cancel
+        # reporting stays observable for recent invocations without an
+        # unbounded memory leak across a task lifetime.
+        self._finished: OrderedDict[str, _ActiveInvocation] = (
+            OrderedDict()
+        )
         self._active_lock = threading.Lock()
 
     @property
@@ -168,6 +184,12 @@ class ScriptedBackend:
         finally:
             with self._active_lock:
                 entry.finished = True
+                self._active.pop(request.invocation_id, None)
+                self._finished[request.invocation_id] = entry
+                while len(self._finished) > (
+                    FINISHED_INVOCATION_RETENTION
+                ):
+                    self._finished.popitem(last=False)
 
     def cancel(
         self,
@@ -178,7 +200,9 @@ class ScriptedBackend:
         """Idempotent, observable cancellation of an active attempt."""
 
         with self._active_lock:
-            entry = self._active.get(invocation_id)
+            entry = self._active.get(invocation_id) or (
+                self._finished.get(invocation_id)
+            )
 
             if entry is None:
                 return CancellationResult(

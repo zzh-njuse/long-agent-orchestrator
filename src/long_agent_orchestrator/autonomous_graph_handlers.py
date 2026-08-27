@@ -13,6 +13,7 @@ from long_agent_orchestrator.autonomous_graph import (
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+    clear_durable_session_identity,
     save_autonomous_state,
 )
 from long_agent_orchestrator.failure_provenance import (
@@ -207,7 +208,7 @@ def create_autonomous_runtime_action_handlers(
                     resolution=resolution,
                 )
 
-                autonomous_state.claude_session_id = None
+                clear_durable_session_identity(autonomous_state)
                 autonomous_state.current_stage_session_id = None
                 save_state_handler(
                     autonomous_state,

@@ -31,7 +31,10 @@ outcome-only——`progress_monitor` 与 `context_guard` 的超时/上下文策�
 逐事件事实。A1–A4 已于 2026-08-27 全部实现并通过各自聚焦测试与全量门禁
 （Track A 完成）：A1 中性契约、A2 ClaudeBackend 行为等价迁移、A3 持久
 Backend 身份/resume 兼容门/幂等终态重放、A4 ScriptedBackend + 共享 contract
-suite + 静态 import guard + README 能力状态。跨 Harness 兼容性仍未验证
+suite + 静态 import guard + README 能力状态。同日复审修正（fix-forward）：Controller 决策以规范化
+`ExecutionOutcome` 字段为唯一权威（raw payload 仅数据）、重放账本为任务生命周期集合（拒绝
+非相邻/重启后重复）、opaque session ref 实际驱动 resume（legacy 回退+同步清空）、显式取消返回
+`cancelled`（保留 drain 证据）。跨 Harness 兼容性仍未验证
 （唯一真实 Backend 仍为 Claude；见 §10 与 §13 状态口径）。
 
 ## 1. 项目重新定位

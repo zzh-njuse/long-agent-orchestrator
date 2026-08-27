@@ -15,6 +15,7 @@ from long_agent_orchestrator.autonomous_stage_execution import (
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+    clear_durable_session_identity,
     save_autonomous_state,
 )
 from long_agent_orchestrator.finalizer_result import (
@@ -225,7 +226,7 @@ class RecoveryService:
         state.last_stage_result = "plan_invalid"
         state.last_plan_error = message
         state.last_error = f"Persistent plan error: {message}"
-        state.claude_session_id = None
+        clear_durable_session_identity(state)
         state.current_stage_session_id = None
 
         save_autonomous_state(
@@ -273,7 +274,7 @@ class RecoveryService:
         state.failure_kind = "verification_invalid"
         state.last_stage_result = "verification_invalid"
         state.last_error = message
-        state.claude_session_id = None
+        clear_durable_session_identity(state)
         state.current_stage_session_id = None
 
         save_autonomous_state(
@@ -321,7 +322,7 @@ class RecoveryService:
             state.recovery_attempt_count = 0
             state.recovery_attempted_stage = None
             state.recovery_last_failure = None
-            state.claude_session_id = None
+            clear_durable_session_identity(state)
             state.current_stage_session_id = None
 
             # Stage-local attempt budget seam: this durable failure
@@ -377,7 +378,7 @@ class RecoveryService:
                     )
                 )
                 state.status = "paused"
-                state.claude_session_id = None
+                clear_durable_session_identity(state)
                 state.current_stage_session_id = None
 
                 save_autonomous_state(
@@ -419,7 +420,7 @@ class RecoveryService:
 
         if state.last_stage_result == "plan_invalid":
             state.status = "paused"
-            state.claude_session_id = None
+            clear_durable_session_identity(state)
             state.current_stage_session_id = None
 
             save_autonomous_state(
@@ -442,7 +443,7 @@ class RecoveryService:
                 state.last_error
                 or "invalid structured finalizer output"
             )
-            state.claude_session_id = None
+            clear_durable_session_identity(state)
             state.current_stage_session_id = None
 
             save_autonomous_state(
@@ -453,7 +454,7 @@ class RecoveryService:
 
         if state.failure_kind is not None:
             state.status = "blocked"
-            state.claude_session_id = None
+            clear_durable_session_identity(state)
             state.current_stage_session_id = None
 
             save_autonomous_state(
@@ -470,7 +471,7 @@ class RecoveryService:
             or outcome_subtype
             or "unknown"
         )
-        state.claude_session_id = None
+        clear_durable_session_identity(state)
         state.current_stage_session_id = None
 
         save_autonomous_state(

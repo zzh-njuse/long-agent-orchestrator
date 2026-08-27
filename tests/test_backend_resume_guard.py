@@ -121,6 +121,27 @@ def _service(
 # ── Guard unit semantics ──
 
 
+def test_negative_contract_version_is_rejected_at_model_boundary() -> None:
+    import pytest as _pytest
+    from pydantic import ValidationError
+
+    with _pytest.raises(ValidationError):
+        AutonomousState(
+            task_id="negative-version",
+            repository_path="/tmp/repository",
+            task_description="Negative contract version.",
+            base_commit="abc123",
+            backend_contract_version=-1,
+        )
+
+    from long_agent_orchestrator.autonomous_state_v2 import (
+        InvocationAccountingBlock,
+    )
+
+    with _pytest.raises(ValidationError):
+        InvocationAccountingBlock(backend_contract_version=-1)
+
+
 def test_unknown_backend_id_is_refused() -> None:
     with pytest.raises(BackendCompatibilityError) as excinfo:
         ensure_backend_resume_compatibility(

@@ -24,6 +24,25 @@ capability row (one real backend plus one scripted offline backend, no
 cross-Harness claim). Track B (Task Pack SDK), Track C (Fault Lab), and a
 second real Harness remain planned future tracks.
 
+Post-review correction (2026-08-27, `docs/tasks/harness_backend_a2_a4_review_correction.md`,
+fix-forward commits after `f611886`): the Controller-side invoker now
+consumes the normalized `ExecutionOutcome` fields (status/failure/usage)
+and the normalized session ref as the sole authority for success, retry
+classification, usage accounting, and resume chaining — `raw_payload`
+supplies only data the neutral contract does not model, and
+ScriptedBackend no longer synthesizes Claude-shaped control fields; the
+replay ledger is a task-lifetime persisted key set rejecting
+non-adjacent and post-reload duplicates, with budget refusals carrying
+stable logical identity; `(backend_id, opaque_session_ref,
+backend_contract_version)` is the canonical resume identity with legacy
+`claude_session_id` fallback and synchronized set/clear helpers at every
+rotation/reset path; explicit port cancellation returns status
+`cancelled` (drain evidence preserved) while monitor/timeout stops stay
+`failed`; negative contract versions are rejected at the model boundary,
+in-flight cancellation tests use deterministic start synchronization,
+and finished-invocation bookkeeping is bounded with observable
+late-cancel reporting.
+
 ## 0. Cross-stage rules
 
 - **Full quality gate (every stage, before acceptance):**

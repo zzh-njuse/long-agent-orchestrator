@@ -18,6 +18,7 @@ from long_agent_orchestrator.autonomous_stage_execution import (
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+    clear_durable_session_identity,
     save_autonomous_state,
 )
 from long_agent_orchestrator.handoff_docs import (
@@ -196,7 +197,7 @@ class CompletionAuditService:
             state.last_stage_result = "plan_invalid"
             state.last_plan_error = str(exc)
             state.last_error = f"Persistent plan snapshot error: {exc}"
-            state.claude_session_id = None
+            clear_durable_session_identity(state)
             state.current_stage_session_id = None
             save_autonomous_state(
                 state,
@@ -214,7 +215,7 @@ class CompletionAuditService:
                 "Completion audit did not produce a valid structured result"
             )
             state.last_error = state.last_plan_error
-            state.claude_session_id = None
+            clear_durable_session_identity(state)
             state.current_stage_session_id = None
             save_autonomous_state(
                 state,
@@ -241,7 +242,7 @@ class CompletionAuditService:
             state.last_stage_result = "plan_exhausted"
             state.last_plan_error = self.format_validation_errors(validation)
             state.last_error = state.last_plan_error
-            state.claude_session_id = None
+            clear_durable_session_identity(state)
             state.current_stage_session_id = None
             save_autonomous_state(
                 state,
@@ -286,7 +287,7 @@ class CompletionAuditService:
             "after correcting the reported issue"
         )
         state.last_error = state.last_plan_error
-        state.claude_session_id = None
+        clear_durable_session_identity(state)
         state.current_stage_session_id = None
 
         save_autonomous_state(

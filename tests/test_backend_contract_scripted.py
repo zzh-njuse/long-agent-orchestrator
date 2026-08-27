@@ -337,3 +337,49 @@ def test_scripted_backend_requires_script(
             script=[],
             run_directory=tmp_path / "runs",
         )
+
+
+def test_finished_invocation_bookkeeping_is_bounded(
+    tmp_path: Path,
+) -> None:
+    """Retention window keeps late-cancel observability, not a leak."""
+
+    from long_agent_orchestrator.backends.scripted import (
+        FINISHED_INVOCATION_RETENTION,
+    )
+    from long_agent_orchestrator.harness_backend import (
+        InvocationRequest,
+    )
+
+    backend = ScriptedBackend(
+        script=[ScriptedAttempt(terminal_reason="completed")],
+        run_directory=tmp_path / "runs",
+    )
+
+    total = FINISHED_INVOCATION_RETENTION + 20
+
+    for index in range(total):
+        backend.invoke(
+            InvocationRequest(
+                invocation_id=f"bounded-{index}",
+                prompt="bounded",
+                call_kind="development",
+            ),
+        )
+
+    assert backend.consumed_attempts == total
+
+    # Recent invocations keep their observable late-cancel reporting.
+    recent = backend.cancel(
+        f"bounded-{total - 1}",
+        reason="late",
+    )
+    assert recent.state == "already_terminal"
+
+    # Invocations evicted beyond the retention window are unknown —
+    # bounded memory, never an unbounded finished-entry leak.
+    evicted = backend.cancel(
+        "bounded-0",
+        reason="late",
+    )
+    assert evicted.state == "unknown_invocation"

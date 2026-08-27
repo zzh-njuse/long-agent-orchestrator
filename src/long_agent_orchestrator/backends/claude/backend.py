@@ -21,6 +21,7 @@ status) is preserved.
 from __future__ import annotations
 
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -64,6 +65,10 @@ from long_agent_orchestrator.harness_backend import (
 
 CLAUDE_PROVIDER: str = "claude"
 
+# Same policy as backends.scripted.FINISHED_INVOCATION_RETENTION
+# (kept local so concrete adapters never import each other).
+_FINISHED_INVOCATION_RETENTION = 64
+
 
 @dataclass
 class _ActiveInvocation:
@@ -104,6 +109,12 @@ class ClaudeBackend:
             environment_probe=True,
         )
         self._active: dict[str, _ActiveInvocation] = {}
+        # Bounded retention of finished invocations (see
+        # backends.scripted.FINISHED_INVOCATION_RETENTION): observable
+        # late-cancel reporting without an unbounded leak.
+        self._finished: OrderedDict[str, _ActiveInvocation] = (
+            OrderedDict()
+        )
         self._active_lock = threading.Lock()
 
     @property
@@ -158,6 +169,12 @@ class ClaudeBackend:
         finally:
             with self._active_lock:
                 entry.finished = True
+                self._active.pop(request.invocation_id, None)
+                self._finished[request.invocation_id] = entry
+                while len(self._finished) > (
+                    _FINISHED_INVOCATION_RETENTION
+                ):
+                    self._finished.popitem(last=False)
 
     def cancel(
         self,
@@ -167,16 +184,17 @@ class ClaudeBackend:
     ) -> CancellationResult:
         """Request termination of one active invocation (idempotent).
 
-        The reason becomes the terminal cause: when the Controller
-        registered a process monitor the runner's own monitor-kill path
-        applies it (SIGTERM drain preserved); otherwise the process
-        group still receives SIGTERM directly here so the invocation
-        terminates promptly. Cancelling an unknown, finished, or
-        already-cancelled invocation is a reporting no-op.
+        The reason becomes the terminal cause through the runner's
+        monitor-kill path (SIGTERM drain preserved). Cancelling an
+        unknown, finished, or already-cancelled invocation is a
+        reporting no-op; finished invocations stay observable
+        (``already_terminal``) within the bounded retention window.
         """
 
         with self._active_lock:
-            entry = self._active.get(invocation_id)
+            entry = self._active.get(invocation_id) or (
+                self._finished.get(invocation_id)
+            )
 
             if entry is None:
                 return CancellationResult(

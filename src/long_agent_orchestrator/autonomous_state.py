@@ -338,6 +338,44 @@ class AutonomousState(BaseModel):
     last_plan_error: str | None = None
 
 
+# ── 中性会话身份辅助（复核修正 F3，ADR-0001 §2.6）──
+
+
+def effective_resume_session_id(
+    state: AutonomousState,
+) -> str | None:
+    """当前 Backend 路径的规范 resume 身份。
+
+    ``(backend_id, opaque_session_ref, backend_contract_version)`` 是
+    规范持续身份；此函数解析其中的 opaque 引用：已有 opaque ref 时
+    必须使用它（legacy Claude 字段只是兼容镜像），旧档案没有
+    opaque ref 时按 Claude/v0 默认回退到 ``claude_session_id``。
+    backend_id 与合同版本由 resume guard 校验。
+    """
+
+    if state.opaque_session_ref:
+        return state.opaque_session_ref
+
+    return state.claude_session_id
+
+
+def set_durable_session_identity(
+    state: AutonomousState,
+    session_id: str | None,
+) -> None:
+    """一致地写入两个会话身份（opaque 为规范，Claude 为镜像）。"""
+
+    state.claude_session_id = session_id
+    state.opaque_session_ref = session_id
+
+
+def clear_durable_session_identity(state: AutonomousState) -> None:
+    """一致地清空两个会话身份，防止轮换/重置后残留可 resume 的引用。"""
+
+    state.claude_session_id = None
+    state.opaque_session_ref = None
+
+
 def _state_file_path(task_directory: Path) -> Path:
     """返回 autonomous-state.json 的路径。"""
     return task_directory / "autonomous-state.json"

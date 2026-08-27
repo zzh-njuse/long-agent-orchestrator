@@ -31,6 +31,7 @@ from long_agent_orchestrator.audit_runtime import (
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
+    clear_durable_session_identity,
     save_autonomous_state,
 )
 from long_agent_orchestrator.requirement_state import (
@@ -428,7 +429,7 @@ def _clear_human_required(
     recovered.last_error = None
     recovered.last_plan_error = None
 
-    recovered.claude_session_id = None
+    clear_durable_session_identity(recovered)
     recovered.current_stage_session_id = (
         None
     )

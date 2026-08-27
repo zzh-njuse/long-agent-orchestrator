@@ -83,6 +83,8 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousLockAcquireError,
     AutonomousState,
     acquire_autonomous_lock,
+    clear_durable_session_identity,
+    effective_resume_session_id,
     load_autonomous_state,
     release_autonomous_lock,
     save_autonomous_state,
@@ -3513,7 +3515,10 @@ def _should_resume_interrupted_plan_session(
             "tool_execution_timeout",
             "timeout",
         }
-        and state.claude_session_id is not None
+        and (
+            effective_resume_session_id(state)
+            is not None
+        )
         and (
             state.interrupted_resume_attempted_stage
             != current_stage_number
@@ -3901,7 +3906,7 @@ def _run_autonomous_resume(
                         return _autonomous_exit_code(existing)
 
                     # PLAN 审批不恢复旧 Claude session。
-                    existing.claude_session_id = None
+                    clear_durable_session_identity(existing)
                     existing.current_stage_session_id = None
                     save_autonomous_state(existing, task_directory)
 
@@ -3949,7 +3954,8 @@ def _run_autonomous_resume(
                     # 重置 handoff 状态以启动新阶段
                     existing.handoff_ready = True
                     existing.last_stage_result = "stage_complete"
-                existing.claude_session_id = None  # resume_session_id=None
+                # resume_session_id=None（两个会话身份一并清空）
+                clear_durable_session_identity(existing)
                 # session_generation 不在此处增加；
                 # 只有真正调用新 session 返回新 session_id 时
                 # 由 update_state_after_stage 统一增加。
@@ -4039,11 +4045,15 @@ def _run_autonomous_resume(
             return _autonomous_exit_code(state)
 
         # ── 非 waiting_input：正常 resume 流程 ──
-        # 判断是否需要恢复原 session
-        resume_session_id = existing.claude_session_id
+        # 判断是否需要恢复原 session（规范 resume 身份：opaque ref
+        # 优先，legacy Claude 字段仅作旧档案回退）
+        resume_session_id = effective_resume_session_id(existing)
 
-        # blocked 且无 session_id 时：创建新 session
-        if existing.status == "blocked" and existing.claude_session_id is None:
+        # blocked 且无可恢复 session 时：创建新 session
+        if (
+            existing.status == "blocked"
+            and resume_session_id is None
+        ):
             resume_session_id = None
 
         # 构建 resume prompt。
@@ -4104,7 +4114,9 @@ def _run_autonomous_resume(
                 # Start a new OS process but restore the interrupted Claude
                 # conversation. This does not revive the process/tool that
                 # timed out.
-                resume_session_id = existing.claude_session_id
+                resume_session_id = effective_resume_session_id(
+                    existing
+                )
                 is_new_session = False
                 existing.interrupted_resume_attempted_stage = (
                     stage_number
