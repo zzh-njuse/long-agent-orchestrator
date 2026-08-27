@@ -15,6 +15,21 @@ Status: **DESIGN ARCHIVE — PROPOSED, NOT IMPLEMENTED**
   conformance 验证。
 - 对外描述必须区分 `implemented`、`validated`、`designed` 与 `planned`。
 
+### 0.1 Track A0 产出（2026-08-27，design/inspection only）
+
+A0 代码级侦察与边界裁决已完成（未实施任何运行时变更）：
+
+- 逐符号耦合清单：`docs/architecture/harness-backend-coupling-inventory.md`
+- v0 Backend 边界裁决：`docs/architecture/ADR-0001-harness-backend-boundary.md`
+- A1–A4 实施计划：`docs/tasks/harness_backend_a1_a4_implementation_plan.md`
+
+A0 修正的两处本档案假设（详见清单 §5 与 ADR §3）：`HarnessBackend` v0 为
+**同步**单一 `invoke` 接口（现行运行时全同步线程模型，async 形态推迟；§5.2
+的 async 最小接口草案已在原处标注 superseded）；core 需要**少量规范化增量
+事件**（usage/model activity/tool phase/api retry），不能是
+outcome-only——`progress_monitor` 与 `context_guard` 的超时/上下文策略依赖
+逐事件事实。A1–A4 仍为 `planned`；本节不改变第 10 节其余各行状态。
+
 ## 1. 项目重新定位
 
 项目现有阶段可以定位为：一次对 coding harness 基本构成与 Goal-like 长程执行
@@ -127,6 +142,14 @@ artifact 与持久化 session id；难点是统一语义和兼容历史状态，
 
 最小接口：
 
+> **⚠️ SUPERSEDED by ADR-0001（2026-08-27）**：下方 async
+> `start`/`execute`/`resume`/`cancel` 最小接口草案已被
+> `docs/architecture/ADR-0001-harness-backend-boundary.md` 取代。裁决后的 v0 形态：
+> **同步**单一 `invoke(request) -> outcome`（可选携带前置 `HarnessSessionRef`，
+> 会话创建与执行合一），加面向活动调用的 `cancel(invocation_id)`（幂等、所有
+> Backend 必备）；`call_kind` 在请求侧，session ref 纯 opaque。本代码块按归档
+> 原文保留，仅作历史参考，不再代表设计方向。
+
 ```python
 class HarnessBackend(Protocol):
     @property
@@ -151,7 +174,8 @@ class HarnessBackend(Protocol):
 
 - `HarnessSessionRef` 对 core 不透明，provider session id 只能由 Adapter 解释；
 - core 不解析 Claude 专属 event、result 或错误文本；
-- 不支持的能力必须显式返回 unsupported，不得静默模拟成功；
+- 请求使用 Backend 未声明的能力时，必须在调用前抛出
+  `UnsupportedCapability`，不得启动进程或静默模拟成功；
 - 原始 provider payload 只作诊断证据，不得成为控制流事实；
 - 归一化失败仍保留 provider、原始 code、retry-after 和断流位置等 provenance；
 - capability 由 Backend 声明，Task Pack 只能提出要求，不能伪造能力。
@@ -308,7 +332,7 @@ Pack 不得：
 | 阶段 | 交付物 | 当前状态 |
 |---|---|---|
 | 0 | 本总体设计、术语和状态口径归档 | **design archived** |
-| A0 | Claude coupling inventory 与 ADR | **execution brief prepared，未实施** |
+| A0 | Claude coupling inventory 与 ADR | **done（2026-08-27）：inventory + ADR-0001 + A1–A4 计划交付；见 §0.1，运行时未变** |
 | A1 | Backend Port + 归一化模型 | planned |
 | A2 | ClaudeBackend | planned |
 | A3 | 状态兼容与幂等恢复 | planned |
