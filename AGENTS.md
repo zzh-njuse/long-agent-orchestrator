@@ -50,3 +50,19 @@ Operational rules:
   an available writable Windows staging path, validate it with `git apply --check`
   inside WSL, and apply it there. Do not replace patch-based editing with ad-hoc file
   rewriting.
+
+## No self-orchestration
+
+Do not use this repository's own `long-agent autonomous-start`,
+`autonomous-resume`, `autonomous-intervene`, or related autonomous runtime to
+modify this repository itself. The orchestrator under development must not use its
+target repository as itself during implementation work.
+
+For roadmap implementation phases:
+
+- First inspect the repository and prepare a bounded implementation brief, prompt,
+  acceptance criteria, and verification commands.
+- Then either invoke the external Claude Code CLI directly with `claude -p` when the
+  user explicitly asks Codex to execute it, or give the exact command to the user.
+- By default, let the user run Claude and report the result for review.
+- Do not start autonomous monitoring, polling, or background supervision unless the user explicitly requests it.

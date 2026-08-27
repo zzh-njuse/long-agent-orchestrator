@@ -308,7 +308,7 @@ Pack 不得：
 | 阶段 | 交付物 | 当前状态 |
 |---|---|---|
 | 0 | 本总体设计、术语和状态口径归档 | **design archived** |
-| A0 | Claude coupling inventory 与 ADR | **in progress（2026-08-27）** |
+| A0 | Claude coupling inventory 与 ADR | **execution brief prepared，未实施** |
 | A1 | Backend Port + 归一化模型 | planned |
 | A2 | ClaudeBackend | planned |
 | A3 | 状态兼容与幂等恢复 | planned |
