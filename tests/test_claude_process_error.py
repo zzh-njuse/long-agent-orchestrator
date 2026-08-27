@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from long_agent_orchestrator.claude_runner import ClaudeRunner
+from long_agent_orchestrator.backends.claude.process import ClaudeRunner
 
 
 def test_missing_claude_executable_returns_process_error() -> None:

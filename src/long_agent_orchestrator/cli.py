@@ -87,21 +87,20 @@ from long_agent_orchestrator.autonomous_state import (
     release_autonomous_lock,
     save_autonomous_state,
 )
-from long_agent_orchestrator.budget import EFFECT_FIRST_LIMITS
-from long_agent_orchestrator.budgeted_claude_runner import (
-    BudgetedClaudeRunner,
+from long_agent_orchestrator.backend_invoker import (
+    BackendInvoker,
     BudgetedRunResult,
 )
+from long_agent_orchestrator.backends.registry import (
+    DEFAULT_BACKEND_EFFORT,
+    default_backend_effort_levels,
+)
+from long_agent_orchestrator.budget import EFFECT_FIRST_LIMITS
 from long_agent_orchestrator.context_guard import (
     DEFAULT_CONTEXT_HARD_LIMIT_TOKENS,
     DEFAULT_CONTEXT_WARNING_TOKENS,
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     ContextGuardConfig,
-)
-from long_agent_orchestrator.effort import (
-    CLAUDE_EFFORT_LEVELS,
-    DEFAULT_CLAUDE_EFFORT,
-    ClaudeEffort,
 )
 from long_agent_orchestrator.failure_classification import (
     FailureClassification,
@@ -522,7 +521,7 @@ def _create_runtime_context(
         exist_ok=True,
     )
 
-    runner = BudgetedClaudeRunner(
+    runner = BackendInvoker(
         working_directory=repository_path,
         run_directory=logs_directory,
         executable=claude_executable,
@@ -6129,9 +6128,9 @@ def _add_continuous_arguments(
 
 
 def _resolve_autonomous_effort(
-    requested: ClaudeEffort | None,
-    persisted: ClaudeEffort = DEFAULT_CLAUDE_EFFORT,
-) -> ClaudeEffort:
+    requested: str | None,
+    persisted: str = DEFAULT_BACKEND_EFFORT,
+) -> str:
     """Resolve start/resume effort without hidden defaults."""
     if requested is not None:
         return requested
@@ -6409,8 +6408,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     autonomous_start_parser.add_argument(
         "--effort",
-        choices=CLAUDE_EFFORT_LEVELS,
-        default=DEFAULT_CLAUDE_EFFORT,
+        choices=default_backend_effort_levels(),
+        default=DEFAULT_BACKEND_EFFORT,
         help=("Claude Code effort level (default: %(default)s)"),
     )
     autonomous_start_parser.add_argument(
@@ -6525,7 +6524,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     autonomous_resume_parser.add_argument(
         "--effort",
-        choices=CLAUDE_EFFORT_LEVELS,
+        choices=default_backend_effort_levels(),
         default=None,
         help=(
             "Override the persisted Claude Code effort "
@@ -6593,7 +6592,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     autonomous_revise_plan_parser.add_argument(
         "--effort",
-        choices=CLAUDE_EFFORT_LEVELS,
+        choices=default_backend_effort_levels(),
         default=None,
         help=(
             "Override the persisted Claude Code effort for this Planning "

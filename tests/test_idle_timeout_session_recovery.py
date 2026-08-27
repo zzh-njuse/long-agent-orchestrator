@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from long_agent_orchestrator.autonomous_state import AutonomousState
-from long_agent_orchestrator.claude_runner import ClaudeRunner
+from long_agent_orchestrator.backends.claude.process import ClaudeRunner
 from long_agent_orchestrator.cli import (
     _should_resume_interrupted_plan_session,
 )

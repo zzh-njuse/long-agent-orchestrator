@@ -38,6 +38,7 @@ from long_agent_orchestrator.autonomous_environment_capabilities import (
     EnvironmentCapabilitySnapshot,
 )
 from long_agent_orchestrator.autonomous_state import (
+    DEFAULT_EFFORT,
     SCHEMA_VERSION,
     AutonomousState,
     AutonomousStatus,
@@ -49,10 +50,6 @@ from long_agent_orchestrator.context_guard import (
     DEFAULT_CONTEXT_HARD_LIMIT_TOKENS,
     DEFAULT_CONTEXT_WARNING_TOKENS,
     DEFAULT_CONTEXT_WINDOW_TOKENS,
-)
-from long_agent_orchestrator.effort import (
-    DEFAULT_CLAUDE_EFFORT,
-    ClaudeEffort,
 )
 from long_agent_orchestrator.failure_provenance import (
     FailureSignalProvenance,
@@ -171,7 +168,7 @@ class InvocationAccountingBlock(_FrozenBlock):
     session_generation: int = 0
     segment_count: int = 0
     max_turns: int = 40
-    effort: ClaudeEffort = DEFAULT_CLAUDE_EFFORT
+    effort: str = DEFAULT_EFFORT
     budget_usage: BudgetUsage = Field(default_factory=BudgetUsage)
     latest_log_path: str | None = None
     last_result: str | None = None

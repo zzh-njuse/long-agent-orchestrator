@@ -4,12 +4,12 @@ from pathlib import Path
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
 )
+from long_agent_orchestrator.backends.claude.logged_claude_runner import (
+    LoggedClaudeRunner,
+)
 from long_agent_orchestrator.cli import (
     _resolve_autonomous_effort,
     build_parser,
-)
-from long_agent_orchestrator.logged_claude_runner import (
-    LoggedClaudeRunner,
 )
 
 

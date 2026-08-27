@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from long_agent_orchestrator.claude_runner import ClaudeRunner
+from long_agent_orchestrator.backends.claude.process import ClaudeRunner
 
 
 def test_claude_runner_passes_permission_arguments(

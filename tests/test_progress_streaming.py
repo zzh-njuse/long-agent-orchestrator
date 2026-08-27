@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from long_agent_orchestrator.claude_runner import ClaudeRunner
-from long_agent_orchestrator.logged_claude_runner import LoggedClaudeRunner
+from long_agent_orchestrator.backends.claude.logged_claude_runner import (
+    LoggedClaudeRunner,
+)
+from long_agent_orchestrator.backends.claude.process import ClaudeRunner
 from long_agent_orchestrator.progress_monitor import RuntimeProgressState
 
 MODEL_TIMEOUT = 1800.0

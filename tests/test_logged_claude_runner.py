@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
-from long_agent_orchestrator.logged_claude_runner import LoggedClaudeRunner
+from long_agent_orchestrator.backends.claude.logged_claude_runner import (
+    LoggedClaudeRunner,
+)
 
 
 def test_logged_runner_executes_and_writes_log(tmp_path: Path) -> None:

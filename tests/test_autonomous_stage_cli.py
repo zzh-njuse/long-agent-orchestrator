@@ -66,8 +66,8 @@ def _disable_transient_api_retry_sleep(
     """Autonomous 测试保留重试次数，但不执行真实退避等待。"""
 
     monkeypatch.setattr(
-        "long_agent_orchestrator.budgeted_claude_runner."
-        "BudgetedClaudeRunner._sleep",
+        "long_agent_orchestrator.backend_invoker."
+        "BackendInvoker._sleep",
         lambda _self, _delay_seconds: None,
     )
 

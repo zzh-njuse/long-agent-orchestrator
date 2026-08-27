@@ -40,11 +40,15 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     save_autonomous_state,
 )
-from long_agent_orchestrator.budgeted_claude_runner import (
+from long_agent_orchestrator.backend_invoker import (
     BudgetedRunResult,
 )
 from long_agent_orchestrator.context_guard import (
     UsageContextMonitor,
+)
+from long_agent_orchestrator.harness_backend import (
+    BackendEvent,
+    UsageSnapshot,
 )
 from long_agent_orchestrator.progress_monitor import (
     RuntimeProgressState,
@@ -364,21 +368,27 @@ class AutonomousInvocationService:
                 task_directory,
             )
 
-        def _on_stream_event(
-            event: dict[str, Any],
+        def _on_backend_event(
+            event: BackendEvent,
         ) -> None:
             previous_actor = progress.active_actor
             previous_tool_count = len(
                 progress.active_tool_ids
             )
 
-            progress.observe_stream_event(event)
+            progress.observe_backend_event(event)
 
             # Provider-agnostic context-size signal (3.6 generalization):
             # feed per-request model usage to the usage-based monitor.
-            # Unusable events are ignored; liveness never depends on this.
-            if isinstance(context_monitor, UsageContextMonitor):
-                context_monitor.observe_usage(event)
+            # A usage snapshot is a metric, never a liveness signal.
+            if (
+                isinstance(event, UsageSnapshot)
+                and isinstance(
+                    context_monitor,
+                    UsageContextMonitor,
+                )
+            ):
+                context_monitor.observe_snapshot(event)
 
             lifecycle_changed = (
                 progress.active_actor != previous_actor
@@ -567,6 +577,7 @@ class AutonomousInvocationService:
         try:
             outcome = runner.run(
                 effective_prompt,
+                call_kind=call_kind,
                 json_schema=json_schema,
                 max_turns=max_turns,
                 resume_session_id=(
@@ -602,8 +613,8 @@ class AutonomousInvocationService:
                     state.context_poll_seconds
                 ),
                 stream_events=True,
-                stream_event_callback=(
-                    _on_stream_event
+                event_observer=(
+                    _on_backend_event
                 ),
             )
         except BaseException:

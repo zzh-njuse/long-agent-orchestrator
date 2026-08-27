@@ -1,6 +1,6 @@
 # Harness Backend A1–A4 Implementation Plan
 
-Status: **A1 implemented and validated; A2–A4 planned**
+Status: **A1, A2 implemented and validated; A3–A4 planned**
 Date: 2026-08-27
 Authority: ADR-0001 (`docs/architecture/ADR-0001-harness-backend-boundary.md`);
 evidence: `docs/architecture/harness-backend-coupling-inventory.md`
@@ -8,7 +8,11 @@ Governing frozen decisions: `docs/tasks/recovery_architecture_master_implementat
 `docs/tasks/architecture_followup_plan.md` (unchanged by this plan)
 
 Status language: A1 is implemented and validated as a neutral contract with no
-active-path behavior change. A2–A4 remain planned. Track B (Task Pack SDK),
+active-path behavior change. A2 is implemented and validated: the active Claude
+path executes through `backends/claude/` behind the neutral port with the
+Controller-side invoker owning budget and transient retry, behavior-equivalent
+under the existing fake-claude suites (same argv, artifacts, failure kinds,
+kill reasons, and state writes). A3–A4 remain planned. Track B (Task Pack SDK),
 Track C (Fault Lab), and a second real Harness are out of scope.
 
 ## 0. Cross-stage rules

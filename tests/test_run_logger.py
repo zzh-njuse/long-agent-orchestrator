@@ -2,7 +2,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from long_agent_orchestrator.claude_runner import ClaudeRunResult
+from long_agent_orchestrator.backends.claude.process import (
+    ClaudeRunResult,
+)
 from long_agent_orchestrator.run_logger import RunLogger
 
 

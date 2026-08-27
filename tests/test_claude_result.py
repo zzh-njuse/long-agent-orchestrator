@@ -3,7 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from long_agent_orchestrator.claude_runner import ClaudeRunResult
+from long_agent_orchestrator.backends.claude.process import (
+    ClaudeRunResult,
+)
 
 _FIXTURES_DIRECTORY = Path(__file__).parent / "fixtures"
 

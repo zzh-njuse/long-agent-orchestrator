@@ -16,10 +16,10 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError
 
-from long_agent_orchestrator.budget import BudgetUsage
-from long_agent_orchestrator.claude_runner import (
+from long_agent_orchestrator.backends.claude.process import (
     FailureKind as RunnerFailureKind,
 )
+from long_agent_orchestrator.budget import BudgetUsage
 from long_agent_orchestrator.harness_backend import (
     ApiRetry,
     ArtifactRef,

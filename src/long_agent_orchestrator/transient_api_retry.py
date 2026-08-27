@@ -1,8 +1,24 @@
 import re
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Protocol
 
-from long_agent_orchestrator.claude_runner import ClaudeRunResult
+from long_agent_orchestrator.harness_backend import FailureKind
+
+
+class TransientFailureSignal(Protocol):
+    """Structural failure facts the transient policy consumes (C9).
+
+    Neutral retype of the historical ``ClaudeRunResult`` parameter:
+    the normalized ``failure_kind`` plus the aggregated provider error
+    provenance. Policy stays Controller-side over these normalized
+    facts (ADR-0001 §2.5).
+    """
+
+    @property
+    def failure_kind(self) -> FailureKind | None: ...
+
+    @property
+    def error_text(self) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -52,7 +68,7 @@ _HTTP_AUTH_STATUS_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 
-def is_transient_api_failure(result: ClaudeRunResult) -> bool:
+def is_transient_api_failure(result: TransientFailureSignal) -> bool:
     """判断失败是否适合在当前逻辑调用内自动重试。
 
     限流始终视为瞬时故障。普通 api_error 默认允许重试，但明确的

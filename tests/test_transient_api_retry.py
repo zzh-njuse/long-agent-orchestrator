@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from long_agent_orchestrator.claude_runner import ClaudeRunResult
+from long_agent_orchestrator.backends.claude.process import (
+    ClaudeRunResult,
+)
 from long_agent_orchestrator.transient_api_retry import (
     DEFAULT_TRANSIENT_API_RETRY_POLICY,
     TransientApiRetryPolicy,

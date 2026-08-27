@@ -4,10 +4,10 @@ from pathlib import Path
 import pytest
 from langgraph.graph import END, START, StateGraph
 
-from long_agent_orchestrator.budget import BudgetLimits
-from long_agent_orchestrator.budgeted_claude_runner import (
+from long_agent_orchestrator.backend_invoker import (
     BudgetedClaudeRunner,
 )
+from long_agent_orchestrator.budget import BudgetLimits
 from long_agent_orchestrator.repository_inspection import (
     RepositoryFactsError,
     SemanticRepositoryInspection,

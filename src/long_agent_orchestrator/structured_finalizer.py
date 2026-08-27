@@ -30,7 +30,7 @@ from long_agent_orchestrator.autonomous_stage_execution import (
     StageExecutionService,
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
-from long_agent_orchestrator.budgeted_claude_runner import (
+from long_agent_orchestrator.backend_invoker import (
     BudgetedRunResult,
 )
 from long_agent_orchestrator.controller_lineage import (

@@ -3,7 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from long_agent_orchestrator.logged_claude_runner import LoggedClaudeRunner
+from long_agent_orchestrator.backends.claude.logged_claude_runner import (
+    LoggedClaudeRunner,
+)
 
 
 def test_logged_runner_passes_resume_session_id(tmp_path: Path) -> None:

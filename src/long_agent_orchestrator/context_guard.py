@@ -33,6 +33,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from long_agent_orchestrator.harness_backend import UsageSnapshot
+
 ContextGuardLevel = Literal["normal", "warning", "hard_limit"]
 
 # Approved 2026-08-26 (3.6 generalization): thresholds are percentages of a
@@ -213,10 +215,37 @@ class UsageContextMonitor:
         self.latest: ContextGuardObservation | None = None
 
     def observe_usage(self, event: Any) -> ContextUsageSnapshot | None:
-        """Feed one stream event; returns the snapshot when one was usable."""
+        """Feed one raw stream event (compat); returns the snapshot."""
+
         snapshot = extract_context_usage(event)
         if snapshot is None:
             return None
+        with self._lock:
+            self._sequence += 1
+            self._pending = (snapshot, self._utc_now_iso())
+        return snapshot
+
+    def observe_snapshot(
+        self,
+        event: UsageSnapshot,
+    ) -> ContextUsageSnapshot:
+        """Feed one normalized backend usage snapshot (Stage A2).
+
+        The adapter already extracted the per-request usage record; the
+        monitor applies the same pending/serve semantics as the raw
+        path. A ``UsageSnapshot`` is a per-request context size by
+        construction — cumulative result usage never reaches here.
+        """
+
+        snapshot = ContextUsageSnapshot(
+            input_tokens=event.input_tokens,
+            cache_read_input_tokens=(
+                event.cache_read_input_tokens
+            ),
+            cache_creation_input_tokens=(
+                event.cache_creation_input_tokens
+            ),
+        )
         with self._lock:
             self._sequence += 1
             self._pending = (snapshot, self._utc_now_iso())

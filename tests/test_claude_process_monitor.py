@@ -1,7 +1,7 @@
 import time
 from pathlib import Path
 
-from long_agent_orchestrator.claude_runner import (
+from long_agent_orchestrator.backends.claude.process import (
     ClaudeRunner,
     ClaudeRunResult,
 )

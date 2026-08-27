@@ -1,18 +1,29 @@
-import json
-import subprocess
+"""Per-run invocation dependencies for the autonomous Controller.
+
+Stage A2 (ADR-0001 §2.5): ``create_runner`` composes the neutral
+Controller-side invoker over a registry-resolved backend — this module
+does not import ``backends.claude``. The ``claude_executable`` name is
+retained compatibility surface (persisted as
+``active_claude_executable`` and consumed by the CLI's
+``--claude-executable`` flag); it configures the default backend
+adapter through the registry.
+"""
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from long_agent_orchestrator.autonomous_environment_capabilities import (
     EnvironmentCapabilitySnapshot,
-    build_environment_capability_snapshot,
 )
 from long_agent_orchestrator.autonomous_state import AutonomousState
-from long_agent_orchestrator.budget import EFFECT_FIRST_LIMITS
-from long_agent_orchestrator.budgeted_claude_runner import (
-    BudgetedClaudeRunner,
+from long_agent_orchestrator.backend_invoker import BackendInvoker
+from long_agent_orchestrator.backends.registry import (
+    DEFAULT_BACKEND_ID,
+    probe_default_backend_environment,
+    resolve_backend,
 )
+from long_agent_orchestrator.budget import EFFECT_FIRST_LIMITS
 from long_agent_orchestrator.context_guard import (
     ContextGuardConfig,
     ContextMetricsMonitor,
@@ -25,38 +36,6 @@ EnvironmentCapabilityProbe = Callable[
     [],
     EnvironmentCapabilitySnapshot,
 ]
-
-
-def _load_permission_allow_rules(
-    settings_path: Path,
-) -> list[str] | None:
-    """Read only sanitized Claude permission allow rules."""
-
-    if not settings_path.is_file():
-        return None
-
-    try:
-        data = json.loads(
-            settings_path.read_text(encoding="utf-8")
-        )
-    except (OSError, json.JSONDecodeError):
-        return None
-
-    permissions = data.get("permissions")
-
-    if not isinstance(permissions, dict):
-        return None
-
-    allow = permissions.get("allow")
-
-    if not isinstance(allow, list):
-        return None
-
-    return [
-        rule
-        for rule in allow
-        if isinstance(rule, str)
-    ]
 
 
 @dataclass(frozen=True)
@@ -76,7 +55,7 @@ class AutonomousInvocationContext:
 
     @property
     def logs_directory(self) -> Path:
-        """返回当前自主任务的 Claude 调用日志目录。"""
+        """返回当前自主任务的后端调用日志目录。"""
         return self.task_directory / "logs"
 
     def create_runner(
@@ -84,8 +63,8 @@ class AutonomousInvocationContext:
         state: AutonomousState,
         *,
         working_directory: Path | None = None,
-    ) -> BudgetedClaudeRunner:
-        """创建 Runner，并恢复当前任务已经消耗的预算。
+    ) -> BackendInvoker:
+        """创建 Controller 侧 invoker，并恢复当前任务已经消耗的预算。
 
         ``working_directory`` is a per-invocation override. When omitted,
         existing Development behavior continues to use ``repository_path``.
@@ -101,11 +80,17 @@ class AutonomousInvocationContext:
             else working_directory
         )
 
-        runner = BudgetedClaudeRunner(
+        backend = resolve_backend(
+            DEFAULT_BACKEND_ID,
             working_directory=effective_working_directory,
             run_directory=self.logs_directory,
             executable=self.claude_executable,
+        )
+
+        runner = BackendInvoker(
+            run_directory=self.logs_directory,
             limits=EFFECT_FIRST_LIMITS,
+            backend=backend,
         )
         runner.restore_usage(state.budget_usage)
         return runner
@@ -145,7 +130,9 @@ class AutonomousInvocationContext:
         """Probe current MCP availability without invoking a model.
 
         Probe failures are represented in the returned snapshot and never
-        interrupt the autonomous task.
+        interrupt the autonomous task. The subprocess probe itself is the
+        default backend's optional observation (ADR-0001 §2.2) and runs
+        adapter-side through the registry.
         """
 
         if self.environment_capability_probe is not None:
@@ -156,44 +143,9 @@ class AutonomousInvocationContext:
                     probe_status="failed",
                 )
 
-        resolved_settings_path = (
-            settings_path
-            if settings_path is not None
-            else Path.home() / ".claude" / "settings.json"
-        )
-        allow_rules = _load_permission_allow_rules(
-            resolved_settings_path
-        )
-
-        try:
-            completed = subprocess.run(
-                [
-                    self.claude_executable,
-                    "mcp",
-                    "list",
-                ],
-                cwd=self.repository_path,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            return EnvironmentCapabilitySnapshot(
-                probe_status="timeout",
-            )
-        except OSError:
-            return EnvironmentCapabilitySnapshot(
-                probe_status="failed",
-            )
-
-        if completed.returncode != 0:
-            return EnvironmentCapabilitySnapshot(
-                probe_status="failed",
-            )
-
-        return build_environment_capability_snapshot(
-            completed.stdout,
-            allow_rules,
+        return probe_default_backend_environment(
+            executable=self.claude_executable,
+            working_directory=self.repository_path,
+            settings_path=settings_path,
+            timeout_seconds=timeout_seconds,
         )

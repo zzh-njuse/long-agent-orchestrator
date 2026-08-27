@@ -1,10 +1,12 @@
+from long_agent_orchestrator.backends.claude.process import (
+    ClaudeRunResult,
+)
 from long_agent_orchestrator.budget import (
     EFFECT_FIRST_LIMITS,
     BudgetLimits,
     BudgetTracker,
     BudgetUsage,
 )
-from long_agent_orchestrator.claude_runner import ClaudeRunResult
 
 
 def make_result(

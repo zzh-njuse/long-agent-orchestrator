@@ -3,13 +3,29 @@ import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Protocol
 from uuid import uuid4
 
-from long_agent_orchestrator.claude_runner import ClaudeRunResult
+
+class RunResultPayload(Protocol):
+    """Structural payload contract for one logged attempt (C11).
+
+    Neutral retype of the historical ``ClaudeRunResult`` parameter: the
+    logger serializes whatever per-attempt result model the caller
+    holds — the adapter's runner result and the invoker's synthesized
+    refusal record both satisfy it, keeping the run-log artifact bytes
+    unchanged.
+    """
+
+    def model_dump(
+        self,
+        *,
+        mode: str = "python",
+    ) -> dict[str, Any]: ...
 
 
 class RunLogger:
-    """将每次 Claude Code 调用写入独立 JSON 文件。"""
+    """将每次后端执行尝试写入独立 JSON 文件。"""
 
     def __init__(self, run_directory: Path) -> None:
         self.run_directory = run_directory.resolve()
@@ -37,7 +53,7 @@ class RunLogger:
         self,
         *,
         prompt: str,
-        result: ClaudeRunResult,
+        result: RunResultPayload,
         task_id: str | None = None,
         node_name: str | None = None,
         metadata: dict[str, object] | None = None,

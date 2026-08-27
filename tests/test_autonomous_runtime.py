@@ -6,6 +6,7 @@ from typing import Any, cast
 import pytest
 
 import long_agent_orchestrator.autonomous_runtime as runtime_module
+import long_agent_orchestrator.backends.claude.probe as probe_module
 from long_agent_orchestrator.autonomous_environment_capabilities import (
     EnvironmentCapabilitySnapshot,
     McpServerCapability,
@@ -43,6 +44,16 @@ def test_create_runner_uses_runtime_paths_and_restores_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created: dict[str, Any] = {}
+    resolved: dict[str, Any] = {}
+    fake_backend = SimpleNamespace(backend_id="claude")
+
+    def fake_resolve_backend(
+        backend_id: str,
+        **kwargs: object,
+    ) -> object:
+        resolved["backend_id"] = backend_id
+        resolved["kwargs"] = kwargs
+        return fake_backend
 
     class FakeRunner:
         def __init__(self, **kwargs: object) -> None:
@@ -53,7 +64,12 @@ def test_create_runner_uses_runtime_paths_and_restores_budget(
 
     monkeypatch.setattr(
         runtime_module,
-        "BudgetedClaudeRunner",
+        "resolve_backend",
+        fake_resolve_backend,
+    )
+    monkeypatch.setattr(
+        runtime_module,
+        "BackendInvoker",
         FakeRunner,
     )
 
@@ -78,10 +94,15 @@ def test_create_runner_uses_runtime_paths_and_restores_budget(
     assert runtime.logs_directory.is_dir()
     assert created["usage"] is budget_usage
 
+    assert resolved["backend_id"] == "claude"
+    backend_kwargs = cast(dict[str, object], resolved["kwargs"])
+    assert backend_kwargs["working_directory"] == repository_path
+    assert backend_kwargs["run_directory"] == task_directory / "logs"
+    assert backend_kwargs["executable"] == "fake-claude"
+
     kwargs = cast(dict[str, object], created["kwargs"])
-    assert kwargs["working_directory"] == repository_path
+    assert kwargs["backend"] is fake_backend
     assert kwargs["run_directory"] == task_directory / "logs"
-    assert kwargs["executable"] == "fake-claude"
     assert kwargs["limits"] is runtime_module.EFFECT_FIRST_LIMITS
 
 
@@ -104,9 +125,24 @@ def test_create_runner_accepts_working_directory_override(
         ) -> None:
             created["usage"] = usage
 
+    resolved: dict[str, Any] = {}
+    fake_backend = SimpleNamespace(backend_id="claude")
+
+    def fake_resolve_backend(
+        backend_id: str,
+        **kwargs: object,
+    ) -> object:
+        resolved["kwargs"] = kwargs
+        return fake_backend
+
     monkeypatch.setattr(
         runtime_module,
-        "BudgetedClaudeRunner",
+        "resolve_backend",
+        fake_resolve_backend,
+    )
+    monkeypatch.setattr(
+        runtime_module,
+        "BackendInvoker",
         FakeRunner,
     )
 
@@ -147,17 +183,21 @@ def test_create_runner_accepts_working_directory_override(
         FakeRunner,
     )
 
-    kwargs = cast(
+    backend_kwargs = cast(
         dict[str, object],
-        created["kwargs"],
+        resolved["kwargs"],
     )
 
     assert (
-        kwargs["working_directory"]
+        backend_kwargs["working_directory"]
         == isolated
     )
     assert (
-        kwargs["run_directory"]
+        backend_kwargs["run_directory"]
+        == task_directory / "logs"
+    )
+    assert (
+        created["kwargs"]["run_directory"]
         == task_directory / "logs"
     )
     assert created["usage"] is budget_usage
@@ -283,7 +323,7 @@ def test_load_permission_allow_rules_reads_only_string_rules(
         encoding="utf-8",
     )
 
-    rules = runtime_module._load_permission_allow_rules(
+    rules = probe_module.load_permission_allow_rules(
         settings_path
     )
 
@@ -303,7 +343,7 @@ def test_load_permission_allow_rules_returns_none_for_bad_json(
     )
 
     assert (
-        runtime_module._load_permission_allow_rules(
+        probe_module.load_permission_allow_rules(
             settings_path
         )
         is None
@@ -348,7 +388,7 @@ def test_probe_environment_capabilities_returns_connected_snapshot(
         )
 
     monkeypatch.setattr(
-        runtime_module.subprocess,
+        probe_module.subprocess,
         "run",
         fake_run,
     )
@@ -394,7 +434,7 @@ def test_probe_environment_capabilities_timeout_is_nonfatal(
         )
 
     monkeypatch.setattr(
-        runtime_module.subprocess,
+        probe_module.subprocess,
         "run",
         fake_run,
     )
@@ -429,7 +469,7 @@ def test_probe_environment_capabilities_process_failure_is_nonfatal(
         )
 
     monkeypatch.setattr(
-        runtime_module.subprocess,
+        probe_module.subprocess,
         "run",
         fake_run,
     )
@@ -459,7 +499,7 @@ def test_probe_environment_capabilities_os_error_is_nonfatal(
         raise FileNotFoundError("fake-claude")
 
     monkeypatch.setattr(
-        runtime_module.subprocess,
+        probe_module.subprocess,
         "run",
         fake_run,
     )
@@ -502,7 +542,7 @@ def test_probe_environment_capabilities_uses_injected_probe(
         )
 
     monkeypatch.setattr(
-        runtime_module.subprocess,
+        probe_module.subprocess,
         "run",
         fail_subprocess,
     )

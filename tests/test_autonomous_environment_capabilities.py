@@ -1,11 +1,13 @@
 from long_agent_orchestrator.autonomous_environment_capabilities import (
     EnvironmentCapabilitySnapshot,
     McpServerCapability,
+    render_environment_capabilities_prompt,
+)
+from long_agent_orchestrator.backends.claude.probe import (
     apply_permission_rules,
     build_environment_capability_snapshot,
     parse_mcp_list_output,
     permission_status_for_server,
-    render_environment_capabilities_prompt,
 )
 
 

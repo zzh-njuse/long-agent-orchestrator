@@ -18,10 +18,10 @@ from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     load_autonomous_state,
 )
-from long_agent_orchestrator.budget import BudgetUsage
-from long_agent_orchestrator.budgeted_claude_runner import (
+from long_agent_orchestrator.backend_invoker import (
     BudgetedRunResult,
 )
+from long_agent_orchestrator.budget import BudgetUsage
 from long_agent_orchestrator.stage_result import (
     StageResultDocument,
     VerificationResult,

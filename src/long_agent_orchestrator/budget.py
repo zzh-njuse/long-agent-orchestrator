@@ -1,6 +1,20 @@
+from typing import Protocol
+
 from pydantic import BaseModel, Field
 
-from long_agent_orchestrator.claude_runner import ClaudeRunResult
+
+class AttemptUsageSource(Protocol):
+    """Structural per-attempt usage facts the ledger records (C10).
+
+    Neutral retype of the historical ``ClaudeRunResult`` parameter: any
+    backend attempt result carrying these fields is recordable — the
+    adapter's own result objects satisfy it structurally.
+    """
+
+    total_cost_usd: float
+    input_tokens: int
+    output_tokens: int
+    duration_seconds: float
 
 
 class BudgetLimits(BaseModel):
@@ -44,7 +58,7 @@ class BudgetTracker:
         self.limits = limits
         self.usage = usage or BudgetUsage()
 
-    def record(self, result: ClaudeRunResult) -> BudgetUsage:
+    def record(self, result: AttemptUsageSource) -> BudgetUsage:
         self.usage.calls += 1
         self.usage.cost_usd += result.total_cost_usd
         self.usage.input_tokens += result.input_tokens

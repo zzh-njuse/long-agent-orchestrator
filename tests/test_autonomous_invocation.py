@@ -842,7 +842,7 @@ def test_stage_neutral_invocation_can_use_safe_mode_and_add_dir(
 def test_claude_runner_rejects_missing_additional_directory(
     tmp_path: Path,
 ) -> None:
-    from long_agent_orchestrator.claude_runner import (
+    from long_agent_orchestrator.backends.claude.process import (
         ClaudeRunner,
     )
 

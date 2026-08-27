@@ -32,6 +32,16 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from long_agent_orchestrator.harness_backend import (
+    ApiRetry,
+    BackendEvent,
+    ModelActivity,
+    ModelActivityKind,
+    ToolPhase,
+    ToolPhaseKind,
+    UsageSnapshot,
+)
+
 # ── Actor model ──
 #
 # ``MODEL``  — the model is currently responsible for advancing the call
@@ -75,6 +85,22 @@ _TOOL_ENTER_EVENTS: frozenset[str] = frozenset({"TOOL_STARTED"})
 
 # Events that close a tool lifecycle.
 _TOOL_EXIT_EVENTS: frozenset[str] = frozenset({"TOOL_COMPLETED", "TOOL_RESULT"})
+
+# Normalized backend event kinds mapped back onto the trusted progress
+# vocabulary (Stage A2: extraction moved to the adapter, policy stays).
+_MODEL_ACTIVITY_PROGRESS: dict[ModelActivityKind, ProgressEventType] = {
+    "requesting": "MODEL_REQUESTING",
+    "message_started": "MODEL_MESSAGE_STARTED",
+    "content_delta": "MODEL_CONTENT_DELTA",
+    "tool_call_emitted": "TOOL_CALL_EMITTED",
+    "tool_input_delta": "TOOL_INPUT_DELTA",
+}
+
+_TOOL_PHASE_PROGRESS: dict[ToolPhaseKind, ProgressEventType] = {
+    "started": "TOOL_STARTED",
+    "completed": "TOOL_COMPLETED",
+    "result": "TOOL_RESULT",
+}
 
 
 def _as_dict(value: Any) -> dict[str, Any] | None:
@@ -274,6 +300,47 @@ class RuntimeProgressState:
         self._tool_phase_started_mono = None
 
     # ── Trusted progress sources ──
+
+    def observe_backend_event(
+        self,
+        event: BackendEvent,
+    ) -> ProgressEventType | None:
+        """Observe one normalized backend incremental event (Stage A2).
+
+        The active invocation chain consumes the adapter's extracted
+        events (ADR-0001 §2.2): model activity, tool phases, and api
+        retries count as stream events and drive the same actor/timeout
+        machinery as the historical raw-event path; a usage snapshot is
+        a context metric, not stream activity, and never refreshes
+        progress by itself.
+        """
+
+        if isinstance(event, ModelActivity):
+            progress_type = _MODEL_ACTIVITY_PROGRESS[event.activity]
+            self.stream_event_sequence += 1
+            self._apply_actor_transition(progress_type, None, None)
+            self._refresh(progress_type)
+            return progress_type
+
+        if isinstance(event, ToolPhase):
+            progress_type = _TOOL_PHASE_PROGRESS[event.phase]
+            self.stream_event_sequence += 1
+            self._apply_actor_transition(
+                progress_type,
+                event.tool_use_id,
+                None,
+            )
+            self._refresh(progress_type)
+            return progress_type
+
+        if isinstance(event, ApiRetry):
+            self.stream_event_sequence += 1
+            self._apply_actor_transition("API_RETRY", None, None)
+            self._refresh("API_RETRY")
+            return "API_RETRY"
+
+        assert isinstance(event, UsageSnapshot)
+        return None
 
     def observe_stream_event(self, event: Any) -> ProgressEventType | None:
         """Observe one parsed NDJSON event.

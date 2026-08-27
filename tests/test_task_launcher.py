@@ -3,10 +3,10 @@ from pathlib import Path
 import pytest
 from langchain_core.runnables import RunnableConfig
 
-from long_agent_orchestrator.budget import BudgetLimits
-from long_agent_orchestrator.budgeted_claude_runner import (
+from long_agent_orchestrator.backend_invoker import (
     BudgetedClaudeRunner,
 )
+from long_agent_orchestrator.budget import BudgetLimits
 from long_agent_orchestrator.checkpoint_serialization import (
     open_checkpoint_saver,
 )

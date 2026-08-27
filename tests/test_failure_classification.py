@@ -12,7 +12,7 @@ import pytest
 
 import long_agent_orchestrator.failure_classification as failure_classification
 from long_agent_orchestrator.autonomous_state import AutonomousState
-from long_agent_orchestrator.claude_runner import FailureKind
+from long_agent_orchestrator.backends.claude.process import FailureKind
 from long_agent_orchestrator.failure_classification import (
     FAILURE_CLASS_VALUES,
     FailureClassification,

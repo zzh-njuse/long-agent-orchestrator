@@ -1,7 +1,13 @@
-"""Current external-tool capabilities exposed to autonomous Claude sessions."""
+"""Current external-tool capabilities exposed to autonomous Claude sessions.
 
-import re
-from collections.abc import Sequence
+Stage A2 (coupling C12): the ``claude mcp list`` parsing and the
+``mcp__<server>`` permission-rule grammar moved into the Claude adapter
+(``backends/claude/probe.py``). This module keeps the sanitized,
+persistable snapshot models and the Controller-owned prompt renderer —
+prompt composition with capability injection is Controller authority,
+and the snapshot shape is part of the frozen v2 state schema.
+"""
+
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -41,131 +47,6 @@ class EnvironmentCapabilitySnapshot(BaseModel):
     mcp_servers: dict[str, McpServerCapability] = Field(
         default_factory=dict,
     )
-
-
-_MCP_LINE_RE = re.compile(
-    r"^\s*(?P<name>[A-Za-z0-9_.-]+):\s+.+?\s+-\s+(?P<status>.+?)\s*$"
-)
-
-
-def _normalize_mcp_status(raw_status: str) -> McpStatus:
-    """Normalize human-readable Claude CLI MCP status text."""
-
-    normalized = raw_status.casefold()
-
-    if "needs authentication" in normalized or "needs auth" in normalized:
-        return "needs_auth"
-
-    if "disabled" in normalized:
-        return "disabled"
-
-    if (
-        "failed" in normalized
-        or "error" in normalized
-        or "not connected" in normalized
-        or "unavailable" in normalized
-    ):
-        return "failed"
-
-    if "pending" in normalized or "connecting" in normalized:
-        return "pending"
-
-    if "connected" in normalized:
-        return "connected"
-
-    return "unknown"
-
-
-def parse_mcp_list_output(
-    output: str,
-) -> EnvironmentCapabilitySnapshot:
-    """Parse ``claude mcp list`` without retaining URLs or secrets."""
-
-    servers: dict[str, McpServerCapability] = {}
-
-    for line in output.splitlines():
-        match = _MCP_LINE_RE.match(line)
-
-        if match is None:
-            continue
-
-        server_name = match.group("name")
-        raw_status = match.group("status")
-
-        servers[server_name] = McpServerCapability(
-            status=_normalize_mcp_status(raw_status),
-        )
-
-    return EnvironmentCapabilitySnapshot(
-        probe_status="success",
-        mcp_servers=servers,
-    )
-
-
-def permission_status_for_server(
-    server_name: str,
-    allow_rules: Sequence[str] | None,
-) -> McpPermissionStatus:
-    """Return whether settings grant non-interactive access to a server."""
-
-    if allow_rules is None:
-        return "unknown"
-
-    server_rule = f"mcp__{server_name}"
-    tool_prefix = f"{server_rule}__"
-
-    for raw_rule in allow_rules:
-        rule = raw_rule.strip()
-
-        # Claude Code accepts both server-level forms:
-        # mcp__<server> and mcp__<server>__*
-        if rule in {
-            server_rule,
-            f"{tool_prefix}*",
-        }:
-            return "allowed"
-
-        if rule.startswith(tool_prefix) and len(rule) > len(tool_prefix):
-            return "allowed"
-
-    return "not_allowed"
-
-
-def apply_permission_rules(
-    snapshot: EnvironmentCapabilitySnapshot,
-    allow_rules: Sequence[str] | None,
-) -> EnvironmentCapabilitySnapshot:
-    """Attach sanitized permission status to an MCP snapshot."""
-
-    servers = {
-        name: capability.model_copy(
-            update={
-                "noninteractive_permission": (
-                    permission_status_for_server(
-                        name,
-                        allow_rules,
-                    )
-                )
-            }
-        )
-        for name, capability in snapshot.mcp_servers.items()
-    }
-
-    return snapshot.model_copy(
-        update={
-            "mcp_servers": servers,
-        }
-    )
-
-
-def build_environment_capability_snapshot(
-    mcp_list_output: str,
-    allow_rules: Sequence[str] | None,
-) -> EnvironmentCapabilitySnapshot:
-    """Build a sanitized snapshot from CLI output and permission rules."""
-
-    parsed = parse_mcp_list_output(mcp_list_output)
-    return apply_permission_rules(parsed, allow_rules)
 
 
 def _capability_description(
@@ -234,8 +115,7 @@ def render_environment_capabilities_prompt(
                 0,
                 (
                     "- MCP probe: "
-                    f"{previous.probe_status} -> "
-                    f"{current.probe_status}"
+                    f"{previous.probe_status} -> {current.probe_status}"
                 ),
             )
 

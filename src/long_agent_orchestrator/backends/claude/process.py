@@ -1,7 +1,6 @@
 import json
 import os
 import queue
-import re
 import signal
 import subprocess
 import threading
@@ -12,10 +11,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from long_agent_orchestrator.effort import (
+from long_agent_orchestrator.backends.claude.effort import (
     DEFAULT_CLAUDE_EFFORT,
     ClaudeEffort,
     validate_claude_effort,
+)
+from long_agent_orchestrator.backends.claude.errors import (
+    classify_error_text_failure,
+    is_rate_limited_error_text,
 )
 
 # FailureKind moved to harness_backend.py (ADR-0001 §2.2); imported and
@@ -34,27 +37,6 @@ _PERMISSION_MODES = {
     "plan",
     "bypassPermissions",
 }
-
-# Generic rate-limit wording in terminal API error text. Huawei MaaS
-# code ModelArts.81101 is matched separately above these markers.
-_RATE_LIMIT_MARKERS = (
-    "too many requests",
-    "rate limited",
-    "rate limit exceeded",
-)
-
-# A bare "429" must match as a standalone status code, not as digits
-# embedded in an unrelated larger number.
-_RATE_LIMIT_STATUS_PATTERN = re.compile(r"(?:^|[^0-9])429(?:[^0-9]|$)")
-
-
-def _is_rate_limited_error_text(error_text: str) -> bool:
-    """判断错误文案是否为明确的限流失败。"""
-
-    if any(marker in error_text for marker in _RATE_LIMIT_MARKERS):
-        return True
-
-    return _RATE_LIMIT_STATUS_PATTERN.search(error_text) is not None
 
 
 class ClaudeRunResult(BaseModel):
@@ -154,36 +136,10 @@ class ClaudeRunResult(BaseModel):
 
         error_text = self.error_text
 
-        context_limit_markers = (
-            "maximum context length",
-            "context length exceeded",
-            "prompt length",
-            "maximum input length",
-            "too many input tokens",
-            "request is too large",
-        )
-        if any(marker in error_text for marker in context_limit_markers):
-            return "context_limit"
+        error_text_kind = classify_error_text_failure(error_text)
 
-        # 华为 MaaS Token Plan：无有效套餐或套餐过期
-        if "modelarts.81019" in error_text:
-            return "api_subscription_invalid"
-
-        # 华为 MaaS Token Plan：套餐被冻结
-        if "modelarts.81021" in error_text:
-            return "api_account_frozen"
-
-        # 华为 MaaS Token Plan：套餐 Token 额度耗尽
-        if "modelarts.81022" in error_text:
-            return "api_quota_exhausted"
-
-        # 华为 MaaS Token Plan：账号被禁止使用套餐
-        if "modelarts.81023" in error_text:
-            return "api_account_blocked"
-
-        # 华为 MaaS Token Plan：RPM、TPM或QPS限流
-        if "modelarts.81101" in error_text:
-            return "rate_limited"
+        if error_text_kind is not None:
+            return error_text_kind
 
         if self.terminal_reason == "invalid_json":
             return "invalid_json"
@@ -197,7 +153,7 @@ class ClaudeRunResult(BaseModel):
         # Bash denial was misclassified as permission_denied, suppressing
         # bounded transient retry).
         if self.terminal_reason == "api_error":
-            if _is_rate_limited_error_text(error_text):
+            if is_rate_limited_error_text(error_text):
                 return "rate_limited"
             return "api_error"
 

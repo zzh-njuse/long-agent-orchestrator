@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from long_agent_orchestrator.claude_runner import ClaudeRunner
+from long_agent_orchestrator.backends.claude.process import ClaudeRunner
 
 
 def test_claude_runner_timeout() -> None:
