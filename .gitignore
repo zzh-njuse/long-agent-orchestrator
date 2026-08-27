@@ -42,3 +42,6 @@ htmlcov/
 
 .agent/evidence/*
 !.agent/evidence/.gitkeep
+
+# Project-local autonomous task state
+.agent/runtime-state/
