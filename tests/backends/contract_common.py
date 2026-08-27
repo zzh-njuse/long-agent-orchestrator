@@ -297,15 +297,24 @@ def assert_backend_contract(
 
     outcome_holder: dict[str, Any] = {}
 
+    # Deterministic synchronization: cancel only after the backend
+    # reported the invocation start — never a scheduling race.
+    started = threading.Event()
+
     def _run_in_flight() -> None:
         request = _request(
             case.in_flight.invocation_id,
             process_monitor_interval_seconds=0.05,
+            process_started_callback=(
+                lambda _pid: started.set()
+            ),
         )
         outcome_holder["outcome"] = backend.invoke(request)
 
     thread = threading.Thread(target=_run_in_flight)
     thread.start()
+
+    assert started.wait(timeout=10)
 
     first_cancel = backend.cancel(
         case.in_flight.invocation_id,
@@ -324,8 +333,10 @@ def assert_backend_contract(
     thread.join(timeout=15)
     assert not thread.is_alive()
 
+    # Explicit port cancellation owns the terminal status: the
+    # outcome is ``cancelled``, never ``failed`` (ADR-0001 §2.3).
     cancelled = outcome_holder["outcome"]
-    assert cancelled.execution.status == "failed"
+    assert cancelled.execution.status == "cancelled"
 
     cancelled_failure = cancelled.execution.failure
     assert cancelled_failure is not None

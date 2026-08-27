@@ -20,8 +20,6 @@ status) is preserved.
 
 from __future__ import annotations
 
-import os
-import signal
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,6 +55,7 @@ from long_agent_orchestrator.harness_backend import (
     BackendId,
     CancellationResult,
     ExecutionOutcome,
+    ExecutionStatus,
     HarnessSessionRef,
     InvocationOutcome,
     InvocationRequest,
@@ -205,16 +204,15 @@ class ClaudeBackend:
 
             entry.cancel_requested = True
             entry.cancel_reason = reason
-            pid = entry.pid
 
-        if pid is not None:
-            # Immediate termination signal; the monitor wrapper below
-            # still reports the reason so it owns the terminal cause.
-            try:
-                os.killpg(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-
+        # Termination is delivered by the runner's own monitor-kill
+        # path: the per-invocation monitor wrapper installed in
+        # ``invoke`` returns the recorded reason on its next poll, so
+        # the runner performs the SIGTERM (with its drain window)
+        # exactly as for any monitor-driven stop — the cancellation
+        # reason owns the terminal cause and drained evidence is
+        # preserved. Signalling the process group directly here would
+        # race the monitor poll and lose the drain.
         return CancellationResult(
             invocation_id=invocation_id,
             state="terminated",
@@ -316,8 +314,18 @@ class ClaudeBackend:
             )
         )
 
+        # Raw payload is diagnostic/data provenance only (ADR-0001
+        # §2.2): the provider's own result dump survives verbatim for
+        # result text, structured output, and error lines — never as
+        # Controller control fields.
         payload: dict[str, Any] = result.model_dump(mode="json")
-        payload["failure_kind"] = result.failure_kind
+
+        with self._active_lock:
+            cancel_reason = (
+                entry.cancel_reason
+                if entry.cancel_requested
+                else None
+            )
 
         failure_kind = result.failure_kind
         failure: BackendFailure | None = None
@@ -360,12 +368,34 @@ class ClaudeBackend:
             else None
         )
 
+        if cancel_reason is not None:
+            # Explicit port cancellation owns the terminal status
+            # (ADR-0001 §2.3): status is ``cancelled`` — never
+            # ``failed`` — while the SIGTERM-drained result's usage
+            # and session metadata are preserved above.
+            if failure is None:
+                failure = BackendFailure(
+                    kind="unknown",
+                    provider=CLAUDE_PROVIDER,
+                    provider_code=None,
+                    retryable=None,
+                    terminal_reason=cancel_reason,
+                    subtype=f"error_{cancel_reason}",
+                    stderr_excerpt=None,
+                )
+            elif failure.terminal_reason != cancel_reason:
+                failure = failure.model_copy(
+                    update={"terminal_reason": cancel_reason},
+                )
+
+            status: ExecutionStatus = "cancelled"
+        elif result.success:
+            status = "completed"
+        else:
+            status = "failed"
+
         execution = ExecutionOutcome(
-            status=(
-                "completed"
-                if result.success
-                else "failed"
-            ),
+            status=status,
             failure=failure,
             usage=usage,
             num_turns=result.num_turns,

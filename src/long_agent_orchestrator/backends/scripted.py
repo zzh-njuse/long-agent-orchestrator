@@ -219,6 +219,12 @@ class ScriptedBackend:
         attempt: ScriptedAttempt,
         entry: _ActiveInvocation,
     ) -> InvocationOutcome:
+        # Port contract: the process-started notification fires once
+        # the invocation is registered, giving the Controller (and
+        # tests) a deterministic synchronization point.
+        if request.process_started_callback is not None:
+            request.process_started_callback(entry.pid or 0)
+
         cancel_reason: str | None = None
 
         if attempt.delay_seconds > 0:
@@ -248,9 +254,10 @@ class ScriptedBackend:
                 observer(event)
 
         if cancel_reason is not None:
-            # SIGTERM-drain shape: the flushed result's usage and
-            # session metadata survive; the cancellation reason owns
-            # the terminal status.
+            # Explicit cancellation owns the terminal status
+            # (ADR-0001 §2.3): ``cancelled``, never ``failed``, while
+            # the drained attempt's usage and session metadata are
+            # preserved.
             cancelled_failure = BackendFailure(
                 kind=attempt.failure.kind
                 if attempt.failure is not None
@@ -268,17 +275,12 @@ class ScriptedBackend:
             )
 
             execution = ExecutionOutcome(
-                status="failed",
+                status="cancelled",
                 failure=cancelled_failure,
                 usage=attempt.usage,
                 num_turns=attempt.num_turns,
                 artifacts=self._write_artifact(request, attempt),
-                raw_payload=self._raw_payload(
-                    attempt,
-                    terminal_reason=cancel_reason,
-                    is_error=True,
-                    failure_kind=cancelled_failure.kind,
-                ),
+                raw_payload=_data_payload(attempt),
             )
 
             return InvocationOutcome(
@@ -318,20 +320,7 @@ class ScriptedBackend:
             usage=attempt.usage,
             num_turns=attempt.num_turns,
             artifacts=self._write_artifact(request, attempt),
-            raw_payload=self._raw_payload(
-                attempt,
-                terminal_reason=(
-                    attempt.terminal_reason
-                    if attempt.terminal_reason is not None
-                    else (
-                        "completed"
-                        if attempt.status == "completed"
-                        else None
-                    )
-                ),
-                is_error=attempt.status != "completed",
-                failure_kind=failure.kind if failure else None,
-            ),
+            raw_payload=_data_payload(attempt),
         )
 
         return InvocationOutcome(
@@ -395,38 +384,19 @@ class ScriptedBackend:
             events_path=events_path,
         )
 
-    @staticmethod
-    def _raw_payload(
-        attempt: ScriptedAttempt,
-        *,
-        terminal_reason: str | None,
-        is_error: bool,
-        failure_kind: FailureKind | None,
-    ) -> dict[str, Any]:
-        usage = attempt.usage
 
-        return {
-            "exit_code": 1 if is_error else 0,
-            "timed_out": False,
-            "duration_seconds": usage.runtime_seconds,
-            "is_error": is_error,
-            "terminal_reason": terminal_reason,
-            "subtype": attempt.subtype,
-            "session_id": attempt.session_id,
-            "num_turns": attempt.num_turns,
-            "total_cost_usd": usage.cost_usd if usage.cost_usd else 0.0,
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
-            "cache_read_input_tokens": (
-                usage.cache_read_input_tokens
-            ),
-            "cache_creation_input_tokens": (
-                usage.cache_creation_input_tokens
-            ),
-            "structured_output": attempt.structured_output,
-            "result": attempt.result,
-            "errors": [],
-            "stderr": "",
-            "raw_response": {},
-            "failure_kind": failure_kind,
-        }
+def _data_payload(attempt: ScriptedAttempt) -> dict[str, Any]:
+    """Data-only raw payload (post-review correction, Finding 1).
+
+    The scripted backend deliberately carries **no** control-shaped
+    fields: status, failure, usage, and session identity live in the
+    normalized ``ExecutionOutcome`` / ``InvocationOutcome`` fields, and
+    the Controller must not depend on any Claude-shaped keys here.
+    Only payload data the neutral contract does not model (result
+    text, structured output) is exposed.
+    """
+
+    return {
+        "result": attempt.result,
+        "structured_output": attempt.structured_output,
+    }

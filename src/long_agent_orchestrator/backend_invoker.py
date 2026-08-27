@@ -46,6 +46,7 @@ from long_agent_orchestrator.harness_backend import (
     FailureKind,
     HarnessBackend,
     HarnessSessionRef,
+    InvocationOutcome,
     InvocationRequest,
     ProviderOption,
     ToolPermissionPolicy,
@@ -54,7 +55,7 @@ from long_agent_orchestrator.run_logger import RunLogger
 from long_agent_orchestrator.transient_api_retry import (
     DEFAULT_TRANSIENT_API_RETRY_POLICY,
     TransientApiRetryPolicy,
-    is_transient_api_failure,
+    is_transient_backend_failure,
 )
 
 
@@ -135,6 +136,115 @@ class BackendAttemptResult(BaseModel):
             parts.append(str(raw_error))
 
         return "\n".join(parts).lower()
+
+
+def _payload_text(
+    payload: dict[str, Any],
+    key: str,
+) -> str | None:
+    value = payload.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _project_attempt_result(
+    outcome: InvocationOutcome,
+) -> BackendAttemptResult:
+    """Project the legacy-compatible attempt view from normalized facts.
+
+    Every control-relevant field derives from ``ExecutionOutcome``
+    (status, failure, usage, num_turns) and ``InvocationOutcome
+    .session_ref``; ``raw_payload`` may only supply data the neutral
+    contract does not model yet (result text, structured output,
+    provider error lines) — it can never override status, failure,
+    usage, session identity, retry classification, or accounting.
+    """
+
+    execution = outcome.execution
+    failure = execution.failure
+    usage = execution.usage
+    payload = (
+        execution.raw_payload
+        if isinstance(execution.raw_payload, dict)
+        else {}
+    )
+    completed = execution.status == "completed"
+
+    raw_exit_code = payload.get("exit_code")
+    exit_code = (
+        0
+        if completed
+        else (
+            raw_exit_code
+            if isinstance(raw_exit_code, int)
+            and not isinstance(raw_exit_code, bool)
+            else 1
+        )
+    )
+
+    raw_errors = payload.get("errors")
+    errors = (
+        [str(item) for item in raw_errors]
+        if isinstance(raw_errors, list)
+        else []
+    )
+
+    raw_response = payload.get("raw_response")
+
+    structured_output = payload.get("structured_output")
+
+    session_ref = outcome.session_ref
+
+    return BackendAttemptResult(
+        exit_code=exit_code,
+        timed_out=(
+            failure is not None and failure.kind == "timeout"
+        ),
+        duration_seconds=usage.runtime_seconds,
+        is_error=not completed,
+        terminal_reason=(
+            "completed"
+            if completed
+            else (
+                failure.terminal_reason
+                if failure is not None
+                else _payload_text(payload, "terminal_reason")
+            )
+        ),
+        subtype=(
+            failure.subtype
+            if failure is not None
+            else _payload_text(payload, "subtype")
+        ),
+        session_id=(
+            session_ref.opaque_id
+            if session_ref is not None
+            else None
+        ),
+        num_turns=execution.num_turns,
+        total_cost_usd=usage.cost_usd if usage.cost_usd else 0.0,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cache_read_input_tokens=(
+            usage.cache_read_input_tokens
+        ),
+        cache_creation_input_tokens=(
+            usage.cache_creation_input_tokens
+        ),
+        structured_output=(
+            structured_output
+            if isinstance(structured_output, dict)
+            else None
+        ),
+        result=_payload_text(payload, "result"),
+        errors=errors,
+        stderr=_payload_text(payload, "stderr") or "",
+        raw_response=(
+            raw_response
+            if isinstance(raw_response, dict)
+            else {}
+        ),
+        failure_kind=failure.kind if failure is not None else None,
+    )
 
 
 class BudgetedRunResult(BaseModel):
@@ -228,6 +338,7 @@ class BackendInvoker:
         task_id: str | None,
         node_name: str | None,
         metadata: dict[str, object] | None,
+        invocation_id: str,
         attempt_count: int,
         log_paths: list[Path],
         retry_delays_seconds: list[float],
@@ -276,6 +387,7 @@ class BackendInvoker:
             log_path=log_path,
             budget_usage=self.budget.usage.model_copy(deep=True),
             budget_decision=decision,
+            invocation_id=invocation_id,
             attempt_count=attempt_count,
             retry_count=max(0, attempt_count - 1),
             retry_exhausted=False,
@@ -293,7 +405,7 @@ class BackendInvoker:
         json_schema: dict[str, Any] | None,
         max_turns: int,
         timeout_seconds: float | None,
-        resume_session_id: str | None,
+        prior_session_ref: HarnessSessionRef | None,
         effort: str,
         permission_mode: str | None,
         allowed_tools: Sequence[str] | None,
@@ -333,14 +445,7 @@ class BackendInvoker:
             invocation_id=invocation_id,
             prompt=prompt,
             call_kind=call_kind,
-            prior_session_ref=(
-                HarnessSessionRef(
-                    backend_id=self.backend.backend_id,
-                    opaque_id=resume_session_id,
-                )
-                if resume_session_id
-                else None
-            ),
+            prior_session_ref=prior_session_ref,
             structured_output_schema=json_schema,
             max_turns=max_turns,
             provider_options=(
@@ -409,7 +514,14 @@ class BackendInvoker:
         log_paths: list[Path] = []
         retry_delays_seconds: list[float] = []
 
-        current_resume_session_id = resume_session_id
+        current_resume_ref = (
+            HarnessSessionRef(
+                backend_id=self.backend.backend_id,
+                opaque_id=resume_session_id,
+            )
+            if resume_session_id
+            else None
+        )
         previous_log_path: Path | None = None
 
         for attempt_number in range(
@@ -425,11 +537,16 @@ class BackendInvoker:
                     task_id=task_id,
                     node_name=node_name,
                     metadata=metadata,
+                    invocation_id=invocation_id,
                     attempt_count=attempt_count,
                     log_paths=log_paths,
                     retry_delays_seconds=retry_delays_seconds,
                     next_attempt=attempt_number,
-                    resume_session_id=current_resume_session_id,
+                    resume_session_id=(
+                        current_resume_ref.opaque_id
+                        if current_resume_ref is not None
+                        else None
+                    ),
                     previous_log_path=previous_log_path,
                 )
 
@@ -449,7 +566,9 @@ class BackendInvoker:
                 "api_retry_count": attempt_number - 1,
                 "api_retry_delay_before_seconds": delay_before,
                 "api_retry_resume_session_id": (
-                    current_resume_session_id
+                    current_resume_ref.opaque_id
+                    if current_resume_ref is not None
+                    else None
                 ),
                 "api_retry_of_log_path": (
                     str(previous_log_path)
@@ -466,7 +585,7 @@ class BackendInvoker:
                 json_schema=json_schema,
                 max_turns=max_turns,
                 timeout_seconds=timeout_seconds,
-                resume_session_id=current_resume_session_id,
+                prior_session_ref=current_resume_ref,
                 effort=effort,
                 permission_mode=permission_mode,
                 allowed_tools=allowed_tools,
@@ -491,11 +610,9 @@ class BackendInvoker:
 
             outcome = self.backend.invoke(request)
 
-            attempt = BackendAttemptResult.model_validate(
-                outcome.execution.raw_payload,
-            )
+            execution = outcome.execution
 
-            artifacts = outcome.execution.artifacts
+            artifacts = execution.artifacts
 
             if artifacts is None:
                 raise RuntimeError(
@@ -505,14 +622,24 @@ class BackendInvoker:
 
             log_path = artifacts.log_path
 
+            # Post-review correction (ADR-0001 §2.2): the normalized
+            # ``ExecutionOutcome`` fields are the Controller authority.
+            # Success, retry classification, usage recording, and
+            # resume chaining below consume status / failure / usage /
+            # session_ref; ``raw_payload`` supplies only payload data
+            # (result text, structured output) through the projection.
+            completed = execution.status == "completed"
+
+            attempt = _project_attempt_result(outcome)
+
             attempt_count += 1
             log_paths.append(log_path)
             previous_log_path = log_path
 
-            self.budget.record(attempt)
+            self.budget.record_usage(execution.usage)
             decision_after = self.budget.check()
 
-            if attempt.success:
+            if completed:
                 return BudgetedRunResult(
                     result=attempt,
                     log_path=log_path,
@@ -530,7 +657,7 @@ class BackendInvoker:
                     ),
                 )
 
-            if not is_transient_api_failure(attempt):
+            if not is_transient_backend_failure(execution.failure):
                 return BudgetedRunResult(
                     result=attempt,
                     log_path=log_path,
@@ -548,8 +675,8 @@ class BackendInvoker:
                     ),
                 )
 
-            if attempt.session_id is not None:
-                current_resume_session_id = attempt.session_id
+            if outcome.session_ref is not None:
+                current_resume_ref = outcome.session_ref
 
             if attempt_number == self.retry_policy.max_attempts:
                 return BudgetedRunResult(

@@ -2,7 +2,10 @@ import re
 from dataclasses import dataclass
 from typing import Final, Protocol
 
-from long_agent_orchestrator.harness_backend import FailureKind
+from long_agent_orchestrator.harness_backend import (
+    BackendFailure,
+    FailureKind,
+)
 
 
 class TransientFailureSignal(Protocol):
@@ -66,6 +69,38 @@ _HTTP_AUTH_STATUS_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:401|403)(?:[^0-9]|$)",
     re.IGNORECASE,
 )
+
+
+def is_transient_backend_failure(
+    failure: BackendFailure | None,
+) -> bool:
+    """Normalized-facts variant (post-review correction, C9).
+
+    Retry policy consumes the normalized ``BackendFailure``: ``None``
+    means the attempt completed and is never transient; ``rate_limited``
+    always is; plain ``api_error`` is transient unless the provider
+    error provenance (``stderr_excerpt`` carries the aggregated error
+    text) matches a permanent authentication/authorization marker.
+    """
+
+    if failure is None:
+        return False
+
+    if failure.kind == "rate_limited":
+        return True
+
+    if failure.kind != "api_error":
+        return False
+
+    error_text = (failure.stderr_excerpt or "").lower()
+
+    if any(marker in error_text for marker in _PERMANENT_API_ERROR_MARKERS):
+        return False
+
+    if _HTTP_AUTH_STATUS_PATTERN.search(error_text):
+        return False
+
+    return True
 
 
 def is_transient_api_failure(result: TransientFailureSignal) -> bool:

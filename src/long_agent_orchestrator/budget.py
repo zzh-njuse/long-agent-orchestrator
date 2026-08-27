@@ -2,6 +2,8 @@ from typing import Protocol
 
 from pydantic import BaseModel, Field
 
+from long_agent_orchestrator.harness_backend import Usage
+
 
 class AttemptUsageSource(Protocol):
     """Structural per-attempt usage facts the ledger records (C10).
@@ -64,6 +66,21 @@ class BudgetTracker:
         self.usage.input_tokens += result.input_tokens
         self.usage.output_tokens += result.output_tokens
         self.usage.runtime_seconds += result.duration_seconds
+        return self.usage
+
+    def record_usage(self, usage: Usage) -> BudgetUsage:
+        """Record the normalized per-attempt ``Usage`` exactly once.
+
+        Post-review correction (ADR-0001 §2.2/§2.7): Controller
+        accounting consumes the neutral per-attempt measurement, not a
+        provider-shaped result object. ``cost_usd`` is None-tolerant.
+        """
+
+        self.usage.calls += 1
+        self.usage.cost_usd += usage.cost_usd or 0.0
+        self.usage.input_tokens += usage.input_tokens
+        self.usage.output_tokens += usage.output_tokens
+        self.usage.runtime_seconds += usage.runtime_seconds
         return self.usage
 
     def check(self) -> BudgetDecision:

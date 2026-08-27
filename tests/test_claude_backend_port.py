@@ -165,7 +165,6 @@ def test_invoke_fresh_maps_outcome_and_artifacts(
     payload = outcome.execution.raw_payload
     assert payload["result"] == "port-done"
     assert payload["structured_output"] == {"status": "ok"}
-    assert payload["failure_kind"] is None
 
 
 def test_invoke_with_prior_ref_resumes_session(
@@ -336,9 +335,6 @@ exit 1
         failure.stderr_excerpt is not None
         and "modelarts.81101" in failure.stderr_excerpt
     )
-    assert outcome.execution.raw_payload["failure_kind"] == (
-        "rate_limited"
-    )
 
 
 def test_missing_capability_fails_closed_before_invocation(
@@ -482,16 +478,25 @@ def test_cancel_is_idempotent_and_scoped_to_active_invocation(
 
     outcome_holder: dict[str, Any] = {}
 
+    # Deterministic synchronization: cancel only after the process
+    # has actually started, never relying on thread scheduling.
+    started = threading.Event()
+
     def _run_invoke() -> None:
         outcome_holder["outcome"] = backend.invoke(
             _request(
                 invocation_id="cancel-target",
                 process_monitor_interval_seconds=0.05,
+                process_started_callback=(
+                    lambda _pid: started.set()
+                ),
             ),
         )
 
     thread = threading.Thread(target=_run_invoke)
     thread.start()
+
+    assert started.wait(timeout=10)
 
     first = backend.cancel(
         "cancel-target",
@@ -510,15 +515,15 @@ def test_cancel_is_idempotent_and_scoped_to_active_invocation(
     thread.join(timeout=15)
     assert not thread.is_alive()
 
+    # Explicit port cancellation owns the terminal status: the
+    # normalized outcome is ``cancelled``, never ``failed``.
     outcome = outcome_holder["outcome"]
-    assert outcome.execution.status == "failed"
-    assert (
-        outcome.execution.raw_payload["terminal_reason"]
-        == "operator_request"
-    )
-    assert outcome.execution.raw_payload["subtype"] == (
-        "error_operator_request"
-    )
+    assert outcome.execution.status == "cancelled"
+
+    failure = outcome.execution.failure
+    assert failure is not None
+    assert failure.terminal_reason == "operator_request"
+    assert failure.subtype == "error_operator_request"
 
     after = backend.cancel(
         "cancel-target",
@@ -563,16 +568,23 @@ def test_cancel_flushed_result_keeps_session_metadata(
 
     outcome_holder: dict[str, Any] = {}
 
+    started = threading.Event()
+
     def _run_invoke() -> None:
         outcome_holder["outcome"] = backend.invoke(
             _request(
                 invocation_id="flush-target",
                 process_monitor_interval_seconds=0.05,
+                process_started_callback=(
+                    lambda _pid: started.set()
+                ),
             ),
         )
 
     thread = threading.Thread(target=_run_invoke)
     thread.start()
+
+    assert started.wait(timeout=10)
 
     result = backend.cancel(
         "flush-target",
@@ -585,11 +597,13 @@ def test_cancel_flushed_result_keeps_session_metadata(
 
     outcome = outcome_holder["outcome"]
 
-    assert outcome.execution.status == "failed"
+    # ``cancelled`` owns the terminal status; the SIGTERM-drained
+    # final result's session and usage metadata survive.
+    assert outcome.execution.status == "cancelled"
     assert outcome.session_ref is not None
     assert outcome.session_ref.opaque_id == "flushed-session"
     assert outcome.execution.usage.input_tokens == 15
-    assert (
-        outcome.execution.raw_payload["terminal_reason"]
-        == "context_rotation"
-    )
+
+    failure = outcome.execution.failure
+    assert failure is not None
+    assert failure.terminal_reason == "context_rotation"
