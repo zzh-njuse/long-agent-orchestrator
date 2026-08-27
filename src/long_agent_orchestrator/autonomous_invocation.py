@@ -85,6 +85,15 @@ class AutonomousInvocationRunResult:
     context_guard_error: str | None
 
 
+def terminal_attempt_key(
+    invocation_id: str,
+    attempt_ordinal: int,
+) -> str:
+    """Persisted ledger key for one applied terminal attempt."""
+
+    return f"{invocation_id}#{attempt_ordinal}"
+
+
 def apply_invocation_terminal(
     state: AutonomousState,
     *,
@@ -92,16 +101,20 @@ def apply_invocation_terminal(
     call_kind: str,
     utc_now_iso: UtcNowIso,
 ) -> bool:
-    """Apply one terminal delivery of a backend invocation (A3).
+    """Apply one terminal delivery of a backend invocation.
 
-    First delivery wins (ADR-0001 §2.3): terminal telemetry, the
-    budget snapshot, and segment accounting are applied exactly once
-    per ``(invocation_id, attempt_ordinal)``. A re-delivery of the
-    same attempt's terminal is recorded as replay evidence only — no
-    state transition or budget entry is applied a second time. The
-    current single-writer flows never re-deliver; the guard exists for
-    restart/duplicate-callback re-reads. Returns ``True`` when the
-    delivery was applied, ``False`` when it was logged as a replay.
+    First delivery wins for the **task lifetime** (ADR-0001 §2.3,
+    post-review correction): the persisted ``applied_terminal_attempts``
+    ledger holds every applied ``(invocation_id, attempt_ordinal)``
+    key, so a duplicate is rejected however many other terminals were
+    applied in between and across state reloads — not only adjacent
+    repeats. A rejected delivery is recorded as replay evidence only:
+    no state transition or budget entry is applied twice. The logical
+    call identity keys the delivery, with ordinal ``0`` for a
+    budget-refusal terminal that followed no real attempt, so refusals
+    dedupe too. Outcomes without an invocation identity (legacy test
+    fakes) keep the pre-A3 always-apply behavior. Returns ``True``
+    when the delivery was applied, ``False`` for a replay.
     """
 
     # ``getattr`` mirrors the historical duck-typed outcome access so
@@ -110,21 +123,24 @@ def apply_invocation_terminal(
     invocation_id = getattr(outcome, "invocation_id", "")
     attempt_ordinal = outcome.attempt_count
 
-    identifies_real_attempt = (
-        bool(invocation_id) and attempt_ordinal >= 1
+    keyed = bool(invocation_id)
+
+    if keyed:
+        key = terminal_attempt_key(invocation_id, attempt_ordinal)
+
+        if key in state.applied_terminal_attempts:
+            state.terminal_replay_count += 1
+            return False
+
+        state.applied_terminal_attempts.append(key)
+
+    # Compatibility mirror only — never the dedup authority.
+    state.last_terminal_invocation_id = (
+        invocation_id if keyed else None
     )
-
-    if (
-        identifies_real_attempt
-        and state.last_terminal_invocation_id == invocation_id
-        and state.last_terminal_attempt_ordinal == attempt_ordinal
-    ):
-        state.terminal_replay_count += 1
-        return False
-
-    if identifies_real_attempt:
-        state.last_terminal_invocation_id = invocation_id
-        state.last_terminal_attempt_ordinal = attempt_ordinal
+    state.last_terminal_attempt_ordinal = (
+        attempt_ordinal if keyed else None
+    )
 
     state.segment_count += 1
     state.budget_usage = outcome.budget_usage

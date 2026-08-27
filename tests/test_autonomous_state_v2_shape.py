@@ -146,6 +146,10 @@ def _human_required_full() -> AutonomousState:
         backend_contract_version=1,
         active_invocation_id="inv-aa11bb22cc33",
         active_attempt_ordinal=2,
+        applied_terminal_attempts=[
+            "inv-99887766ff#1",
+            "inv-aa11bb22cc33#2",
+        ],
         last_terminal_invocation_id="inv-99887766ff",
         last_terminal_attempt_ordinal=1,
         terminal_replay_count=1,
@@ -365,6 +369,10 @@ V1_FIELD_HOMES: dict[str, tuple[str, str]] = {
     "active_attempt_ordinal": (
         "invocation",
         "active_attempt_ordinal",
+    ),
+    "applied_terminal_attempts": (
+        "invocation",
+        "applied_terminal_attempts",
     ),
     "last_terminal_invocation_id": (
         "invocation",
@@ -713,6 +721,7 @@ def test_block_field_sets_are_frozen() -> None:
             "last_completion_audit_session_id",
             "active_invocation_id",
             "active_attempt_ordinal",
+            "applied_terminal_attempts",
             "last_terminal_invocation_id",
             "last_terminal_attempt_ordinal",
             "terminal_replay_count",

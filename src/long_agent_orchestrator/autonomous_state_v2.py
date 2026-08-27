@@ -170,7 +170,7 @@ class InvocationAccountingBlock(_FrozenBlock):
     # backend_id="claude"、contract v0。legacy Claude 字段永久可读。
     backend_id: str = "claude"
     opaque_session_ref: str | None = None
-    backend_contract_version: int = 0
+    backend_contract_version: int = Field(default=0, ge=0)
     session_generation: int = 0
     segment_count: int = 0
     max_turns: int = 40
@@ -192,7 +192,12 @@ class InvocationAccountingBlock(_FrozenBlock):
     active_invocation_id: str | None = None
     active_attempt_ordinal: int = 0
 
-    # 终态投递去重账本（A3）：首个终态生效，重复投递仅记证据。
+    # 终态投递去重账本（A3；复核修正后为任务生命周期集合）：
+    # 已生效的 (invocation_id, attempt_ordinal) 键全集，任意间隔
+    # 或重启后的重复投递均拒绝；legacy last_terminal_* 仅为镜像。
+    applied_terminal_attempts: list[str] = Field(
+        default_factory=list,
+    )
     last_terminal_invocation_id: str | None = None
     last_terminal_attempt_ordinal: int | None = None
     terminal_replay_count: int = 0
@@ -479,6 +484,9 @@ def state_to_v2(state: AutonomousState) -> AutonomousStateV2:
                 state.last_terminal_attempt_ordinal
             ),
             terminal_replay_count=state.terminal_replay_count,
+            applied_terminal_attempts=list(
+                state.applied_terminal_attempts
+            ),
             last_call_completed_at=state.last_call_completed_at,
             last_call_kind=state.last_call_kind,
             last_call_duration_seconds=(
@@ -701,6 +709,9 @@ def state_from_v2(v2: AutonomousStateV2) -> AutonomousState:
         ),
         terminal_replay_count=(
             v2.invocation.terminal_replay_count
+        ),
+        applied_terminal_attempts=list(
+            v2.invocation.applied_terminal_attempts
         ),
         last_call_completed_at=v2.invocation.last_call_completed_at,
         last_call_kind=v2.invocation.last_call_kind,

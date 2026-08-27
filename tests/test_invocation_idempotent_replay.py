@@ -19,6 +19,7 @@ from long_agent_orchestrator.autonomous_environment_capabilities import (
 from long_agent_orchestrator.autonomous_invocation import (
     AutonomousInvocationService,
     apply_invocation_terminal,
+    terminal_attempt_key,
 )
 from long_agent_orchestrator.autonomous_runtime import (
     AutonomousInvocationContext,
@@ -26,9 +27,11 @@ from long_agent_orchestrator.autonomous_runtime import (
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
     load_autonomous_state,
+    save_autonomous_state,
 )
 from long_agent_orchestrator.backend_invoker import (
     BackendAttemptResult,
+    BackendInvoker,
     BudgetedRunResult,
 )
 from long_agent_orchestrator.budget import (
@@ -96,11 +99,305 @@ def test_first_terminal_delivery_applies_once() -> None:
     assert applied is True
     assert state.segment_count == 1
     assert state.budget_usage.calls == 1
+    assert state.applied_terminal_attempts == ["inv-001#1"]
     assert state.last_terminal_invocation_id == "inv-001"
     assert state.last_terminal_attempt_ordinal == 1
     assert state.terminal_replay_count == 0
     assert state.active_invocation_id is None
     assert state.active_attempt_ordinal == 0
+
+
+def test_non_adjacent_duplicate_is_rejected_for_task_lifetime() -> None:
+    """The local reproduction ``A -> B -> A`` must not re-apply A."""
+
+    state = _state()
+
+    first_a = apply_invocation_terminal(
+        state,
+        outcome=_outcome(
+            invocation_id="inv-A",
+            attempt_count=1,
+            calls=1,
+        ),
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:01+00:00",
+    )
+    b = apply_invocation_terminal(
+        state,
+        outcome=_outcome(
+            invocation_id="inv-B",
+            attempt_count=1,
+            calls=2,
+        ),
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:02+00:00",
+    )
+    replayed_a = apply_invocation_terminal(
+        state,
+        outcome=_outcome(
+            invocation_id="inv-A",
+            attempt_count=1,
+            calls=1,
+        ),
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:03+00:00",
+    )
+
+    assert first_a is True
+    assert b is True
+    assert replayed_a is False
+
+    assert state.segment_count == 2
+    assert state.budget_usage.calls == 2
+    assert state.terminal_replay_count == 1
+    assert state.applied_terminal_attempts == [
+        "inv-A#1",
+        "inv-B#1",
+    ]
+
+    # The compatibility mirror still names the latest *applied*
+    # terminal, not the rejected replay.
+    assert state.last_terminal_invocation_id == "inv-B"
+
+
+def test_duplicate_rejected_after_real_state_file_reload(
+    tmp_path: Path,
+) -> None:
+    """The ledger survives a save/load round trip (restart replay)."""
+
+    task_directory = tmp_path / "task"
+    task_directory.mkdir()
+
+    state = _state()
+    apply_invocation_terminal(
+        state,
+        outcome=_outcome(
+            invocation_id="inv-restart",
+            attempt_count=2,
+            calls=2,
+        ),
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:01+00:00",
+    )
+
+    save_autonomous_state(state, task_directory)
+    reloaded = load_autonomous_state(task_directory)
+
+    assert reloaded is not None
+    assert reloaded.applied_terminal_attempts == [
+        "inv-restart#2"
+    ]
+
+    replayed = apply_invocation_terminal(
+        reloaded,
+        outcome=_outcome(
+            invocation_id="inv-restart",
+            attempt_count=2,
+            calls=2,
+        ),
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T09:00:00+00:00",
+    )
+
+    assert replayed is False
+    assert reloaded.segment_count == 1
+    assert reloaded.budget_usage.calls == 2
+    assert reloaded.terminal_replay_count == 1
+
+
+def test_distinct_attempts_of_one_logical_invocation_accounted_once(
+    tmp_path: Path,
+) -> None:
+    """Two real attempts of one logical call: each billed, one terminal."""
+
+    from long_agent_orchestrator.backends.scripted import (
+        ScriptedAttempt,
+        ScriptedBackend,
+        ScriptedFailure,
+    )
+    from long_agent_orchestrator.harness_backend import Usage
+
+    backend = ScriptedBackend(
+        script=[
+            ScriptedAttempt(
+                status="failed",
+                failure=ScriptedFailure(
+                    kind="api_error",
+                    terminal_reason="api_error",
+                    stderr_excerpt=(
+                        "temporary upstream api error"
+                    ),
+                ),
+                usage=Usage(
+                    input_tokens=10,
+                    output_tokens=1,
+                    cost_usd=0.1,
+                ),
+                terminal_reason="api_error",
+            ),
+            ScriptedAttempt(
+                status="completed",
+                usage=Usage(
+                    input_tokens=20,
+                    output_tokens=2,
+                    cost_usd=0.2,
+                ),
+                session_id="ledger-session",
+                terminal_reason="completed",
+            ),
+        ],
+        run_directory=tmp_path / "runs",
+    )
+
+    invoker = BackendInvoker(
+        run_directory=tmp_path / "runs",
+        sleep_fn=lambda _seconds: None,
+        backend=backend,
+    )
+
+    outcome = invoker.run(
+        "Retry then succeed.",
+        call_kind="development",
+    )
+
+    assert outcome.success is True
+    assert outcome.attempt_count == 2
+    assert outcome.budget_usage.calls == 2
+    assert outcome.budget_usage.input_tokens == 30
+    assert outcome.invocation_id
+
+    state = _state()
+
+    first = apply_invocation_terminal(
+        state,
+        outcome=outcome,
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:01+00:00",
+    )
+    duplicate = apply_invocation_terminal(
+        state,
+        outcome=outcome,
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:02+00:00",
+    )
+
+    assert first is True
+    assert duplicate is False
+    assert state.segment_count == 1
+    assert state.budget_usage.calls == 2
+    assert state.terminal_replay_count == 1
+    assert state.applied_terminal_attempts == [
+        terminal_attempt_key(outcome.invocation_id, 2),
+    ]
+
+
+def test_budget_refusal_keeps_identity_and_dedupes() -> None:
+    """Refusals after real attempts: stable identity, explicit replay."""
+
+    state = _state()
+
+    # One real attempt terminal applied.
+    apply_invocation_terminal(
+        state,
+        outcome=_outcome(
+            invocation_id="inv-budget",
+            attempt_count=1,
+            calls=1,
+        ),
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:01+00:00",
+    )
+
+    # The next attempt is refused by the budget before launch: the
+    # refusal outcome carries the same logical invocation identity and
+    # the attempt count reached before the refusal.
+    refusal = BudgetedRunResult(
+        result=BackendAttemptResult(
+            exit_code=2,
+            duration_seconds=0,
+            is_error=True,
+            terminal_reason="budget_exhausted",
+            subtype="error_budget_exhausted",
+            failure_kind="budget_exhausted",
+        ),
+        log_path=Path("/tmp/refusal-log.json"),
+        budget_usage=BudgetUsage(
+            calls=1,
+            input_tokens=100,
+            output_tokens=10,
+        ),
+        budget_decision=BudgetDecision(
+            allowed=False,
+            reasons=["total_tokens limit reached"],
+        ),
+        invocation_id="inv-budget",
+        attempt_count=1,
+    )
+
+    first = apply_invocation_terminal(
+        state,
+        outcome=refusal,
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:02+00:00",
+    )
+    duplicate = apply_invocation_terminal(
+        state,
+        outcome=refusal,
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:03+00:00",
+    )
+
+    # The refusal shares the attempt-1 terminal identity of the real
+    # attempt already applied, so it is replay evidence — never a
+    # second application.
+    assert first is False
+    assert duplicate is False
+    assert state.segment_count == 1
+    assert state.terminal_replay_count == 2
+
+
+def test_budget_refusal_before_any_attempt_dedupes_on_ordinal_zero() -> None:
+    """A refusal that launched nothing keys itself as ordinal 0."""
+
+    state = _state()
+
+    refusal = BudgetedRunResult(
+        result=BackendAttemptResult(
+            exit_code=2,
+            duration_seconds=0,
+            is_error=True,
+            terminal_reason="budget_exhausted",
+            subtype="error_budget_exhausted",
+            failure_kind="budget_exhausted",
+        ),
+        log_path=Path("/tmp/refusal-log.json"),
+        budget_usage=BudgetUsage(),
+        budget_decision=BudgetDecision(
+            allowed=False,
+            reasons=["calls limit reached: 1 >= 1"],
+        ),
+        invocation_id="inv-refused",
+        attempt_count=0,
+    )
+
+    first = apply_invocation_terminal(
+        state,
+        outcome=refusal,
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:01+00:00",
+    )
+    duplicate = apply_invocation_terminal(
+        state,
+        outcome=refusal,
+        call_kind="development",
+        utc_now_iso=lambda: "2026-08-27T00:00:02+00:00",
+    )
+
+    assert first is True
+    assert duplicate is False
+    assert state.segment_count == 1
+    assert state.terminal_replay_count == 1
+    assert state.applied_terminal_attempts == ["inv-refused#0"]
 
 
 def test_duplicate_terminal_delivery_is_replay_evidence_only() -> None:

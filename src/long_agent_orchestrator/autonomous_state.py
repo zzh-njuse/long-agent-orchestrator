@@ -101,7 +101,7 @@ class AutonomousState(BaseModel):
     # ClaudeBackend 将其解释为自己的 opaque ref；新字段并行写入。
     backend_id: str = "claude"
     opaque_session_ref: str | None = None
-    backend_contract_version: int = 0
+    backend_contract_version: int = Field(default=0, ge=0)
     session_generation: int = 0
     segment_count: int = 0
     max_turns: int = 40
@@ -196,9 +196,14 @@ class AutonomousState(BaseModel):
     last_call_num_turns: int | None = None
     last_call_exit_code: int | None = None
 
-    # 终态投递的去重账本（A3）：同一 (invocation_id, attempt_ordinal)
-    # 的终态只生效一次，后续投递仅记为重放证据，不重复状态转换或
-    # 预算入账。单写者现有流程永不触发重放分支。
+    # 终态投递的去重账本（A3；复核修正后为任务生命周期集合）：
+    # 同一 (invocation_id, attempt_ordinal) 的终态在任务生命周期内
+    # 只生效一次——不止相邻重复，任意间隔与重启后的重复投递同样
+    # 拒绝。legacy last_terminal_* 字段保留为兼容镜像，不再是去重
+    # 权威；terminal_replay_count 记录被拒绝的重复投递次数。
+    applied_terminal_attempts: list[str] = Field(
+        default_factory=list,
+    )
     last_terminal_invocation_id: str | None = None
     last_terminal_attempt_ordinal: int | None = None
     terminal_replay_count: int = 0
