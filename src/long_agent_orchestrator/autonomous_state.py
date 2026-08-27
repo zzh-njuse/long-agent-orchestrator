@@ -94,6 +94,14 @@ class AutonomousState(BaseModel):
     base_commit: str
     status: AutonomousStatus = "running"
     claude_session_id: str | None = None
+
+    # ── Backend 持久化身份（A3，追加式；ADR-0001 §2.6）──
+    # 旧档案缺少这三个字段时默认 backend_id="claude"、contract v0——
+    # 唯一曾写入这些字段的后端。Claude-named legacy 字段永久可读，
+    # ClaudeBackend 将其解释为自己的 opaque ref；新字段并行写入。
+    backend_id: str = "claude"
+    opaque_session_ref: str | None = None
+    backend_contract_version: int = 0
     session_generation: int = 0
     segment_count: int = 0
     max_turns: int = 40
@@ -172,6 +180,13 @@ class AutonomousState(BaseModel):
     active_claude_executable: str | None = None
     orchestrator_pid: int | None = None
 
+    # 一次逻辑调用的重放身份（A3，ADR-0001 §2.3/§2.7）：稳定
+    # invocation_id 跨重试复用，每次后端执行尝试自 1 递增
+    # attempt_ordinal；二者在尝试启动前持久化（扩展
+    # active_call_sequence/active_call_kind 语义）。
+    active_invocation_id: str | None = None
+    active_attempt_ordinal: int = 0
+
     last_call_completed_at: str | None = None
     last_call_kind: str | None = None
     last_call_duration_seconds: float | None = None
@@ -180,6 +195,13 @@ class AutonomousState(BaseModel):
     last_call_subtype: str | None = None
     last_call_num_turns: int | None = None
     last_call_exit_code: int | None = None
+
+    # 终态投递的去重账本（A3）：同一 (invocation_id, attempt_ordinal)
+    # 的终态只生效一次，后续投递仅记为重放证据，不重复状态转换或
+    # 预算入账。单写者现有流程永不触发重放分支。
+    last_terminal_invocation_id: str | None = None
+    last_terminal_attempt_ordinal: int | None = None
+    terminal_replay_count: int = 0
 
     # 一次逻辑调用内部的瞬时 API 重试情况。
     last_call_attempt_count: int = 0

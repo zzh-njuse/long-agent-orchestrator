@@ -165,6 +165,12 @@ class InvocationAccountingBlock(_FrozenBlock):
     """Claude 调用记账与活跃/末次调用遥测。"""
 
     claude_session_id: str | None = None
+
+    # Backend 持久化身份（A3 追加式，ADR-0001 §2.6）：旧档案缺省
+    # backend_id="claude"、contract v0。legacy Claude 字段永久可读。
+    backend_id: str = "claude"
+    opaque_session_ref: str | None = None
+    backend_contract_version: int = 0
     session_generation: int = 0
     segment_count: int = 0
     max_turns: int = 40
@@ -180,6 +186,16 @@ class InvocationAccountingBlock(_FrozenBlock):
     active_resume_session_id: str | None = None
     active_claude_executable: str | None = None
     orchestrator_pid: int | None = None
+
+    # 重放身份（A3，ADR-0001 §2.3/§2.7）：稳定 invocation_id +
+    # 每次后端执行尝试递增的 attempt_ordinal，尝试启动前持久化。
+    active_invocation_id: str | None = None
+    active_attempt_ordinal: int = 0
+
+    # 终态投递去重账本（A3）：首个终态生效，重复投递仅记证据。
+    last_terminal_invocation_id: str | None = None
+    last_terminal_attempt_ordinal: int | None = None
+    terminal_replay_count: int = 0
     last_call_completed_at: str | None = None
     last_call_kind: str | None = None
     last_call_duration_seconds: float | None = None
@@ -434,6 +450,11 @@ def state_to_v2(state: AutonomousState) -> AutonomousStateV2:
         ),
         invocation=InvocationAccountingBlock(
             claude_session_id=state.claude_session_id,
+            backend_id=state.backend_id,
+            opaque_session_ref=state.opaque_session_ref,
+            backend_contract_version=(
+                state.backend_contract_version
+            ),
             session_generation=state.session_generation,
             segment_count=state.segment_count,
             max_turns=state.max_turns,
@@ -449,6 +470,15 @@ def state_to_v2(state: AutonomousState) -> AutonomousStateV2:
             active_resume_session_id=state.active_resume_session_id,
             active_claude_executable=state.active_claude_executable,
             orchestrator_pid=state.orchestrator_pid,
+            active_invocation_id=state.active_invocation_id,
+            active_attempt_ordinal=state.active_attempt_ordinal,
+            last_terminal_invocation_id=(
+                state.last_terminal_invocation_id
+            ),
+            last_terminal_attempt_ordinal=(
+                state.last_terminal_attempt_ordinal
+            ),
+            terminal_replay_count=state.terminal_replay_count,
             last_call_completed_at=state.last_call_completed_at,
             last_call_kind=state.last_call_kind,
             last_call_duration_seconds=(
@@ -635,6 +665,11 @@ def state_from_v2(v2: AutonomousStateV2) -> AutonomousState:
             escalation.source_pending_human_verification_cycle
         ),
         claude_session_id=v2.invocation.claude_session_id,
+        backend_id=v2.invocation.backend_id,
+        opaque_session_ref=v2.invocation.opaque_session_ref,
+        backend_contract_version=(
+            v2.invocation.backend_contract_version
+        ),
         session_generation=v2.invocation.session_generation,
         segment_count=v2.invocation.segment_count,
         max_turns=v2.invocation.max_turns,
@@ -654,6 +689,19 @@ def state_from_v2(v2: AutonomousStateV2) -> AutonomousState:
             v2.invocation.active_claude_executable
         ),
         orchestrator_pid=v2.invocation.orchestrator_pid,
+        active_invocation_id=v2.invocation.active_invocation_id,
+        active_attempt_ordinal=(
+            v2.invocation.active_attempt_ordinal
+        ),
+        last_terminal_invocation_id=(
+            v2.invocation.last_terminal_invocation_id
+        ),
+        last_terminal_attempt_ordinal=(
+            v2.invocation.last_terminal_attempt_ordinal
+        ),
+        terminal_replay_count=(
+            v2.invocation.terminal_replay_count
+        ),
         last_call_completed_at=v2.invocation.last_call_completed_at,
         last_call_kind=v2.invocation.last_call_kind,
         last_call_duration_seconds=(

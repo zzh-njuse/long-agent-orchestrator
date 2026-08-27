@@ -1,0 +1,146 @@
+{
+  "schema_version": 2,
+  "identity": {
+    "task_id": "legacy-v2-pre-a3",
+    "repository_path": "/tmp/repository",
+    "task_description": "Pre-A3 v2 archive: written before the additive backend identity fields existed.",
+    "base_commit": "f0f0f0",
+    "created_at": "2026-08-24T08:00:00+00:00"
+  },
+  "lifecycle": {
+    "status": "paused"
+  },
+  "escalation": {
+    "reason": null,
+    "detail": null,
+    "at": null,
+    "source_status": null,
+    "source_last_stage_result": null,
+    "source_handoff_ready": null,
+    "source_pending_input_type": null,
+    "source_pending_human_verification_cycle": null
+  },
+  "invocation": {
+    "claude_session_id": "legacy-session-42",
+    "session_generation": 7,
+    "segment_count": 12,
+    "max_turns": 40,
+    "effort": "max",
+    "budget_usage": {
+      "calls": 12,
+      "cost_usd": 3.4,
+      "input_tokens": 120000,
+      "output_tokens": 30000,
+      "runtime_seconds": 5400.0
+    },
+    "latest_log_path": "/tmp/logs/20260824T090000.000000Z_legacy.json",
+    "last_result": "Stage 7 completed",
+    "active_call_sequence": 12,
+    "active_call": false,
+    "active_call_kind": null,
+    "active_call_started_at": null,
+    "active_call_pid": null,
+    "active_resume_session_id": null,
+    "active_claude_executable": null,
+    "orchestrator_pid": null,
+    "last_call_completed_at": "2026-08-24T09:05:00+00:00",
+    "last_call_kind": "development",
+    "last_call_duration_seconds": 240.5,
+    "last_call_terminal_reason": "completed",
+    "last_call_failure_kind": null,
+    "last_call_subtype": "success",
+    "last_call_num_turns": 6,
+    "last_call_exit_code": 0,
+    "last_call_attempt_count": 1,
+    "last_call_retry_count": 0,
+    "last_call_retry_exhausted": false,
+    "last_call_retry_delays_seconds": [],
+    "last_development_session_id": "legacy-session-42",
+    "last_finalizer_session_id": null,
+    "last_completion_audit_session_id": null
+  },
+  "handoff": {
+    "stage_count": 7,
+    "current_stage_session_id": "legacy-session-42",
+    "handoff_ready": true,
+    "last_stage_result": "stage_complete",
+    "continuous_run": true,
+    "recovery_attempted_stage": null,
+    "interrupted_resume_attempted_stage": null,
+    "stage_attempt_retry_pending": false
+  },
+  "failure": {
+    "failure_kind": null,
+    "failure_signal_provenance": null,
+    "last_unhandled_stop": null,
+    "last_error": null
+  },
+  "human_decision": {
+    "pending_input_type": "stage_decision",
+    "pending_human_verification_cycle": null,
+    "last_decision_source": null
+  },
+  "bounded_autonomy": {
+    "max_audit_repair_rounds": 2,
+    "active_operator_intervention_id": null
+  },
+  "recovery": {
+    "recovery_required": false,
+    "recovery_attempt_count": 0,
+    "recovery_attempt_totals_by_stage": {},
+    "recovery_last_failure": null,
+    "verification_recovery_required": false,
+    "verification_recovery_episode_id": null,
+    "lifecycle_no_progress_triggered_at": null,
+    "lifecycle_no_progress_detail": null
+  },
+  "plan": {
+    "plan_required": false,
+    "plan_path": null,
+    "plan_revision": 0,
+    "plan_stage_count": 0,
+    "completed_plan_stages": 0,
+    "current_plan_stage_id": null,
+    "current_plan_stage_title": null,
+    "last_plan_error": null
+  },
+  "context_guard": {
+    "context_guard_enabled": false,
+    "context_metrics_file": null,
+    "context_warning_bytes": 400000,
+    "context_hard_limit_bytes": 520000,
+    "context_window_tokens": 200000,
+    "context_warning_tokens": 140000,
+    "context_hard_limit_tokens": 170000,
+    "context_poll_seconds": 2.0,
+    "latest_request_metric_at": null,
+    "latest_request_model": null,
+    "latest_request_body_bytes": 0,
+    "latest_request_messages_bytes": 0,
+    "latest_request_tools_bytes": 0,
+    "latest_request_input_tokens": null,
+    "latest_request_cache_read_input_tokens": null,
+    "latest_request_cache_creation_input_tokens": null,
+    "latest_request_total_context_tokens": null,
+    "last_activity_at": null,
+    "context_guard_level": "normal",
+    "active_context_guard_level": "normal",
+    "context_guard_triggered_at": null,
+    "context_rotation_count": 0
+  },
+  "progress": {
+    "progress_active_actor": "NONE",
+    "progress_sequence": 0,
+    "stream_event_sequence": 0,
+    "last_progress_at": null,
+    "last_progress_type": null,
+    "active_tool_use_ids": [],
+    "tool_phase_started_at": null
+  },
+  "environment": {
+    "previous_environment_capabilities": null,
+    "environment_capabilities": null,
+    "environment_capabilities_updated_at": null
+  },
+  "updated_at": "2026-08-24T09:05:01+00:00"
+}

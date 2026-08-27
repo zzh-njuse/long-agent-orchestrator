@@ -42,6 +42,12 @@ _KNOWN_BACKEND_IDS: frozenset[BackendId] = frozenset(
 )
 
 
+def known_backend_ids() -> frozenset[BackendId]:
+    """Backend ids this runtime can resolve (resume-guard membership)."""
+
+    return _KNOWN_BACKEND_IDS
+
+
 def default_backend_effort_levels() -> tuple[str, ...]:
     """Effort vocabulary declared by the default backend's capabilities.
 

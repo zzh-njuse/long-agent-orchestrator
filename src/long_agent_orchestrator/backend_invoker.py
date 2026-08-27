@@ -145,6 +145,12 @@ class BudgetedRunResult(BaseModel):
     budget_usage: BudgetUsage
     budget_decision: BudgetDecision
 
+    # A3 replay identity (ADR-0001 §2.3/§2.7): the stable logical-call
+    # id and the ordinal of the final delivered attempt
+    # (``attempt_count``); the terminal-application ledger dedupes on
+    # this pair.
+    invocation_id: str = ""
+
     # 一次逻辑调用可能包含多个底层后端执行尝试。
     attempt_count: int = 0
     retry_count: int = 0
@@ -385,6 +391,7 @@ class BackendInvoker:
         process_monitor_interval_seconds: float = 1.0,
         stream_events: bool = False,
         event_observer: EventObserver | None = None,
+        on_attempt: Callable[[str, int], None] | None = None,
     ) -> BudgetedRunResult:
         invocation_id = uuid.uuid4().hex
 
@@ -477,6 +484,11 @@ class BackendInvoker:
                 event_observers=observers,
             )
 
+            # A3 replay identity: persisted by the Controller before the
+            # backend attempt starts (one entry per execution attempt).
+            if on_attempt is not None:
+                on_attempt(invocation_id, attempt_number)
+
             outcome = self.backend.invoke(request)
 
             attempt = BackendAttemptResult.model_validate(
@@ -508,6 +520,7 @@ class BackendInvoker:
                         self.budget.usage.model_copy(deep=True)
                     ),
                     budget_decision=decision_after,
+                    invocation_id=invocation_id,
                     attempt_count=attempt_count,
                     retry_count=attempt_count - 1,
                     retry_exhausted=False,
@@ -525,6 +538,7 @@ class BackendInvoker:
                         self.budget.usage.model_copy(deep=True)
                     ),
                     budget_decision=decision_after,
+                    invocation_id=invocation_id,
                     attempt_count=attempt_count,
                     retry_count=attempt_count - 1,
                     retry_exhausted=False,
@@ -545,6 +559,7 @@ class BackendInvoker:
                         self.budget.usage.model_copy(deep=True)
                     ),
                     budget_decision=decision_after,
+                    invocation_id=invocation_id,
                     attempt_count=attempt_count,
                     retry_count=attempt_count - 1,
                     retry_exhausted=True,

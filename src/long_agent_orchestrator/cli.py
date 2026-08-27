@@ -95,6 +95,9 @@ from long_agent_orchestrator.backends.registry import (
     DEFAULT_BACKEND_EFFORT,
     default_backend_effort_levels,
 )
+from long_agent_orchestrator.backends.resume_guard import (
+    ensure_backend_resume_compatibility,
+)
 from long_agent_orchestrator.budget import EFFECT_FIRST_LIMITS
 from long_agent_orchestrator.context_guard import (
     DEFAULT_CONTEXT_HARD_LIMIT_TOKENS,
@@ -3529,6 +3532,16 @@ def _run_autonomous_resume(
     if existing is None:
         raise ValueError(f"Autonomous task does not exist: {task_id}")
 
+    # A3 backend resume guard (ADR-0001 §2.6): an incompatible
+    # persisted backend identity fails closed before any state write,
+    # lock mutation, or invocation — the state file stays byte-identical.
+    ensure_backend_resume_compatibility(
+        backend_id=existing.backend_id,
+        backend_contract_version=(
+            existing.backend_contract_version
+        ),
+    )
+
     # HUMAN_REQUIRED fail closed：autonomous-resume 不得自动继续
     # Development / Audit / Repair。当前版本不提供“解决
     # HUMAN_REQUIRED”的自动恢复协议；需要显式的人工动作。
@@ -4670,6 +4683,16 @@ def _run_autonomous_intervene(
                 "Autonomous task does not exist: "
                 f"{task_id}"
             )
+
+        # A3 backend resume guard (ADR-0001 §2.6): an intervention on a
+        # state written by an incompatible backend fails closed before
+        # any artifact write; the state file stays byte-identical.
+        ensure_backend_resume_compatibility(
+            backend_id=existing.backend_id,
+            backend_contract_version=(
+                existing.backend_contract_version
+            ),
+        )
 
         source_state = existing.model_copy(
             deep=True

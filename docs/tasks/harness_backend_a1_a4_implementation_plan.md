@@ -1,6 +1,6 @@
 # Harness Backend A1–A4 Implementation Plan
 
-Status: **A1, A2 implemented and validated; A3–A4 planned**
+Status: **A1, A2, A3 implemented and validated; A4 planned**
 Date: 2026-08-27
 Authority: ADR-0001 (`docs/architecture/ADR-0001-harness-backend-boundary.md`);
 evidence: `docs/architecture/harness-backend-coupling-inventory.md`
@@ -12,8 +12,13 @@ active-path behavior change. A2 is implemented and validated: the active Claude
 path executes through `backends/claude/` behind the neutral port with the
 Controller-side invoker owning budget and transient retry, behavior-equivalent
 under the existing fake-claude suites (same argv, artifacts, failure kinds,
-kill reasons, and state writes). A3–A4 remain planned. Track B (Task Pack SDK),
-Track C (Fault Lab), and a second real Harness are out of scope.
+kill reasons, and state writes). A3 is implemented and validated: additive
+backend identity fields with legacy defaults, the deterministic pre-invocation
+`BackendCompatibilityError` resume guard (byte-identical state on refusal),
+and first-wins idempotent terminal replay keyed on
+`(invocation_id, attempt_ordinal)`; pre-A3 archives load unchanged. A4 remains
+planned. Track B (Task Pack SDK), Track C (Fault Lab), and a second real
+Harness are out of scope.
 
 ## 0. Cross-stage rules
 

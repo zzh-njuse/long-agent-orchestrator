@@ -582,6 +582,9 @@ def update_state_after_stage(
             state.session_generation += 1
         state.claude_session_id = session_id
         state.current_stage_session_id = session_id
+        # A3 追加式 Backend 身份（ADR-0001 §2.6）：中性 opaque ref 与
+        # legacy Claude session 字段并行写入（当前唯一后端即 claude）。
+        state.opaque_session_ref = session_id
 
     # Invocation-level accounting may already have been performed by the
     # stage-neutral AutonomousInvocationService. Direct/legacy callers keep

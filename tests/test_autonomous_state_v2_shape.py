@@ -137,6 +137,18 @@ def _human_required_full() -> AutonomousState:
         active_call_pid=4242,
         active_resume_session_id="resume-sess",
         active_claude_executable="/usr/local/bin/claude",
+        # A3 additive backend identity: exercised with a non-default
+        # (non-claude) writer purely to pin neutral round-trip
+        # transport; production states written by this runtime carry
+        # backend_id="claude" / contract 0.
+        backend_id="codex",
+        opaque_session_ref="codex-sess-77",
+        backend_contract_version=1,
+        active_invocation_id="inv-aa11bb22cc33",
+        active_attempt_ordinal=2,
+        last_terminal_invocation_id="inv-99887766ff",
+        last_terminal_attempt_ordinal=1,
+        terminal_replay_count=1,
         orchestrator_pid=4000,
         last_call_completed_at="2026-08-25T01:50:00+00:00",
         last_call_kind="finalizer",
@@ -319,6 +331,12 @@ V1_FIELD_HOMES: dict[str, tuple[str, str]] = {
     ),
     # invocation
     "claude_session_id": ("invocation", "claude_session_id"),
+    "backend_id": ("invocation", "backend_id"),
+    "opaque_session_ref": ("invocation", "opaque_session_ref"),
+    "backend_contract_version": (
+        "invocation",
+        "backend_contract_version",
+    ),
     "session_generation": ("invocation", "session_generation"),
     "segment_count": ("invocation", "segment_count"),
     "max_turns": ("invocation", "max_turns"),
@@ -340,6 +358,26 @@ V1_FIELD_HOMES: dict[str, tuple[str, str]] = {
         "active_claude_executable",
     ),
     "orchestrator_pid": ("invocation", "orchestrator_pid"),
+    "active_invocation_id": (
+        "invocation",
+        "active_invocation_id",
+    ),
+    "active_attempt_ordinal": (
+        "invocation",
+        "active_attempt_ordinal",
+    ),
+    "last_terminal_invocation_id": (
+        "invocation",
+        "last_terminal_invocation_id",
+    ),
+    "last_terminal_attempt_ordinal": (
+        "invocation",
+        "last_terminal_attempt_ordinal",
+    ),
+    "terminal_replay_count": (
+        "invocation",
+        "terminal_replay_count",
+    ),
     "last_call_completed_at": (
         "invocation",
         "last_call_completed_at",
@@ -640,6 +678,9 @@ def test_block_field_sets_are_frozen() -> None:
         },
         "invocation": {
             "claude_session_id",
+            "backend_id",
+            "opaque_session_ref",
+            "backend_contract_version",
             "session_generation",
             "segment_count",
             "max_turns",
@@ -670,6 +711,11 @@ def test_block_field_sets_are_frozen() -> None:
             "last_development_session_id",
             "last_finalizer_session_id",
             "last_completion_audit_session_id",
+            "active_invocation_id",
+            "active_attempt_ordinal",
+            "last_terminal_invocation_id",
+            "last_terminal_attempt_ordinal",
+            "terminal_replay_count",
         },
         "handoff": {
             "stage_count",

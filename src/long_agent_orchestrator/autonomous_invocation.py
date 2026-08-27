@@ -43,6 +43,9 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.backend_invoker import (
     BudgetedRunResult,
 )
+from long_agent_orchestrator.backends.resume_guard import (
+    ensure_backend_resume_compatibility,
+)
 from long_agent_orchestrator.context_guard import (
     UsageContextMonitor,
 )
@@ -80,6 +83,92 @@ class AutonomousInvocationRunResult:
     state: AutonomousState
     outcome: BudgetedRunResult
     context_guard_error: str | None
+
+
+def apply_invocation_terminal(
+    state: AutonomousState,
+    *,
+    outcome: BudgetedRunResult,
+    call_kind: str,
+    utc_now_iso: UtcNowIso,
+) -> bool:
+    """Apply one terminal delivery of a backend invocation (A3).
+
+    First delivery wins (ADR-0001 §2.3): terminal telemetry, the
+    budget snapshot, and segment accounting are applied exactly once
+    per ``(invocation_id, attempt_ordinal)``. A re-delivery of the
+    same attempt's terminal is recorded as replay evidence only — no
+    state transition or budget entry is applied a second time. The
+    current single-writer flows never re-deliver; the guard exists for
+    restart/duplicate-callback re-reads. Returns ``True`` when the
+    delivery was applied, ``False`` when it was logged as a replay.
+    """
+
+    # ``getattr`` mirrors the historical duck-typed outcome access so
+    # test fakes without the A3 field keep the pre-A3 application
+    # behavior (applied, no ledger keys recorded).
+    invocation_id = getattr(outcome, "invocation_id", "")
+    attempt_ordinal = outcome.attempt_count
+
+    identifies_real_attempt = (
+        bool(invocation_id) and attempt_ordinal >= 1
+    )
+
+    if (
+        identifies_real_attempt
+        and state.last_terminal_invocation_id == invocation_id
+        and state.last_terminal_attempt_ordinal == attempt_ordinal
+    ):
+        state.terminal_replay_count += 1
+        return False
+
+    if identifies_real_attempt:
+        state.last_terminal_invocation_id = invocation_id
+        state.last_terminal_attempt_ordinal = attempt_ordinal
+
+    state.segment_count += 1
+    state.budget_usage = outcome.budget_usage
+    state.latest_log_path = str(outcome.log_path)
+    state.last_result = (outcome.result.result or "")[:2000]
+
+    state.active_call = False
+    state.active_call_pid = None
+    state.active_call_kind = None
+    state.active_context_guard_level = None
+    state.active_resume_session_id = None
+    state.active_claude_executable = None
+    state.orchestrator_pid = None
+    state.active_invocation_id = None
+    state.active_attempt_ordinal = 0
+
+    state.last_call_completed_at = utc_now_iso()
+    state.last_call_kind = call_kind
+    state.last_call_duration_seconds = (
+        outcome.result.duration_seconds
+    )
+    state.last_call_terminal_reason = (
+        outcome.result.terminal_reason
+    )
+    state.last_call_failure_kind = getattr(
+        outcome.result,
+        "failure_kind",
+        None,
+    )
+    state.last_call_subtype = getattr(
+        outcome.result,
+        "subtype",
+        None,
+    )
+    state.last_call_num_turns = outcome.result.num_turns
+    state.last_call_exit_code = outcome.result.exit_code
+    state.last_call_attempt_count = outcome.attempt_count
+    state.last_call_retry_count = outcome.retry_count
+    state.last_call_retry_exhausted = outcome.retry_exhausted
+    state.last_call_retry_delays_seconds = list(
+        outcome.retry_delays_seconds
+    )
+
+    return True
 
 
 @dataclass(frozen=True)
@@ -148,6 +237,16 @@ class AutonomousInvocationService:
             raise ValueError(
                 "call_kind must not be blank"
             )
+
+        # A3 resume guard (ADR-0001 §2.6): an incompatible persisted
+        # backend identity fails closed here — before the capability
+        # probe, before any state write, and before any invocation.
+        ensure_backend_resume_compatibility(
+            backend_id=state.backend_id,
+            backend_contract_version=(
+                state.backend_contract_version
+            ),
+        )
 
         from long_agent_orchestrator.operator_intervention_delivery import (
             PreparedOperatorGuidanceDelivery,
@@ -362,6 +461,20 @@ class AutonomousInvocationService:
             pid: int,
         ) -> None:
             state.active_call_pid = pid
+
+            save_autonomous_state(
+                state,
+                task_directory,
+            )
+
+        def _on_attempt_started(
+            invocation_id: str,
+            attempt_ordinal: int,
+        ) -> None:
+            # A3 replay identity (ADR-0001 §2.3/§2.7): persisted before
+            # the backend attempt starts — one entry per attempt.
+            state.active_invocation_id = invocation_id
+            state.active_attempt_ordinal = attempt_ordinal
 
             save_autonomous_state(
                 state,
@@ -616,6 +729,9 @@ class AutonomousInvocationService:
                 event_observer=(
                     _on_backend_event
                 ),
+                on_attempt=(
+                    _on_attempt_started
+                ),
             )
         except BaseException:
             state.active_call = False
@@ -631,6 +747,8 @@ class AutonomousInvocationService:
                 None
             )
             state.orchestrator_pid = None
+            state.active_invocation_id = None
+            state.active_attempt_ordinal = 0
             state.last_call_completed_at = (
                 self.utc_now_iso()
             )
@@ -668,68 +786,14 @@ class AutonomousInvocationService:
             # model calls observe the completion artifact and do not
             # receive the guidance again.
 
-        state.segment_count += 1
-        state.budget_usage = (
-            outcome.budget_usage
-        )
-        state.latest_log_path = str(
-            outcome.log_path
-        )
-        state.last_result = (
-            outcome.result.result or ""
-        )[:2000]
-
-        state.active_call = False
-        state.active_call_pid = None
-        state.active_call_kind = None
-        state.active_context_guard_level = (
-            None
-        )
-        state.active_resume_session_id = (
-            None
-        )
-        state.active_claude_executable = (
-            None
-        )
-        state.orchestrator_pid = None
-
-        state.last_call_completed_at = (
-            self.utc_now_iso()
-        )
-        state.last_call_kind = call_kind
-        state.last_call_duration_seconds = (
-            outcome.result.duration_seconds
-        )
-        state.last_call_terminal_reason = (
-            outcome.result.terminal_reason
-        )
-        state.last_call_failure_kind = getattr(
-            outcome.result,
-            "failure_kind",
-            None,
-        )
-        state.last_call_subtype = getattr(
-            outcome.result,
-            "subtype",
-            None,
-        )
-        state.last_call_num_turns = (
-            outcome.result.num_turns
-        )
-        state.last_call_exit_code = (
-            outcome.result.exit_code
-        )
-        state.last_call_attempt_count = (
-            outcome.attempt_count
-        )
-        state.last_call_retry_count = (
-            outcome.retry_count
-        )
-        state.last_call_retry_exhausted = (
-            outcome.retry_exhausted
-        )
-        state.last_call_retry_delays_seconds = list(
-            outcome.retry_delays_seconds
+        # A3: apply the terminal delivery through the first-wins ledger
+        # — a duplicate delivery of the same attempt is replay evidence
+        # only (no second state transition or budget entry).
+        apply_invocation_terminal(
+            state,
+            outcome=outcome,
+            call_kind=call_kind,
+            utc_now_iso=self.utc_now_iso,
         )
 
         progress.mark_invocation_finished()
