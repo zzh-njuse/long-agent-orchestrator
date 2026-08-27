@@ -69,3 +69,42 @@ For roadmap implementation phases:
 - Do not add `--max-budget-usd`, turn limits, artificial timeouts, or similar
   execution caps to Claude commands unless the user explicitly asks for that exact
   limit.
+
+### Claude Code resume invocation
+
+When continuing an existing non-deferred Claude Code session, always provide the
+continuation prompt through standard input. Do **not** append the prompt as a
+positional argument after `--resume`; with current Claude Code versions that form
+may enter the deferred-tool resume path and fail with:
+
+`No deferred tool marker found in the resumed session`
+
+Preferred form:
+
+```bash
+printf '%s\n' 'Continue the existing task with these instructions: ...' | \
+  claude -p \
+    --resume <session-id> \
+    --permission-mode acceptEdits \
+    --effort max \
+    --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git status *),Bash(git diff *),Bash(test *)"
+```
+
+For a long or quote-heavy prompt, store the prompt in a reviewed repository task
+file and redirect it through stdin:
+
+```bash
+claude -p \
+  --resume <session-id> \
+  --permission-mode acceptEdits \
+  --effort max \
+  --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git status *),Bash(git diff *),Bash(test *)" \
+  < docs/tasks/<prompt-file>.md
+```
+
+Use the same stdin rule for a fresh `claude -p` invocation when the prompt already
+exists as a task file. Prefer prompt-file redirection for long implementation
+briefs because it avoids shell quoting damage and makes the executed instructions
+reviewable. A `--resume` failure mentioning a deferred marker is an invocation-form
+error, not evidence that the session or repository work is lost; retry the same
+session id with stdin input.
