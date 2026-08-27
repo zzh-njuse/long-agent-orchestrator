@@ -1,6 +1,6 @@
 # Harness Backend A1–A4 Implementation Plan
 
-Status: **A1, A2, A3 implemented and validated; A4 planned**
+Status: **A1–A4 implemented and validated (Track A complete)**
 Date: 2026-08-27
 Authority: ADR-0001 (`docs/architecture/ADR-0001-harness-backend-boundary.md`);
 evidence: `docs/architecture/harness-backend-coupling-inventory.md`
@@ -16,9 +16,13 @@ kill reasons, and state writes). A3 is implemented and validated: additive
 backend identity fields with legacy defaults, the deterministic pre-invocation
 `BackendCompatibilityError` resume guard (byte-identical state on refusal),
 and first-wins idempotent terminal replay keyed on
-`(invocation_id, attempt_ordinal)`; pre-A3 archives load unchanged. A4 remains
-planned. Track B (Task Pack SDK), Track C (Fault Lab), and a second real
-Harness are out of scope.
+`(invocation_id, attempt_ordinal)`; pre-A3 archives load unchanged. A4 is
+implemented and validated: the deterministic offline `ScriptedBackend`, the
+shared Claude/Scripted contract suite on frozen fixtures, and the static AST
+import guard with exactly the ADR allowlist; the README carries the truthful
+capability row (one real backend plus one scripted offline backend, no
+cross-Harness claim). Track B (Task Pack SDK), Track C (Fault Lab), and a
+second real Harness remain planned future tracks.
 
 ## 0. Cross-stage rules
 

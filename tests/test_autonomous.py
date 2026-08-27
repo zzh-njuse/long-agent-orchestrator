@@ -6,12 +6,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from fake_claude_helpers import (
-    claude_json_response,
-    handoff_write_bash,
-    stage_result_write_bash,
-    write_fake_script,
-)
 
 from long_agent_orchestrator.autonomous_state import (
     STAGE_COMPLETE_MARKER,
@@ -27,6 +21,12 @@ from long_agent_orchestrator.cli import main
 from long_agent_orchestrator.permissions import (
     AUTONOMOUS_ALLOWED_TOOLS,
     AUTONOMOUS_PERMISSION_MODE,
+)
+from tests.fake_claude_helpers import (
+    claude_json_response,
+    handoff_write_bash,
+    stage_result_write_bash,
+    write_fake_script,
 )
 
 # ── 辅助函数 ──

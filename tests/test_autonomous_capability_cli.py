@@ -3,12 +3,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from fake_claude_helpers import (
-    claude_json_response,
-    handoff_write_bash,
-    stage_result_write_bash,
-    write_fake_script,
-)
 
 from long_agent_orchestrator.autonomous_state import (
     load_autonomous_state,
@@ -16,6 +10,12 @@ from long_agent_orchestrator.autonomous_state import (
 from long_agent_orchestrator.cli import (
     _task_directory,
     main,
+)
+from tests.fake_claude_helpers import (
+    claude_json_response,
+    handoff_write_bash,
+    stage_result_write_bash,
+    write_fake_script,
 )
 
 

@@ -28,11 +28,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fake_claude_helpers import (
-    claude_json_response,
-    handoff_write_bash,
-    stage_result_write_bash,
-)
 
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
@@ -84,6 +79,11 @@ from long_agent_orchestrator.plan_revision_resolution import (
     PlanRevisionResolutionResult,
 )
 from long_agent_orchestrator.stage_result import HumanRequest
+from tests.fake_claude_helpers import (
+    claude_json_response,
+    handoff_write_bash,
+    stage_result_write_bash,
+)
 
 # ══════════════════════════════════════════════════════════════════
 # 辅助函数

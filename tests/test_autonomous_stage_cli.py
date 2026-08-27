@@ -8,7 +8,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from fake_claude_helpers import stage_result_write_bash
 
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanStage,
@@ -38,6 +37,7 @@ from long_agent_orchestrator.verification import (
 from long_agent_orchestrator.verification_failure_diagnosis import (
     load_verification_failure_diagnoses,
 )
+from tests.fake_claude_helpers import stage_result_write_bash
 
 # ══════════════════════════════════════════════════════════════════
 # 辅助函数

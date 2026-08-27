@@ -1,0 +1,6 @@
+{"type": "system", "subtype": "status", "status": "requesting"}
+{"type": "stream_event", "event": {"type": "message_start", "message": {"usage": {"input_tokens": 120, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 10}}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "working"}}}
+{"type": "system", "subtype": "task_started", "tool_use_id": "toolu_c1"}
+{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_c1"}]}}
+{"type": "result", "is_error": false, "terminal_reason": "completed", "subtype": "success", "session_id": "contract-session", "num_turns": 2, "total_cost_usd": 0.3, "usage": {"input_tokens": 120, "output_tokens": 40, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 10}, "result": "contract-done"}

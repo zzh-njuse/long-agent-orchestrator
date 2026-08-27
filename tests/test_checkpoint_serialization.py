@@ -479,7 +479,7 @@ def test_unknown_custom_type_fails_closed() -> None:
         for event in guard.blocked_events()
     ] == [
         (
-            "test_checkpoint_serialization",
+            "tests.test_checkpoint_serialization",
             "_UnregisteredCustomType",
         ),
     ]

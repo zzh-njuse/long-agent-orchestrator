@@ -383,6 +383,25 @@ uv run pytest
 git diff --check
 ```
 
+## Backend port capability status
+
+Execution runs behind the harness-neutral `HarnessBackend` port
+(ADR-0001, `docs/architecture/ADR-0001-harness-backend-boundary.md`):
+
+| Capability | Status |
+|---|---|
+| Neutral port contract and normalized types | implemented |
+| Real Backends currently | **1** (Claude, via `backends/claude/`) |
+| Scripted offline Backend (contract tests) | **1** (`backends/scripted.py`) |
+| Shared Claude/Scripted contract suite + static import guard | implemented and validated offline |
+| Cross-Harness compatibility | **not claimed** — validated only as offline contract conformance; a second real Harness is future work |
+
+Claude is the default execution adapter, not an architectural
+assumption: Controller policy, recovery routing, budgets, and state are
+provider-blind, and a static import guard enforces that no core module
+imports the concrete adapter outside the single registry composition
+root.
+
 ## Safety boundaries
 
 The autonomous prompts prohibit Claude from running:
