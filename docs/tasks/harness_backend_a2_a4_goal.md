@@ -1,4 +1,9 @@
-/goal Complete Stages A2, A3, and A4 of the frozen HarnessBackend implementation plan in this repository. The goal is achieved only when the active Claude execution path runs through the neutral Backend port with behavior equivalence, persisted Backend resume identity and idempotent attempt replay are backward compatible, ScriptedBackend and shared conformance tests prove the contract, the import boundary is mechanically enforced, all three checkpoint commits exist, the final quality gates pass, the documented capability status is exact, and the working tree is clean.
+# HarnessBackend A2-A4 implementation brief
+
+Complete Stages A2, A3, and A4 of the frozen HarnessBackend implementation plan
+in this repository. This file is the full implementation contract loaded during
+the bootstrap turn; the shorter `/goal` condition is stored separately because
+Claude Code limits a goal condition to 4000 characters.
 
 Work autonomously until the whole condition above is satisfied. This is one long
 goal with three ordered implementation checkpoints, not three unrelated tasks.
