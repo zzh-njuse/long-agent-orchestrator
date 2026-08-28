@@ -1034,7 +1034,13 @@ def _execute_verification_step(
     stage_id: str,
     proposed_commands: tuple[str, ...],
 ) -> str:
-    """Run the bound verification exactly once and persist the result."""
+    """Run the bound verification and persist one authoritative result.
+
+    External command execution is at least once (frozen semantics,
+    second post-review correction C3): a crash after execution but
+    before the durable save may replay the command. The durable
+    boundary is what this step pins — exactly one bound result.
+    """
 
     result = run_verification_commands(
         stage_id=stage_id,
@@ -1392,7 +1398,8 @@ def apply_verification_revision(
         )
         if bound is None:
             # No durable result bound to this proposal's definition:
-            # run the pending verification exactly once.
+            # resume the pending verification so exactly one durable
+            # result becomes bound (at-least-once execution).
             if starting_phase != "verification_started":
                 _journal("verification_started")
             verification_status = (

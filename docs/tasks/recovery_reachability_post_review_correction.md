@@ -58,13 +58,15 @@ Fix:
   progress-applied, converged (exact names may differ).
 - An apply record plus advanced PLAN is not convergence proof.
 - If verification is required and no result bound to the proposal/stage/command
-  digest exists, replay must resume the pending verification exactly once.
+  digest exists, replay must resume the pending verification so exactly one
+  durable result becomes bound.
 - If a result exists but progress is absent, replay must idempotently apply
   progress without rerunning verification.
 - Do not clear the only recovery boundary before a durable continuation marker
   exists.
 - Add injected-crash tests after every durable write and before/after command
-  execution. Assert no skipped or duplicate verification.
+  execution. Assert no skipped verification and no duplicated durable result
+  application.
 
 ## F3 - PLAN recovery bypasses admission and bounded-history rules
 
@@ -113,8 +115,8 @@ Fix:
 - A timestamp-only record ID is not a replay identity. Bind transaction IDs to
   task, cause, source hashes/revisions, target and explicit human decision.
 - Add fault-injection tests at each write boundary for R2, R3, and R4.
-- Repeated invocation must converge without duplicate verification, history,
-  usage, attempts, revisions, or audit records.
+- Repeated invocation must converge without duplicating any durable
+  verification result, history, usage, attempts, revisions, or audit records.
 
 ## F5 - Producer inventory conformance is too weak
 
@@ -156,9 +158,9 @@ status.
 | Finding | State | Evidence |
 | --- | --- | --- |
 | F1 | complete (2026-08-28, `c3719ea`) | `recovery_action_eligibility.py` (703 lines): one read-only deep validator with repository/task/artifact context (PLAN health, evidence files, recovery ledger, pending artifacts, provenance), consumed by `project_recovery_actions` (status/text/JSON) and every command entry point via `recovery_action_eligibility`. The state-only shape is labeled a candidate, never `admissible`. Negative fixtures: missing/corrupt PLAN, missing evidence, invalid ledger/pending artifacts, mismatched provenance (`tests/test_recovery_action_eligibility.py`, 780 lines; fault-lab and provenance suites now call the real validator). |
-| F2 | complete (2026-08-28, `c4e840a`) | `verification_revision.py` apply is a phase-explicit replayable transaction (prepared → plan-applied → verification-pending/running → result-persisted → progress-applied → converged). An apply record plus advanced PLAN is not convergence; replay resumes pending verification exactly once and applies progress idempotently without rerunning. The recovery boundary is cleared only after a durable continuation marker. Crash-injection after every durable write (`tests/test_verification_revision_crash_safety.py`, 638 lines): no skipped or duplicate verification. |
+| F2 | complete (2026-08-28, `c4e840a`; phrasing aligned to the at-least-once freeze by the second correction) | `verification_revision.py` apply is a phase-explicit replayable transaction (prepared → plan-applied → verification-pending/running → result-persisted → progress-applied → converged). An apply record plus advanced PLAN is not convergence; replay resumes pending verification so exactly one durable result becomes bound and applies progress idempotently without rerunning. The recovery boundary is cleared only after a durable continuation marker. Crash-injection after every durable write (`tests/test_verification_revision_crash_safety.py`): no skipped verification, no duplicated durable result application. |
 | F3 | complete (2026-08-28, `350de02`) | Every recover-plan source (runtime snapshot, immutable prior revision, human candidate) passes canonical no-execution verification-definition admission; Requirement provenance and PLAN invariants validated; provable completed stages, attempt lower bounds, completion records, budget/history facts preserved (semantic replacement requires a separately bound explicit human proposal); damaged PLAN bytes/absence preserved. Forbidden-command and history-reset candidate tests (`tests/test_plan_recovery_admission.py`, 527 lines). |
-| F4 | complete (2026-08-28, `d7bf0b5`) | All contradictions diagnosed before any authoritative mutation; deterministic content-addressed intent records (task/cause/source-hashes/target/decision — never wall clock) precede the first authority write; mutable phase journals advance at each durable write boundary; crash-resume converges onto the same transaction identity. R2: ledger/verification/progress phases with evidence-based reclassification (no duplicate verification). R3: recover-plan crash doors + reconcile resume (a stranded routing shape converges instead of no-op-stranding). R4: healthy-authority resume door; new-revision intent binds the exact human source-set digest before the freeze and reuses an already-frozen matching revision. No `choice_required` after mutation anywhere. Fault injection at each write boundary (`tests/test_repair_transaction_fault_injection.py`, 16 tests). |
+| F4 | complete (2026-08-28, `d7bf0b5`; phrasing aligned to the at-least-once freeze by the second correction) | All contradictions diagnosed before any authoritative mutation; deterministic content-addressed intent records (task/cause/source-hashes/target/decision — never wall clock) precede the first authority write; mutable phase journals advance at each durable write boundary; crash-resume converges onto the same transaction identity. R2: ledger/verification/progress phases with evidence-based reclassification (no duplicated durable verification results). R3: recover-plan crash doors + reconcile resume (a stranded routing shape converges instead of no-op-stranding). R4: healthy-authority resume door; new-revision intent binds the exact human source-set digest before the freeze and reuses an already-frozen matching revision. No `choice_required` after mutation anywhere. Fault injection at each write boundary (`tests/test_repair_transaction_fault_injection.py`). |
 | F5 | complete (2026-08-28, `6541725`) | `terminal_producer.declare_terminal_producer` declares a stable producer ID immediately before every blocked macro-state write (16 sites). The conformance test discovers declarations by AST per write site and compares the discovered IDs exactly, bidirectionally, against the inventory's 16 blocked producers; the single exclusion (`autonomous_plan`'s PLAN-internal stage mark) is explicit and justified. Mutation test injects both failure shapes (undeclared second writer; declared-but-unregistered ID) into a copy of an inventoried module and both fail. |
 
 Final gates after F5: `uv run pytest -q` 2874 passed; `uv run ruff check .`

@@ -244,7 +244,9 @@ Fix-forward hashes: F1 `c3719ea`, F2 `c4e840a`, F3 `350de02`, F4 `d7bf0b5`,
 F5 `6541725`. In particular: R0's module-name conformance scan is superseded
 by per-write-site producer-ID declarations (F5); R1's revision apply is
 crash-safe and phase-explicit (F2); R2/R3/R4 repairs are intent-first,
-journal-phased, and idempotently crash-convergent (F4); status and every
+journal-phased, and idempotently crash-convergent (F4, with no
+  duplicated durable verification results — external command execution is at
+  least once); status and every
 command share one deep artifact-aware eligibility validator (F1); every
 authoritative PLAN recovery source passes canonical admission and preserves
 provable history (F3). Post-correction gates: 2874 passed, Ruff clean,

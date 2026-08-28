@@ -6,8 +6,9 @@ record (content-addressed on task/cause/source/target — never the
 wall clock) before the first authority write, and converges
 idempotently after an injected crash at any write boundary. No
 choice_required is ever returned after a mutation; repeated
-invocation never duplicates verification, history, attempts,
-revisions, or audit records.
+invocation never duplicates a durable verification result, history,
+attempts, revisions, or audit records (external command execution is
+at least once; the durability guarantees are on the bound result).
 """
 
 from __future__ import annotations
@@ -1228,8 +1229,9 @@ def test_r2_stale_crash_after_result_persist_never_reruns(
         vrr, "save_verification_result", real_save
     )
 
-    # The one legal execution is durable; replay reclassifies to the
-    # trusted-result path and NEVER executes verification again.
+    # The execution's result is durable; replay reclassifies to the
+    # trusted-result path and applies that durable result without
+    # executing the provider command again.
     result = repair_verification_recovery_state(
         state=load_autonomous_state(task_directory),
         task_directory=task_directory,

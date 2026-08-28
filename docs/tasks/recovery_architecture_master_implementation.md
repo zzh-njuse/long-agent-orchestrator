@@ -193,7 +193,8 @@ recover-plan source; F4 `d7bf0b5` made every R2/R3/R4 multi-artifact repair
 diagnose all conflicts first, persist a content-addressed immutable intent
 record before the first authority write, advance a durable phase journal
 at each write boundary, and converge idempotently after injected crashes
-(no duplicated verification, ledger records, frozen revisions, or audit);
+(no duplicated durable verification results, ledger records, frozen
+revisions, or audit; external command execution is at least once);
 F5 `6541725` replaced the module-name conformance scan with per-write-site
 producer-ID declarations (`terminal_producer.py`) compared exactly against
 the inventory. The remaining external/terminal dispositions are unchanged

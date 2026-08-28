@@ -6,8 +6,16 @@ phase, around the PLAN save, the boundary clear, the state restore,
 before and after the verification execution, and before the progress
 application — and prove that replay resumes exactly the pending step:
 no skipped verification (an apply record plus an advanced PLAN is not
-convergence), no duplicated durable verification, and no partial
-authority left behind.
+convergence), no duplicated durable result application, and no
+partial authority left behind.
+
+Frozen execution semantics (second post-review correction C3):
+external verification-command execution is AT LEAST ONCE. A crash
+after a command produced external effects but before its result is
+durably bound may replay the command once; the guarantees are that
+exactly one durably bound result is authoritative, that terminal
+result is applied to PLAN progress at most once, and replay never
+skips a required verification.
 """
 
 from __future__ import annotations
@@ -431,7 +439,9 @@ def test_crash_after_state_restore_before_verification(
     assert journal.phase == "boundary_cleared"
     assert not verification_result_path(task_directory).exists()
 
-    # Replay resumes the pending verification exactly once.
+    # At-least-once (frozen semantics): the pending verification ran
+    # nothing durable before the crash, so replay executes it and
+    # binds exactly one durable result.
     result = apply_verification_revision(
         state=load_autonomous_state(task_directory),
         task_directory=task_directory,
@@ -443,10 +453,17 @@ def test_crash_after_state_restore_before_verification(
     assert result.verification_status == "passed"
 
 
-def test_crash_after_verification_before_result_save(
+def test_at_least_once_execution_after_crash_before_result_save(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """A killed run left no durable result: one rerun, then durable."""
+    """At-least-once execution with a single authoritative result.
+
+    A crash after the command executed but before its result was
+    persisted leaves no durable evidence of the first attempt, so
+    replay MUST execute again (the provider sees two attempts). The
+    durable guarantees hold: exactly one bound result is
+    authoritative and PLAN progress is applied once.
+    """
 
     repository, task_directory, state = _write_fixture(
         tmp_path, "result-save"
@@ -484,9 +501,37 @@ def test_crash_after_verification_before_result_save(
     result = _converge(
         repository, task_directory, proposal.proposal_id
     )
-    # One lost execution + exactly one durable execution.
+    # At-least-once: the first (lost) attempt is permitted, so the
+    # provider saw two executions; exactly one durable result is
+    # authoritative and progress was applied once.
     assert len(runs) == 2
     _assert_converged(repository, task_directory, result)
+    from long_agent_orchestrator.verification import (
+        load_verification_result,
+    )
+
+    durable = load_verification_result(task_directory)
+    assert durable.passed is True
+    assert [item.command for item in durable.commands] == [
+        GOOD_COMMAND
+    ]
+    plan_after = load_autonomous_plan(repository)
+    assert plan_after.stages[0].status == "completed"
+    assert plan_after.stages[0].attempts == 1
+
+    # The durable terminal result is applied at most once: a
+    # post-convergence replay executes nothing more and the progress
+    # facts stay single-application.
+    apply_verification_revision(
+        state=load_autonomous_state(task_directory),
+        task_directory=task_directory,
+        repository_path=repository,
+        proposal_id=proposal.proposal_id,
+    )
+    assert len(runs) == 2
+    plan_final = load_autonomous_plan(repository)
+    assert plan_final.stages[0].attempts == 1
+    assert plan_final.stages[0].status == "completed"
 
 
 def test_crash_after_result_before_progress(

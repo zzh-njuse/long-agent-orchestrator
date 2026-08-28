@@ -27,13 +27,23 @@ The six mechanical cases (recovery reachability plan, R2):
 4. ``stale_or_orphaned_episode`` — the pointed episode is provably
    historical (scope ≠ current attempt) or the pointer dangles; when a
    valid STAGE_RESULT lets the stage converge, the current definition
-   executes exactly once and progress is applied.
+   executes and exactly one durable result is applied to progress.
 5. ``terminal_replay_already_applied`` — resolved episode, matching
    digests, completed stage: only the stale pointer is released and
    the routing state restored.
 6. ``contradictory_evidence`` — nothing above is mechanically
    provable: a structured human-choice request is persisted and the
    task stays at its hard stop.
+
+Frozen execution semantics (second post-review correction, C3):
+external verification-command execution is AT LEAST ONCE. A crash
+after a command produced external effects but before its result is
+durably bound may replay the command. The guarantees are on the
+durable boundary instead: exactly one durably bound verification
+result is authoritative, that terminal result is applied to PLAN
+progress at most once, replay never skips a required verification
+merely because PLAN/state advanced, and the transaction converges
+idempotently after every durable write boundary.
 """
 
 from __future__ import annotations
@@ -609,7 +619,8 @@ def _planned_actions(
         ),
         "stale_or_orphaned_episode": (
             "release stale/orphaned recovery pointer",
-            "execute the current verification definition exactly once",
+            "execute the current verification definition and "
+            "persist one bound result",
             "apply PLAN progress from the persisted STAGE_RESULT",
         ),
     }
@@ -943,7 +954,8 @@ def repair_verification_recovery_state(
     # resumes onto the same identity. A prior transaction whose
     # journal never reached "converged" is resumed: its already-done
     # durable writes (ledger record, verification execution) are
-    # skipped, so replay never duplicates verification or audit.
+    # skipped, so replay never re-executes a verification whose
+    # result is already durable and never duplicates audit.
     prior_records = (
         load_verification_recovery_repair_records(
             task_directory
@@ -1116,7 +1128,8 @@ def repair_verification_recovery_state(
         assert episode is not None
         if completed_phase == "verification_persisted":
             # Crash-resume: the bounded rerun already executed and its
-            # result is durable; rerunning would duplicate verification.
+            # result is durable, so the durable result is applied
+            # without executing the provider command again.
             try:
                 persisted = load_verification_result(
                     task_directory
@@ -1225,8 +1238,9 @@ def repair_verification_recovery_state(
             "released stale/orphaned recovery pointer"
         )
         if completed_phase == "verification_persisted":
-            # Crash-resume: the one legal verifier execution already
-            # happened; rerunning would duplicate verification.
+            # Crash-resume: the execution already happened and its
+            # result is durable, so that one durable result is
+            # applied without executing the provider command again.
             try:
                 persisted = load_verification_result(
                     task_directory
@@ -1251,7 +1265,7 @@ def repair_verification_recovery_state(
             verification_status = result.status
             actions.append(
                 "executed the current verification definition "
-                "exactly once"
+                "and persisted one bound result"
             )
             _save_execution_journal(
                 task_directory,
