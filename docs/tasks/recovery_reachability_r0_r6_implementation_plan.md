@@ -1,0 +1,278 @@
+# Recovery Reachability R0-R6 Implementation Plan
+
+Status: planned
+Date: 2026-08-28
+
+## 1. Objective
+
+Close the gap between failure classification and executable recovery. Every
+Controller-produced `blocked` or `human_required` state must either expose a
+real, admissible action that changes the root-cause-bearing authoritative
+artifact, or explicitly declare an external change, irreversible human choice,
+or intentionally terminal disposition.
+
+The motivating case is a persisted PLAN whose `verification_commands` fail
+command-policy preflight. Nothing launches and the task escalates as
+`verification_infrastructure_unresolved`, but neither Operator Intervention nor
+the exhausted-stage-only PLAN revision can repair the authoritative definition.
+This plan fixes that case and analogous control-plane hard stops.
+
+A `FailureClass`, `RecoveryRoute`, or status recommendation is not implemented
+recovery unless a Controller entry point, eligibility validator, root-cause
+mutation, and tests exist.
+
+## 2. Authority and required reading
+
+Read completely before editing: `AGENTS.md`,
+`docs/tasks/recovery_architecture_master_implementation.md`,
+`docs/recovery-architecture-implementation-plan.md`,
+`docs/autonomous_lifecycle.md`, `docs/tasks/architecture_followup_plan.md`,
+and the production modules for failure classification, recovery policy, human
+recovery status, PLAN runtime/revision, operator intervention, verification
+preflight/recovery, and Requirement source authority.
+
+Requirements, Acceptance Criteria, completed history, verification truth,
+Audit/human authority, budgets, attempts, usage, replay identity, and immutable
+evidence remain authoritative.
+
+## 3. Frozen decisions
+
+Keep the frozen seven-class vocabulary. Add typed cause/provenance, not another
+top-level taxonomy. Derive recovery from exact producer and cause, not only a
+broad reason or class.
+
+Introduce one Controller-owned recovery-action registry or equivalent single
+projection containing: stable action ID; typed eligibility; root authoritative
+artifact; executable/external/human/terminal disposition; rejection reason;
+postcondition; replay identity; and audit artifact. Status advertises an action
+only when the same validator used by the command accepts the durable state.
+
+Models may diagnose and propose bounded candidates but may not write PLAN,
+state, Requirement authority, verification truth, budgets, or evidence.
+Operator Intervention remains non-authoritative. Repairs are validated
+proposal/application or mechanically proved reconstruction. Ambiguity fails
+closed. Persist a backup/audit record and avoid partial authority writes.
+
+The existing verification preflight is the single command-policy authority.
+Reuse it in admission-only mode; do not execute commands or record results.
+
+Never inspect, mutate, resume, or intervene in the live R2 repository or state:
+`/home/agent/projects/delta-loot-simulator-vnext-e2e-r2` and
+`/home/agent/.local/state/long-agent-orchestrator`. Use fixtures only. Legacy
+states keep loading; migrations are additive and fail closed.
+
+At bootstrap, these two untracked files are authorized task inputs and must be
+included in the R0 checkpoint commit:
+`docs/tasks/recovery_reachability_r0_r6_implementation_plan.md` and
+`docs/tasks/recovery_reachability_r0_r6_goal_condition.md`. If any other dirty
+or untracked path exists before implementation, stop and report it.
+
+## 4. Checkpoints
+
+### R0 - Producer inventory and executable contract
+
+Inventory every production write of `blocked` and escalation to
+`human_required`: status/reason/failure/result, typed cause, root artifact,
+recommendation, actual entry and eligibility, whether it changes the root cause,
+and target disposition.
+
+Add the action contract and pure eligibility projection. Initially describe
+working actions and mark new ones unavailable; never advertise unavailable
+actions. Preserve lifecycle routing. Add a conformance test failing when a
+terminal producer lacks an executable, external-repair, human-choice, or
+intentionally-terminal disposition.
+
+Commit: `docs: inventory terminal recovery reachability`
+
+### R1 - Verification-definition admission and repair
+
+Persist a cause such as `verification_definition_invalid` with preflight
+category, command index, reason, stage, PLAN revision and evidence ref. Preserve
+`VERIFICATION_INFRASTRUCTURE` broadly if compatibility requires it.
+
+Reuse canonical no-execution preflight at initial PLAN acceptance, revision
+proposal screening, approved revision application, and every path making
+`verification_commands` authoritative.
+
+Add `autonomous-revise-verification` or equivalent. It must require durable
+definition-failure evidence; bind task/stage/revision/evidence; permit only the
+current stage's verification commands and explicitly justified verification
+acceptance text; reject scope/dependency/history/budget/attempt/result/unrelated
+changes; preflight before review and application; require explicit approval;
+increment PLAN revision without resetting history; clear only the obsolete
+boundary; resume at verification, never Development; and be replay-safe/audited.
+
+Fixtures cover pipe, `&&`, negation, redirection, and unknown executable.
+Prove zero launch before repair and one legal verification after approval.
+
+Commit: `feat: add verification definition admission and repair`
+
+### R2 - Verification recovery-state reconstruction
+
+Add `autonomous-repair-verification-recovery` or equivalent for
+`verification_recovery_state_invalid`. Mechanically handle: preflight failure
+with no launch; trusted terminal result not applied; launched attempt without a
+terminal result and safe rerun; stale/orphaned episode; terminal replay already
+applied; and contradictory evidence requiring structured human choice.
+
+Use only durable PLAN, preflight/result artifacts, attempt/replay ledgers and
+episode data. Never invent success, usage, approval, session, or truth. Repeated
+repair is idempotent.
+
+Commit: `feat: add verification recovery state reconstruction`
+
+### R3 - PLAN recovery, reconciliation and graph diagnosis
+
+Add separate operations:
+
+1. `autonomous-reconcile-plan-state` for valid PLAN/state mirrors that
+   disagree, deriving authority field-by-field from revision history, terminal
+   results, attempt/replay ledgers and invocation checkpoints.
+2. `autonomous-recover-plan` for missing/unparsable/schema-invalid PLAN,
+   preferring a validated snapshot or prior immutable revision, otherwise a
+   bounded human-approved recovery candidate.
+3. Blocked-graph diagnosis for valid incomplete PLANs with no ready stage:
+   dependency cycle, blocked dependency, missing completion application,
+   exhausted stage, inconsistent stage status, or genuinely unsatisfiable.
+
+Route to graph revision, dependency action, reconciliation, exhausted-stage
+revision, Requirement revision, or explicit human choice. Test field-level
+authority. Conflicting credible histories require structured human choice.
+
+Commit: `feat: add plan recovery and state reconciliation`
+
+### R4 - Requirement authority repair
+
+Keep ordinary drift on the existing requirement-revision path. Add an explicit
+path for `blocked(requirement_revision_invalid)` supporting: rebuild of the
+active pointer from a human-selected validated frozen revision; explicit
+rollback to a validated prior revision; complete new frozen revision when none
+survives; and PLAN compatibility checking after changes.
+
+Never infer Requirement truth from product code, model prose, PLAN, or partial
+manifest. Preserve damaged authority as evidence.
+
+Commit: `feat: add requirement authority repair`
+
+### R5 - Provenance-aware development blocking and status
+
+Audit every `development_blocked` producer. Only a producer proving a current
+`in_progress` stage with exactly exhausted lifetime attempts may advertise or
+enter exhausted-stage PLAN revision.
+
+Give other producers specific causes/routes, including verification diagnosis
+protocol/history invalid, completion-audit repair-planner invalid, missing stage
+identity, and task/Requirement conflict.
+
+Make status consume the same eligibility projection as CLI. Text/JSON show
+producer/cause, broad class, root artifact, admissible actions, ineligibility
+reasons, and executable/external/human/terminal disposition. Test every
+advertised command against its representative state.
+
+Commit: `refactor: make recovery actions provenance aware`
+
+### R6 - Reachability fault lab and final audit
+
+Add deterministic fixtures for: invalid verification command; invalid
+verification recovery state; missing/corrupt/schema-invalid PLAN; PLAN/state
+revision, stage and progress mismatch; valid blocked graph; corrupt Requirement
+pointer/revision; and non-exhaustion `development_blocked`.
+
+Each proves fail-closed behavior, correct cause/action, root-artifact repair or
+declared boundary, idempotency, invariant preservation, correct resume point,
+and no model-owned mutation/truth. Regress fresh audit, Requirement drift,
+repair-limit intervention, environment repair, typed decision, and
+exhausted-stage revision.
+
+Update architecture documents factually and distinguish implemented, validated,
+designed, and planned.
+
+Commit: `test: enforce terminal recovery reachability`
+
+## 5. Validation
+
+For every checkpoint run focused and affected architecture tests, then:
+
+1. `uv run pytest -q`
+2. `uv run ruff check .`
+3. `uv run mypy src`
+4. `git diff --check`
+5. inspect status and diff;
+6. update this ledger factually and commit.
+
+Fix forward only. Never amend, reset, rebase, or discard unrelated work.
+
+## 6. Forbidden shortcuts
+
+- Labels, route names, advice, and docs alone are not implementation.
+- No arbitrary state/PLAN/Requirement/evidence/budget editing.
+- Do not clear failures merely to resume or reset attempts, usage, budgets,
+  completed history, or audit history.
+- Do not rerun Development for verification-only repair.
+- Do not duplicate verification policy or universally enable PLAN revision.
+- Do not turn corrupted authority into ordinary drift.
+- Do not weaken fail-closed behavior, schemas, import guards, or tests.
+- Do not touch live R2/external state/network/other repositories.
+- Do not use this runtime on its own repository.
+
+## 7. Completion authority
+
+Complete only when all seven fixtures have tested recovery or explicit
+non-executable disposition, every advertised action is admissible, no terminal
+producer is unregistered, all checkpoint commits/gates pass, and status is clean.
+Report hashes, exact counts, inventory result, commands/authority boundaries,
+migrations, invariants, remaining external/terminal cases, changed files by
+checkpoint, and final `git status --short`.
+
+## 8. Ledger
+
+| Checkpoint | State | Evidence |
+| --- | --- | --- |
+| R0 | complete (2026-08-28) | `recovery_action_registry.py`: 11 action contracts (6 existing executable, 5 registered-unavailable for R1-R4), frozen 28-row terminal-producer inventory covering every blocked macro-state writer module (source-scan conformance test) and all 8 human_required reasons, plus the pure `project_recovery_actions` eligibility projection that never advertises unavailable actions. `tests/test_recovery_action_registry.py`: 10 tests. Non-executable dispositions registered as explicit external (environment/protocol-artifact repair) or terminal (`human_decision_required`). Full gates green. |
+| R1 | planned | Verification definition admission and repair. |
+| R2 | planned | Verification recovery-state reconstruction. |
+| R3 | planned | PLAN recovery, reconciliation and graph diagnosis. |
+| R4 | planned | Requirement authority repair. |
+| R5 | planned | Provenance-aware routing and status. |
+| R6 | planned | Reachability fault lab and final audit. |
+
+### R0 producer inventory summary
+
+Machine-checkable source of truth: `TERMINAL_PRODUCER_INVENTORY` in
+`src/long_agent_orchestrator/recovery_action_registry.py` (28 rows). The
+conformance test scans production modules for `blocked` macro-state
+writers and fails when a writing module has no inventory row.
+
+- blocked / PLAN authority (5 rows): `plan_blocked` and `plan_invalid`
+  from plan runtime, `plan_invalid` (x2) plus invalid completion result
+  from completion audit -> `recover-plan` (R3, unavailable) /
+  `operator-intervene`; `plan_incomplete` -> `reconcile-plan-state`
+  (R3, unavailable).
+- blocked / Requirement authority (2 rows):
+  `requirement_revision_invalid` from source authority and the vNext
+  completion barrier -> `repair-requirement-authority` (R4,
+  unavailable).
+- blocked / process & environment (3 rows): process_error with
+  invocation_exception provenance, recovery failure_kind, generic
+  stage failure kinds -> explicit external repair of the named
+  environment/root artifact.
+- blocked / human-input protocol corruption (4 rows): corrupted
+  waiting input (CLI + graph handler) and requirement-verification
+  waiting failures -> explicit external repair of the named protocol
+  artifacts.
+- blocked / PLAN-revision protocol (2 rows): invalid revision
+  request and invalid revision resolution -> explicit external repair
+  (request/resolution artifacts preserved as evidence).
+- human_required / 8 reasons: `repair_limit_reached` ->
+  `operator-intervene` (bounded audit-repair epoch);
+  `audit_protocol_failed` -> `operator-intervene` + `fresh-audit`;
+  `verification_environment_unavailable` -> explicit external
+  environment repair; `verification_infrastructure_unresolved` ->
+  `revise-verification-definition` (R1, unavailable — the motivating
+  gap); `verification_recovery_state_invalid` ->
+  `repair-verification-recovery-state` (R2, unavailable);
+  `requirement_revision_required` -> `apply-requirements` (existing);
+  `human_decision_required` -> intentionally terminal (no production
+  writer); `development_blocked` (4 typed producers) ->
+  `revise-plan-exhausted-stage` / `operator-intervene` per provenance
+  (R5 tightens routing to exact producer cause).
