@@ -371,6 +371,168 @@ def _prior_revision_sources(
 
 
 @dataclass(frozen=True, slots=True)
+class AdmittedRecoverySource:
+    """The single source admitted by the request-aware service."""
+
+    source_name: str
+    plan: AutonomousPlanDocument
+
+
+@dataclass(frozen=True, slots=True)
+class PlanRecoveryAdmission:
+    """Read-only admission verdict for the PLAN recovery sources.
+
+    ``admitted`` is the one selected source (with mechanical attempt
+    lower bounds already adopted on a copy); ``source_failures``
+    carries every per-source rejection reason; ``candidate_required``
+    marks that no mechanical source is immediately executable, so a
+    human candidate with explicit approval is the only remaining
+    route.
+    """
+
+    admitted: AdmittedRecoverySource | None
+    source_failures: tuple[str, ...]
+    candidate_required: bool
+
+
+def evaluate_plan_recovery_sources(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    candidate_path: Path | None = None,
+    approve_candidate: bool = False,
+) -> PlanRecoveryAdmission:
+    """One request-aware admission path for every recovery source.
+
+    C1 of the second post-review correction: status projection, CLI
+    gating, and ``recover_plan`` all evaluate sources through this
+    single read-only service. The runtime snapshot, immutable prior
+    revisions, and an optional human candidate pass the same strict
+    schema/task binding and the canonical no-execution
+    verification-definition preflight; a human candidate additionally
+    passes the strict provable-history rules and requires explicit
+    approval, while mechanical sources conservatively adopt the
+    ledger's attempt lower bounds. Nothing is written and no
+    authority changes; the caller applies the returned admitted
+    source — so the document that becomes authoritative is exactly
+    the document this service validated.
+    """
+
+    from long_agent_orchestrator.verification_definition_admission import (
+        preflight_plan_verification_definitions,
+    )
+
+    provable_completed = state.completed_plan_stages
+    ledger_attempts = _ledger_attempt_lower_bounds(task_directory)
+    failures: list[str] = []
+
+    def _admit_mechanical(
+        source_plan: AutonomousPlanDocument,
+        source_name: str,
+    ) -> AdmittedRecoverySource | None:
+        failure = preflight_plan_verification_definitions(
+            source_plan,
+            repository_path=repository_path,
+        )
+        if failure is not None:
+            failures.append(
+                f"{source_name} fails canonical verification "
+                f"admission ({failure.category}): "
+                f"{failure.reason}"
+            )
+            return None
+        prepared = source_plan.model_copy(deep=True)
+        _adopt_ledger_attempt_bounds(prepared, ledger_attempts)
+        return AdmittedRecoverySource(source_name, prepared)
+
+    admitted: AdmittedRecoverySource | None = None
+
+    snapshot = load_plan_runtime_snapshot(task_directory)
+    if snapshot is not None:
+        try:
+            AutonomousPlanDocument.model_validate(
+                snapshot.model_dump(mode="json")
+            )
+            snapshot_valid = snapshot.task_id == state.task_id
+        except Exception:
+            snapshot_valid = False
+        if snapshot_valid:
+            admitted = _admit_mechanical(
+                snapshot,
+                "plan runtime snapshot",
+            )
+        else:
+            failures.append(
+                "plan runtime snapshot fails the strict schema or "
+                "task binding"
+            )
+
+    if admitted is None:
+        for source_name, source_plan in _prior_revision_sources(
+            task_directory,
+            state.task_id,
+        ):
+            admitted = _admit_mechanical(
+                source_plan,
+                source_name,
+            )
+            if admitted is not None:
+                break
+
+    candidate_required = admitted is None
+
+    if admitted is None and candidate_path is not None:
+        if not approve_candidate:
+            failures.append(
+                "a human-supplied candidate PLAN requires explicit "
+                "--approve"
+            )
+        else:
+            try:
+                candidate = _validate_candidate(
+                    candidate_path,
+                    state.task_id,
+                )
+            except PlanRecoveryError as exc:
+                failures.append(f"human-approved candidate {exc}")
+            else:
+                failure = (
+                    preflight_plan_verification_definitions(
+                        candidate,
+                        repository_path=repository_path,
+                    )
+                )
+                if failure is not None:
+                    failures.append(
+                        "human-approved candidate fails canonical "
+                        f"verification admission "
+                        f"({failure.category}): {failure.reason}"
+                    )
+                else:
+                    reset = _history_reset_reason(
+                        candidate,
+                        provable_completed=provable_completed,
+                        ledger_attempts=ledger_attempts,
+                    )
+                    if reset is not None:
+                        failures.append(
+                            f"human-approved candidate {reset}"
+                        )
+                    else:
+                        admitted = AdmittedRecoverySource(
+                            "human-approved candidate",
+                            candidate,
+                        )
+
+    return PlanRecoveryAdmission(
+        admitted=admitted,
+        source_failures=tuple(failures),
+        candidate_required=candidate_required,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class PlanRecoveryResult:
     """Outcome of one recovery or reconciliation transaction."""
 
@@ -650,123 +812,40 @@ def recover_plan(
             "autonomous-reconcile-plan-state for mirror disagreements"
         )
 
-    snapshot = load_plan_runtime_snapshot(task_directory)
-    snapshot_valid = False
-    if snapshot is not None:
-        try:
-            AutonomousPlanDocument.model_validate(
-                snapshot.model_dump(mode="json")
-            )
-            snapshot_valid = (
-                snapshot.task_id == state.task_id
-            )
-        except Exception:
-            snapshot_valid = False
-
-    from long_agent_orchestrator.verification_definition_admission import (
-        preflight_plan_verification_definitions,
+    # C1: one request-aware admission service decides the source —
+    # the same read-only evaluation the status projection and the CLI
+    # gate use. The document applied below is exactly the admitted
+    # document (mechanical sources arrive with ledger attempt lower
+    # bounds already adopted on a copy).
+    admission = evaluate_plan_recovery_sources(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        candidate_path=candidate_path,
+        approve_candidate=approve_candidate,
     )
 
-    # F3: provable history from durable Controller-written records —
-    # the state mirror's completed count and the recovery ledger's
-    # attempt lower bounds. A recovery source may never drop below a
-    # mechanically provable fact.
-    provable_completed = state.completed_plan_stages
-    ledger_attempts = _ledger_attempt_lower_bounds(task_directory)
-
-    admission_failures: list[str] = []
-
-    def _source_admissible(
-        source_plan: AutonomousPlanDocument,
-        source_name: str,
-        *,
-        strict_history: bool,
-    ) -> tuple[bool, str | None]:
-        failure = preflight_plan_verification_definitions(
-            source_plan,
-            repository_path=repository_path,
-        )
-        if failure is not None:
-            return (
-                False,
-                f"{source_name} fails canonical verification "
-                f"admission ({failure.category}): "
-                f"{failure.reason}",
+    if admission.admitted is None:
+        if candidate_path is not None and approve_candidate:
+            # --approve plus an arbitrary file is insufficient: a
+            # candidate that resets provable history or carries a
+            # forbidden verification definition is rejected outright,
+            # before any authority mutation, with the shared reasons.
+            raise PlanRecoveryError(
+                "; ".join(admission.source_failures)
+                or "candidate is inadmissible"
             )
-        if strict_history:
-            reset = _history_reset_reason(
-                source_plan,
-                provable_completed=provable_completed,
-                ledger_attempts=ledger_attempts,
-            )
-            if reset is not None:
-                return (False, f"{source_name} {reset}")
-        else:
-            # Mechanical sources conservatively adopt ledger attempt
-            # lower bounds (budgets may only shrink).
-            _adopt_ledger_attempt_bounds(
-                source_plan,
-                ledger_attempts,
-            )
-        return (True, None)
-
-    chosen: tuple[str, AutonomousPlanDocument] | None = None
-    if snapshot_valid and snapshot is not None:
-        ok, why = _source_admissible(
-            snapshot,
-            "plan runtime snapshot",
-            strict_history=False,
-        )
-        if ok:
-            chosen = ("plan runtime snapshot", snapshot)
-        elif why is not None:
-            admission_failures.append(why)
-
-    if chosen is None:
-        for source_name, source_plan in _prior_revision_sources(
-            task_directory,
-            state.task_id,
-        ):
-            ok, why = _source_admissible(
-                source_plan,
-                source_name,
-                strict_history=False,
-            )
-            if ok:
-                chosen = (source_name, source_plan)
-                break
-            if why is not None:
-                admission_failures.append(why)
-
-    if chosen is None and candidate_path is not None:
-        if not approve_candidate:
+        if candidate_path is not None and not approve_candidate:
             raise PlanRecoveryError(
                 "a human-supplied candidate PLAN requires explicit "
                 "--approve"
             )
-        candidate = _validate_candidate(
-            candidate_path,
-            state.task_id,
-        )
-        ok, why = _source_admissible(
-            candidate,
-            "human-approved candidate",
-            strict_history=True,
-        )
-        if not ok:
-            # --approve plus an arbitrary file is insufficient: a
-            # candidate that resets provable history or carries a
-            # forbidden verification definition is rejected outright.
-            raise PlanRecoveryError(why or "candidate is inadmissible")
-        chosen = ("human-approved candidate", candidate)
-
-    if chosen is None:
         contradictions = [
             f"PLAN.json health: {health} ({reason})",
             "no admissible snapshot, prior immutable revision, or "
             "approved candidate is available",
         ]
-        contradictions.extend(admission_failures)
+        contradictions.extend(admission.source_failures)
         request = PlanRecoveryChoiceRequest(
             task_id=state.task_id,
             created_at=_utc_now_iso(),
@@ -816,7 +895,8 @@ def recover_plan(
             ),
         )
 
-    source_name, recovered = chosen
+    source_name = admission.admitted.source_name
+    recovered = admission.admitted.plan
 
     # F3: preserve the damaged PLAN bytes (or the absence fact)
     # before any replacement.

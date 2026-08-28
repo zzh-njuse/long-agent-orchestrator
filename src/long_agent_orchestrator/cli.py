@@ -5693,14 +5693,71 @@ def _run_plan_recovery_command(
         if mode_action_id not in (
             eligibility.admissible_actions
         ):
-            raise ValueError(
-                f"autonomous-{mode} is not admissible: "
-                + "; ".join(
-                    eligibility.rejection_reasons(
-                        mode_action_id
+            candidate_admission = None
+            if (
+                mode == "recover-plan"
+                and existing.status == "blocked"
+                and (
+                    arguments.plan_file is not None
+                    or arguments.approve
+                )
+            ):
+                # C1: the no-candidate projection cannot see
+                # --plan-file; re-evaluate the request-aware
+                # admission service with the supplied candidate
+                # context before rejecting. Only the source-admission
+                # domain (blocked with an invalid PLAN document) may
+                # pass this way — recover_plan re-validates
+                # everything under the task lock.
+                from long_agent_orchestrator.plan_recovery import (
+                    evaluate_plan_recovery_sources,
+                    plan_health,
+                )
+
+                health, _doc, _reason = plan_health(
+                    repository_path,
+                    expected_task_id=existing.task_id,
+                )
+                if health != "valid":
+                    candidate_admission = (
+                        evaluate_plan_recovery_sources(
+                            state=existing,
+                            task_directory=task_directory,
+                            repository_path=repository_path,
+                            candidate_path=(
+                                None
+                                if arguments.plan_file is None
+                                else Path(
+                                    arguments.plan_file
+                                )
+                                .expanduser()
+                                .resolve()
+                            ),
+                            approve_candidate=bool(
+                                arguments.approve
+                            ),
+                        )
+                    )
+            if (
+                candidate_admission is None
+                or candidate_admission.admitted is None
+            ):
+                if candidate_admission is not None:
+                    raise ValueError(
+                        "autonomous-recover-plan is not "
+                        "admissible: "
+                        + "; ".join(
+                            candidate_admission.source_failures
+                        )
+                    )
+                raise ValueError(
+                    f"autonomous-{mode} is not admissible: "
+                    + "; ".join(
+                        eligibility.rejection_reasons(
+                            mode_action_id
+                        )
                     )
                 )
-            )
 
         if mode == "recover-plan":
             result = recover_plan(

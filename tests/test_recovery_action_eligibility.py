@@ -366,7 +366,9 @@ def test_plan_health_splits_recover_from_reconcile(
         projection.admissible_actions
     )
 
-    # Invalid PLAN with NO recovery source: neither is executable.
+    # Invalid PLAN with NO recovery source: neither is executable,
+    # and the reason states honestly that a human candidate is
+    # required (C1).
     snapshot = (
         task_directory / "autonomous-plan-snapshot.json"
     )
@@ -376,7 +378,8 @@ def test_plan_health_splits_recover_from_reconcile(
         projection.admissible_actions
     )
     assert any(
-        "no mechanical recovery source" in reason
+        "no immediately executable mechanical recovery source"
+        in reason
         for reason in projection.rejection_reasons(
             "recover-plan"
         )

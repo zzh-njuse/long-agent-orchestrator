@@ -258,49 +258,41 @@ def _plan_operation_admissibility(
             admissible=True,
             rejection_reasons=(),
         )
-    # A recovery source must exist: validated snapshot, immutable
-    # prior revision, or a pending approved human candidate — the
-    # command reports a structured choice otherwise, which is not an
-    # executable repair.
-    from long_agent_orchestrator.autonomous_plan import (
-        load_plan_runtime_snapshot,
-    )
+    # C1: the same request-aware admission service the command and
+    # the CLI gate use evaluates the sources. Status evaluates the
+    # no-candidate request honestly: an action is advertised only
+    # when a MECHANICAL source (snapshot or immutable prior revision)
+    # passes the full binding + canonical preflight; a sole
+    # forbidden-command source is never advertised. When no
+    # mechanical source is immediately executable the reason says a
+    # human candidate is required.
     from long_agent_orchestrator.plan_recovery import (
-        _prior_revision_sources,
+        evaluate_plan_recovery_sources,
     )
 
-    snapshot_usable = False
-    snapshot = load_plan_runtime_snapshot(task_directory)
-    if snapshot is not None:
-        try:
-            from long_agent_orchestrator.autonomous_plan import (
-                AutonomousPlanDocument,
-            )
-
-            AutonomousPlanDocument.model_validate(
-                snapshot.model_dump(mode="json")
-            )
-            snapshot_usable = snapshot.task_id == state.task_id
-        except Exception:
-            snapshot_usable = False
-    if snapshot_usable or _prior_revision_sources(
-        task_directory,
-        state.task_id,
-    ):
+    admission = evaluate_plan_recovery_sources(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+    )
+    if admission.admitted is not None:
         return ActionAdmissibility(
             action_id=action_id,
             admissible=True,
             rejection_reasons=(),
         )
+    reasons = list(admission.source_failures)
+    if admission.candidate_required:
+        reasons.append(
+            "no immediately executable mechanical recovery source "
+            "(validated snapshot or immutable prior revision); a "
+            "complete human candidate with explicit --approve is "
+            "required before the action is executable"
+        )
     return ActionAdmissibility(
         action_id=action_id,
         admissible=False,
-        rejection_reasons=(
-            "no mechanical recovery source exists (validated "
-            "snapshot or immutable prior revision); a complete "
-            "human candidate with explicit approval is required "
-            "before the action is executable",
-        ),
+        rejection_reasons=tuple(reasons),
     )
 
 
