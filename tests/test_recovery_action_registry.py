@@ -204,14 +204,82 @@ def test_eligibility_gates_match_command_state_facts() -> None:
             _human_required("requirement_revision_required")
         ).eligible_actions
     ) == {"apply-requirements", "operator-intervene"}
+    # development_blocked: the exhausted-stage revision is advertised
+    # only when the typed provenance proves the exactly-exhausted
+    # current stage (R5).
     assert set(
         project_recovery_actions(
             _human_required("development_blocked")
+        ).eligible_actions
+    ) == {"operator-intervene"}
+    exhausted = _human_required(
+        "development_blocked",
+        current_plan_stage_id="stage-001",
+        failure_signal_provenance=FailureSignalProvenance(
+            signal="development_blocked",
+            producer_domain="stage_attempt_budget",
+            cause="stage_attempt_exhausted",
+            stage_id="stage-001",
+            attempts_used=3,
+            max_attempts=3,
+        ),
+    )
+    assert set(
+        project_recovery_actions(
+            exhausted
         ).eligible_actions
     ) == {
         "operator-intervene",
         "revise-plan-exhausted-stage",
     }
+    # A producer proving a NOT-yet-exhausted stage must not advertise
+    # the exhausted-stage revision.
+    not_exhausted = _human_required(
+        "development_blocked",
+        current_plan_stage_id="stage-001",
+        failure_signal_provenance=FailureSignalProvenance(
+            signal="development_blocked",
+            producer_domain=(
+                "verification_failure_diagnosis"
+            ),
+            cause="diagnosis_exhausted",
+            stage_id="stage-001",
+            attempts_used=1,
+            max_attempts=3,
+        ),
+    )
+    projection = project_recovery_actions(not_exhausted)
+    assert "revise-plan-exhausted-stage" not in (
+        projection.eligible_actions
+    )
+    rejection = {
+        item.action_id: item
+        for item in projection.ineligibility
+    }["revise-plan-exhausted-stage"]
+    assert any(
+        "only an exactly-exhausted stage" in reason
+        for reason in rejection.rejection_reasons
+    )
+    # The same producer at an exhausted budget proves the boundary.
+    exhausted_diagnosis = _human_required(
+        "development_blocked",
+        current_plan_stage_id="stage-001",
+        failure_signal_provenance=FailureSignalProvenance(
+            signal="development_blocked",
+            producer_domain=(
+                "verification_failure_diagnosis"
+            ),
+            cause="diagnosis_exhausted",
+            stage_id="stage-001",
+            attempts_used=3,
+            max_attempts=3,
+        ),
+    )
+    assert "revise-plan-exhausted-stage" in (
+        project_recovery_actions(
+            exhausted_diagnosis
+        ).eligible_actions
+    )
     assert set(
         project_recovery_actions(
             _human_required("repair_limit_reached")

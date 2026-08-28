@@ -48,11 +48,24 @@ def _status(state: AutonomousState):
 
 
 def test_failure_escalation_explains_authority_and_budgets() -> None:
+    from long_agent_orchestrator.failure_provenance import (
+        FailureSignalProvenance,
+    )
+
     state = _state(
         status="human_required",
         human_required_reason="development_blocked",
         human_required_detail="Stage attempt budget 3/3 is exhausted.",
         last_stage_result="verification_failed",
+        current_plan_stage_id="stage-001",
+        failure_signal_provenance=FailureSignalProvenance(
+            signal="development_blocked",
+            producer_domain="stage_attempt_budget",
+            cause="stage_attempt_exhausted",
+            stage_id="stage-001",
+            attempts_used=3,
+            max_attempts=3,
+        ),
     )
 
     view = _status(state)
@@ -65,6 +78,15 @@ def test_failure_escalation_explains_authority_and_budgets() -> None:
         "REQUEST_PLAN_REVISION",
         "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
     )
+    # The status consumes the same eligibility projection as the CLI
+    # commands: the exhausted-stage revision is advertised because the
+    # typed provenance proves the exactly-exhausted current stage.
+    advertised = {
+        action.action_id
+        for action in view.admissible_recovery_actions
+    }
+    assert "revise-plan-exhausted-stage" in advertised
+    assert "operator-intervene" in advertised
     assert view.relevant_budget_state.stage_development_attempts == 3
     assert view.relevant_budget_state.stage_development_limit == 3
     assert view.relevant_budget_state.audit_repair_round == 3

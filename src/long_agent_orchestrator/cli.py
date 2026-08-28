@@ -1321,6 +1321,27 @@ def _print_autonomous_outcome(
                     f"{provenance.max_attempts}"
                 )
             print(f"Failure provenance: {provenance_text}")
+        if human_recovery.admissible_recovery_actions:
+            for action in (
+                human_recovery.admissible_recovery_actions
+            ):
+                print(
+                    "Admissible recovery action: "
+                    f"{action.action_id} "
+                    f"({action.disposition}); entry: "
+                    f"{action.entry_point}; root artifact: "
+                    f"{action.root_artifact}"
+                )
+        else:
+            print("Admissible recovery actions: -")
+        for rejection in (
+            human_recovery.inadmissible_recovery_actions
+        ):
+            reasons = "; ".join(rejection.rejection_reasons)
+            print(
+                "Inadmissible action: "
+                f"{rejection.action_id} — {reasons}"
+            )
         print(
             "Relevant budgets: "
             f"stage={stage_budget}; "

@@ -27,11 +27,24 @@ def test_text_status_renders_complete_failure_recovery_explanation(
     tmp_path: Path,
     capsys,
 ) -> None:
+    from long_agent_orchestrator.failure_provenance import (
+        FailureSignalProvenance,
+    )
+
     state = _state(
         status="human_required",
         human_required_reason="development_blocked",
         human_required_detail="Stage attempt budget is exhausted.",
         last_stage_result="verification_failed",
+        current_plan_stage_id="stage-001",
+        failure_signal_provenance=FailureSignalProvenance(
+            signal="development_blocked",
+            producer_domain="stage_attempt_budget",
+            cause="stage_attempt_exhausted",
+            stage_id="stage-001",
+            attempts_used=3,
+            max_attempts=3,
+        ),
     )
 
     _print_autonomous_outcome(
@@ -47,6 +60,13 @@ def test_text_status_renders_complete_failure_recovery_explanation(
     assert "Human request semantic: FAILURE_ESCALATION" in output
     assert "Allowed human actions: REQUEST_PLAN_REVISION" in output
     assert "Recommended action:" in output
+    # R5: status advertises the same actions the CLI projection
+    # accepts, with root artifact and entry point.
+    assert (
+        "Admissible recovery action: revise-plan-exhausted-stage"
+        in output
+    )
+    assert "entry: autonomous-revise-plan" in output
     assert "Relevant budgets:" in output
     assert "recovery=2/2" in output
     assert "global_calls=9" in output

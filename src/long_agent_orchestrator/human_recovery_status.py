@@ -19,6 +19,11 @@ from long_agent_orchestrator.failure_classification import (
 from long_agent_orchestrator.human_request_semantics import (
     HumanRequestProjection,
 )
+from long_agent_orchestrator.recovery_action_registry import (
+    RECOVERY_ACTION_CONTRACTS,
+    RecoveryActionEligibility,
+    project_recovery_actions,
+)
 
 RecoveryAuthority = Literal[
     "NONE",
@@ -71,6 +76,17 @@ class FailureProvenanceView(BaseModel):
     max_attempts: int | None = None
 
 
+class RecoveryActionView(BaseModel):
+    """One admissible Controller recovery action for the state."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action_id: str
+    disposition: str
+    root_artifact: str
+    entry_point: str
+
+
 class HumanRecoveryStatus(BaseModel):
     """Complete advisory explanation for status and recovery UX.
 
@@ -94,6 +110,8 @@ class HumanRecoveryStatus(BaseModel):
     failure_classification_ambiguous: bool | None = None
     failure_classification_signals: tuple[FailureClassificationSignal, ...] = ()
     failure_provenance: FailureProvenanceView | None = None
+    admissible_recovery_actions: tuple[RecoveryActionView, ...] = ()
+    inadmissible_recovery_actions: tuple[RecoveryActionEligibility, ...] = ()
 
 
 def _why_stopped(state: AutonomousState, request: HumanRequestProjection) -> str:
@@ -117,15 +135,103 @@ def _failure_escalation_guidance(
 ) -> tuple[tuple[str, ...], str, RecoveryAuthority]:
     reason = state.human_required_reason
     if reason == "development_blocked":
+        provenance = state.failure_signal_provenance
+        cause = (
+            None
+            if provenance is None
+            else (
+                f"{provenance.producer_domain}:"
+                f"{provenance.cause}"
+            )
+        )
+        if cause == (
+            "stage_attempt_budget:stage_attempt_exhausted"
+        ):
+            return (
+                (
+                    "REQUEST_PLAN_REVISION",
+                    "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
+                ),
+                "Review the exhausted stage and request an explicit "
+                "PLAN revision.",
+                "CONTROLLER_DERIVED_ONLY",
+            )
+        if cause == (
+            "verification_failure_diagnosis:"
+            "diagnosis_exhausted"
+        ):
+            return (
+                (
+                    "INSPECT_VERIFICATION_DIAGNOSIS_HISTORY",
+                    "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
+                ),
+                "The verification failure attribution bound is "
+                "exhausted; resolve the attribution out of band or, "
+                "when the stage budget is also exhausted, request an "
+                "explicit PLAN revision.",
+                "CONTROLLER_DERIVED_ONLY",
+            )
+        if cause == (
+            "verification_failure_diagnosis:"
+            "diagnosis_history_invalid"
+        ):
+            return (
+                (
+                    "INSPECT_VERIFICATION_DIAGNOSIS_HISTORY",
+                    "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
+                ),
+                "The verification diagnosis history is invalid; "
+                "inspect and repair the durable evidence before "
+                "continuing.",
+                "CONTROLLER_DERIVED_ONLY",
+            )
+        if cause == (
+            "repair_planning:"
+            "repair_planning_protocol_invalid"
+        ):
+            return (
+                (
+                    "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
+                ),
+                "The completion-audit repair planner violated its "
+                "protocol; authorize a bounded recovery window before "
+                "retrying the audit repair path.",
+                "CONTROLLER_DERIVED_ONLY",
+            )
+        if provenance is not None and (
+            provenance.attempts_used is not None
+            and provenance.max_attempts is not None
+            and provenance.attempts_used
+            == provenance.max_attempts
+        ):
+            return (
+                (
+                    "REQUEST_PLAN_REVISION",
+                    "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
+                ),
+                "The producer facts prove an exactly-exhausted stage "
+                "budget; review the stage and request an explicit "
+                "PLAN revision.",
+                "CONTROLLER_DERIVED_ONLY",
+            )
         return (
-            ("REQUEST_PLAN_REVISION", "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION"),
-            "Review the exhausted stage and request an explicit PLAN revision.",
+            (
+                "INSPECT_AUTHORITATIVE_STATE",
+                "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
+            ),
+                "The development_blocked escalation carries no "
+                "proof of an exactly-exhausted current stage; inspect "
+                "the durable state before any revision request.",
             "CONTROLLER_DERIVED_ONLY",
         )
     if reason == "verification_recovery_state_invalid":
         return (
-            ("INSPECT_AUTHORITATIVE_RECOVERY_STATE",),
-            "Inspect and repair the invalid Controller-owned recovery state.",
+            (
+                "REPAIR_VERIFICATION_RECOVERY_STATE",
+                "INSPECT_AUTHORITATIVE_RECOVERY_STATE",
+            ),
+            "Run the mechanical verification recovery state "
+            "reconstruction from durable evidence.",
             "CONTROLLER_DERIVED_ONLY",
         )
     if reason == "human_decision_required":
@@ -210,6 +316,31 @@ def build_human_recovery_status(
             max_attempts=provenance.max_attempts,
         )
 
+    # The same eligibility projection the CLI commands use decides
+    # which admissible actions the status may advertise.
+    projection = project_recovery_actions(state)
+    admissible = tuple(
+        RecoveryActionView(
+            action_id=action_id,
+            disposition=(
+                RECOVERY_ACTION_CONTRACTS[
+                    action_id
+                ].disposition
+            ),
+            root_artifact=(
+                RECOVERY_ACTION_CONTRACTS[
+                    action_id
+                ].root_artifact
+            ),
+            entry_point=(
+                RECOVERY_ACTION_CONTRACTS[
+                    action_id
+                ].entry_point
+            ),
+        )
+        for action_id in projection.eligible_actions
+    )
+
     return HumanRecoveryStatus(
         why_stopped=_why_stopped(state, request),
         failure_class=None if failure is None else failure.failure_class,
@@ -231,6 +362,10 @@ def build_human_recovery_status(
             )
         ),
         failure_provenance=provenance_view,
+        admissible_recovery_actions=admissible,
+        inadmissible_recovery_actions=(
+            projection.ineligibility
+        ),
         human_request_semantic=request.semantic,
         human_protocol=request.protocol,
         allowed_human_actions=allowed,
@@ -256,6 +391,7 @@ __all__ = [
     "FailureClassificationSignal",
     "FailureProvenanceView",
     "HumanRecoveryStatus",
+    "RecoveryActionView",
     "RelevantBudgetState",
     "build_human_recovery_status",
 ]

@@ -769,10 +769,67 @@ def _evaluate_action(
         )
 
     if action_id == "revise-plan-exhausted-stage":
-        return _human_required_gate(
+        gate, reasons = _human_required_gate(
             state,
             "development_blocked",
         )
+        if not gate:
+            return gate, reasons
+        # Provenance-aware advertisement (R5): only a producer proving
+        # the current stage's exactly-exhausted lifetime attempts may
+        # advertise the exhausted-stage revision. The command's deep
+        # validator re-proves the same boundary from PLAN.json before
+        # entry, so a legacy escalation without provenance simply is
+        # not advertised here (fail closed).
+        provenance = state.failure_signal_provenance
+        if provenance is None:
+            return (
+                False,
+                (
+                    "the development_blocked escalation carries no "
+                    "typed provenance; an exactly-exhausted current "
+                    "stage cannot be proven from state alone",
+                ),
+            )
+        if (
+            provenance.stage_id is None
+            or provenance.attempts_used is None
+            or provenance.max_attempts is None
+        ):
+            return (
+                False,
+                (
+                    "provenance "
+                    f"{provenance.producer_domain}:"
+                    f"{provenance.cause} carries no stage attempt "
+                    "facts; an exactly-exhausted current stage cannot "
+                    "be proven",
+                ),
+            )
+        if (
+            state.current_plan_stage_id is not None
+            and state.current_plan_stage_id
+            != provenance.stage_id
+        ):
+            return (
+                False,
+                (
+                    f"provenance stage {provenance.stage_id} is not "
+                    "the current stage "
+                    f"{state.current_plan_stage_id}",
+                ),
+            )
+        if provenance.attempts_used != provenance.max_attempts:
+            return (
+                False,
+                (
+                    f"provenance reports {provenance.attempts_used}/"
+                    f"{provenance.max_attempts} attempts; only an "
+                    "exactly-exhausted stage may enter the "
+                    "exhausted-stage revision",
+                ),
+            )
+        return True, ()
 
     if action_id == "answer-pending-input":
         if state.status != "waiting_input":
