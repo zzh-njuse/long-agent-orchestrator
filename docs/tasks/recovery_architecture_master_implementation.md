@@ -200,3 +200,21 @@ producer-ID declarations (`terminal_producer.py`) compared exactly against
 the inventory. The remaining external/terminal dispositions are unchanged
 declared boundaries. Full gates after correction: 2874 tests, Ruff clean,
 mypy 165 source files clean, `git diff --check b2669c9..HEAD` clean.
+
+**Addendum (2026-08-28, latest) — second post-review correction.** A second
+review of baseline `d361ee9` verified four further gaps
+(`docs/tasks/recovery_reachability_second_post_review_correction.md`), all
+fixed forward: C1 `63a9613` one request-aware PLAN-recovery admission
+service (`evaluate_plan_recovery_sources`) shared by status projection, CLI
+gating, and `recover_plan` — a sole forbidden snapshot/prior source is never
+advertised or applied, and a valid `--plan-file ... --approve` request
+reaches the service when no mechanical source exists; C2 `7198fc4` an
+unreadable or integrity-invalid recovery ledger fails closed with a typed
+rejection (never empty attempt bounds) preserving every byte; C3 `de9d1bf`
+external verification-command execution frozen as at-least-once with the
+guarantees on the durable boundary (one bound result authoritative, progress
+applied at most once) and all contradictory exactly-once provider-execution
+claims removed; C4 `4385678` the four mutable transaction journals replace
+phases through the shared `runtime_json.atomic_write_json`. Post-correction
+gates: 2887 tests, Ruff clean, mypy 165 source files clean,
+`git diff --check d361ee9..HEAD` clean, status clean.

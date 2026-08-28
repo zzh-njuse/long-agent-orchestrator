@@ -252,6 +252,16 @@ authoritative PLAN recovery source passes canonical admission and preserves
 provable history (F3). Post-correction gates: 2874 passed, Ruff clean,
 mypy 165 source files clean, `git diff --check b2669c9..HEAD` clean.
 
+A second post-review correction (baseline `d361ee9`,
+`docs/tasks/recovery_reachability_second_post_review_correction.md`) later
+tightened the same surfaces: one request-aware PLAN-recovery admission
+service shared by status/CLI/`recover_plan` (C1 `63a9613`), fail-closed
+handling of an invalid recovery ledger (C2 `7198fc4`), the frozen
+at-least-once external verification-execution semantics (C3 `de9d1bf`),
+and atomic (`atomic_write_json`) transaction journals (C4 `4385678`).
+Final gates after the second correction: 2887 passed, Ruff clean, mypy
+165 source files clean, `git diff --check d361ee9..HEAD` clean.
+
 ### R0 producer inventory summary
 
 Machine-checkable source of truth: `TERMINAL_PRODUCER_INVENTORY` in

@@ -2,7 +2,7 @@
 
 ## Status and baseline
 
-- Status: `planned`
+- Status: `complete` (all four corrections fixed forward; see the ledger below)
 - Required baseline: `d361ee9`
 - Implementation method: fix-forward commits only; do not amend, reset, rebase,
   or rewrite the completed A2-A4 and first correction history.
@@ -148,3 +148,18 @@ git status --short
 Completion requires all gates green and an empty working tree. Report exact
 fix-forward hashes, focused/full counts, the request-aware candidate proof, the
 forbidden-source proof, corrupt-ledger byte-preservation proof, atomic journal
+
+## Ledger
+
+| Correction | State | Evidence |
+| --- | --- | --- |
+| C1 | complete (2026-08-28, `63a9613`) | `evaluate_plan_recovery_sources` in `plan_recovery.py`: one read-only request-aware admission service for the runtime snapshot, immutable prior revisions, and an optional human candidate — strict schema/task binding plus canonical no-execution verification preflight for every source, explicit approval plus strict provable-history rules for a candidate, conservative ledger-attempt adoption on a copy for mechanical sources. Status projection (`recovery_action_eligibility`), the CLI gate (re-evaluates with `--plan-file`/`--approve` before rejecting in the blocked-with-invalid-PLAN domain), and `recover_plan` all call it; the service returns the one admitted source, so the applied document is exactly the validated document. Regressions (`tests/test_plan_recovery_request_admission.py`): a sole forbidden-command snapshot and a sole forbidden prior revision are neither advertised nor applied; a valid `--plan-file ... --approve` request with no mechanical source recovers through the CLI; missing approval and an invalid candidate fail before authority mutation with the shared reasons. |
+| C2 | complete (2026-08-28, `7198fc4`) | `_ledger_attempt_lower_bounds` distinguishes a genuinely absent ledger (empty bounds) from an unreadable/schema-invalid/integrity-contradictory one. The typed `invalid_history` rejection propagates through the service (nothing is admissible — not even an approved candidate, because provable history cannot be established), the CLI gate (exit 2, shared reason), and `recover_plan` (raises before any write). The corrupt-ledger fixture proves rejection with byte-for-byte preservation of PLAN absence, state, ledger, and audit — invalid history never becomes empty attempt bounds. |
+| C3 | complete (2026-08-28, `de9d1bf`) | External verification-command execution frozen as AT LEAST ONCE; the guarantees live on the durable boundary (exactly one bound result authoritative, applied to progress at most once, no skipped verification, idempotent convergence). Every contradictory exactly-once/no-duplicate provider-execution claim was removed or reworded across `verification_revision`, verification recovery reconstruction, the crash-safety and fault-injection suites, the first-correction ledger, the R0-R6 note, the master addendum, and the follow-up work log. The crash-after-execution-before-persist regression is renamed `test_at_least_once_execution_after_crash_before_result_save` and asserts two permitted provider attempts, one authoritative durable result, progress applied once, and no post-convergence re-execution. |
+| C4 | complete (2026-08-28, `4385678`) | All four mutable transaction journals (verification revision, R2 reconstruction, R3 reconciliation/recovery, R4 authority repair) replace phase documents through the shared `runtime_json.atomic_write_json` (fsync + `os.replace`, temp cleanup on ordinary exceptions); schemas and loaders unchanged. Fault injection around the replacement covers the initial intent write and later phase advances for all four surfaces: a crash before the replace leaves the prior valid phase, after it exposes the new phase, and replay from the surviving phase converges without duplicate audit, progress, revision creation, or durable verification result application (`tests/test_verification_revision_crash_safety.py`, `tests/test_repair_transaction_fault_injection.py`). |
+
+Final gates: focused command 91 passed; `uv run pytest -q` 2887 passed;
+`uv run ruff check .` clean; `uv run mypy src` 165 source files clean;
+`git diff --check d361ee9..HEAD` clean; `git status --short` empty.
+The at-least-once execution semantics are frozen above; no Task Pack
+`replay_safe`/`manual_on_uncertain` policy was introduced.
