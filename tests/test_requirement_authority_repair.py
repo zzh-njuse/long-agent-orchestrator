@@ -326,14 +326,34 @@ def test_new_revision_when_nothing_survives(tmp_path: Path) -> None:
         approve_new_revision=True,
     )
     assert result.record.action == "new_revision_frozen"
+    # F4: the immutable intent record binds the exact human source
+    # set (the created revision id cannot be known before the freeze
+    # it authorizes); the journal and the active pointer carry it.
     assert (
-        result.record.target_requirement_revision_id
-        == "REQREV-000001"
+        result.record.target_requirement_revision_id is None
+    )
+    assert result.record.compatibility_facts[0].startswith(
+        "human source set sha256: "
+    )
+    journal_path = (
+        task_directory
+        / "requirement-authority-repair-history"
+        / f"{result.record.record_id}.journal.json"
+    )
+    journal = json.loads(
+        journal_path.read_text(encoding="utf-8")
+    )
+    assert journal["phase"] == "converged"
+    assert (
+        journal["revision_id"] == "REQREV-000001"
     )
     active = load_active_requirement_revision(
         task_directory=task_directory,
     )
     assert active is not None
+    assert active[0].requirement_revision_id == (
+        "REQREV-000001"
+    )
 
 
 def test_gate_rejects_unrelated_states(tmp_path: Path) -> None:

@@ -232,6 +232,8 @@ def load_verification_recovery_repair_records(
         return ()
     records: list[VerificationRecoveryRepairRecord] = []
     for path in sorted(directory.glob("VRREP-*.json")):
+        if path.name.endswith(".journal.json"):
+            continue
         try:
             raw = json.loads(
                 path.read_text(encoding="utf-8")
@@ -580,6 +582,90 @@ def _repair_id(
     return f"VRREP-{hashlib.sha256(payload).hexdigest()}"
 
 
+def _planned_actions(
+    diagnosis: RepairDiagnosis,
+) -> tuple[str, ...]:
+    """The action plan for a diagnosis, derived before any mutation."""
+
+    plans: dict[RepairDiagnosis, tuple[str, ...]] = {
+        "preflight_failure_no_launch": (
+            "release misdirected recovery pointer",
+            "re-escalate to HUMAN_REQUIRED("
+            "verification_infrastructure_unresolved)",
+        ),
+        "terminal_replay_already_applied": (
+            "release stale recovery pointer",
+            "restore ordinary routing from completed PLAN progress",
+        ),
+        "terminal_result_not_applied": (
+            "apply the trusted terminal result to the episode ledger "
+            "where mechanically recordable",
+            "release recovery pointer",
+            "apply PLAN progress from the persisted STAGE_RESULT",
+        ),
+        "launched_attempt_safe_rerun": (
+            "rerun the bounded verification recovery",
+            "apply PLAN progress from the persisted STAGE_RESULT",
+        ),
+        "stale_or_orphaned_episode": (
+            "release stale/orphaned recovery pointer",
+            "execute the current verification definition exactly once",
+            "apply PLAN progress from the persisted STAGE_RESULT",
+        ),
+    }
+    return plans[diagnosis]
+
+
+def _execution_journal_path(
+    task_directory: Path,
+    repair_id: str,
+) -> Path:
+    return (
+        _repair_directory(task_directory)
+        / f"{repair_id}.journal.json"
+    )
+
+
+def _save_execution_journal(
+    task_directory: Path,
+    *,
+    repair_id: str,
+    phase: str,
+    executed_actions: tuple[str, ...],
+    verification_status: str | None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "phase": phase,
+        "executed_actions": list(executed_actions),
+        "verification_status": verification_status,
+        "updated_at": _utc_now_iso(),
+    }
+    target = _execution_journal_path(task_directory, repair_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    return payload
+
+
+def _load_execution_journal(
+    task_directory: Path,
+    repair_id: str,
+) -> dict[str, object] | None:
+    target = _execution_journal_path(task_directory, repair_id)
+    if not target.is_file():
+        return None
+    try:
+        loaded = json.loads(
+            target.read_text(encoding="utf-8")
+        )
+    except json.JSONDecodeError:
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
 def _release_pointer(
     state: AutonomousState,
     *,
@@ -713,6 +799,8 @@ class VerificationRecoveryRepairResult:
     state: AutonomousState
     choice_required: bool
     replayed: bool
+    executed_actions: tuple[str, ...] = ()
+    verification_status: str | None = None
 
 
 def repair_verification_recovery_state(
@@ -739,12 +827,34 @@ def repair_verification_recovery_state(
                 task_directory
             )
         )
-        if records and not (
-            state.status == "human_required"
-            and state.human_required_reason
-            == "verification_recovery_state_invalid"
-        ):
+        if records:
             last = records[-1]
+            journal = _load_execution_journal(
+                task_directory,
+                last.repair_id,
+            )
+            raw_actions: object = (
+                journal.get("executed_actions", ())
+                if journal
+                else ()
+            )
+            executed: tuple[str, ...] = tuple(
+                item
+                for item in (
+                    raw_actions
+                    if isinstance(raw_actions, list)
+                    else []
+                )
+                if isinstance(item, str)
+            )
+            raw_status: object = (
+                journal.get("verification_status")
+                if journal
+                else None
+            )
+            status = (
+                raw_status if isinstance(raw_status, str) else None
+            )
             return VerificationRecoveryRepairResult(
                 record=last,
                 state=state,
@@ -753,6 +863,8 @@ def repair_verification_recovery_state(
                     == "contradictory_evidence"
                 ),
                 replayed=True,
+                executed_actions=executed,
+                verification_status=status,
             )
         raise VerificationRecoveryRepairError(
             "autonomous-repair-verification-recovery requires "
@@ -789,9 +901,6 @@ def repair_verification_recovery_state(
             "structured human choice; see "
             f"{_CHOICE_REQUEST_FILENAME}."
         )
-        state.last_plan_error = detail
-        state.last_error = detail
-        save_autonomous_state(state, task_directory)
         record = VerificationRecoveryRepairRecord(
             repair_id=_repair_id(
                 task_id=state.task_id,
@@ -828,6 +937,89 @@ def repair_verification_recovery_state(
             replayed=False,
         )
 
+    # F4: the deterministic immutable intent record lands BEFORE any
+    # authoritative mutation; the executed facts and durable phase
+    # markers live in the mutable journal so an injected crash
+    # resumes onto the same identity. A prior transaction whose
+    # journal never reached "converged" is resumed: its already-done
+    # durable writes (ledger record, verification execution) are
+    # skipped, so replay never duplicates verification or audit.
+    prior_records = (
+        load_verification_recovery_repair_records(
+            task_directory
+        )
+    )
+    last_record = (
+        prior_records[-1] if prior_records else None
+    )
+    resume_journal = (
+        _load_execution_journal(
+            task_directory,
+            last_record.repair_id,
+        )
+        if last_record is not None
+        else None
+    )
+    resumable = (
+        last_record is not None
+        and resume_journal is not None
+        and resume_journal.get("phase") != "converged"
+        and last_record.task_id == state.task_id
+        and last_record.stage_id == stage.stage_id
+        and last_record.plan_revision
+        == diagnosis_result.plan.revision
+        and last_record.diagnosis
+        != "contradictory_evidence"
+    )
+    if resumable and last_record is not None:
+        record = last_record
+    else:
+        planned = _planned_actions(diagnosis)
+        record = VerificationRecoveryRepairRecord(
+            repair_id=_repair_id(
+                task_id=state.task_id,
+                diagnosis=diagnosis,
+                plan_revision=diagnosis_result.plan.revision,
+                stage_id=stage.stage_id,
+                evidence_facts=diagnosis_result.facts,
+            ),
+            task_id=state.task_id,
+            diagnosis=diagnosis,
+            plan_revision=diagnosis_result.plan.revision,
+            stage_id=stage.stage_id,
+            pointer_episode_id=(
+                None if episode is None else episode.episode_id
+            ),
+            episode_status=(
+                None if episode is None else episode.status
+            ),
+            evidence_facts=diagnosis_result.facts,
+            actions=planned,
+            verification_status=None,
+            applied_at=_utc_now_iso(),
+        )
+        save_verification_recovery_repair_record(
+            task_directory,
+            record,
+        )
+    journaled_phase = (
+        resume_journal.get("phase")
+        if resumable and resume_journal is not None
+        else None
+    )
+    completed_phase: str | None = (
+        journaled_phase
+        if isinstance(journaled_phase, str)
+        else None
+    )
+    _save_execution_journal(
+        task_directory,
+        repair_id=record.repair_id,
+        phase="intent",
+        executed_actions=(),
+        verification_status=None,
+    )
+
     actions: list[str] = []
     verification_status: str | None = None
 
@@ -863,6 +1055,7 @@ def repair_verification_recovery_state(
             episode is not None
             and episode.attempts
             and episode.attempts[-1].outcome == "running"
+            and completed_phase != "ledger_recorded"
         ):
             try:
                 record_verification_recovery_result(
@@ -877,6 +1070,13 @@ def repair_verification_recovery_state(
                 actions.append(
                     "applied the trusted terminal result to the "
                     "episode ledger"
+                )
+                _save_execution_journal(
+                    task_directory,
+                    repair_id=record.repair_id,
+                    phase="ledger_recorded",
+                    executed_actions=tuple(actions),
+                    verification_status=verification_status,
                 )
             except VerificationRecoveryError as exc:
                 actions.append(
@@ -914,41 +1114,22 @@ def repair_verification_recovery_state(
         )
     elif diagnosis == "launched_attempt_safe_rerun":
         assert episode is not None
-        outcome = run_bounded_verification_recovery(
-            task_directory=task_directory,
-            episode_id=episode.episode_id,
-            commands=stage.verification_commands,
-            repository_path=repository_path,
-        )
-        if outcome.result is None:
-            terminal = outcome.episode
-            _release_pointer(state, keep_requirement=True)
-            state.verification_recovery_episode_id = (
-                terminal.episode_id
-            )
+        if completed_phase == "verification_persisted":
+            # Crash-resume: the bounded rerun already executed and its
+            # result is durable; rerunning would duplicate verification.
+            try:
+                persisted = load_verification_result(
+                    task_directory
+                )
+            except Exception as exc:
+                raise VerificationRecoveryRepairError(
+                    "resumed transaction cannot load the persisted "
+                    f"verification result: {exc}"
+                ) from exc
+            verification_status = persisted.status
             actions.append(
-                "bounded verification recovery rerun terminated "
-                f"(status={terminal.status}, "
-                f"reason={terminal.terminal_reason})"
-            )
-            _escalate_unresolved(
-                state,
-                task_directory,
-                detail=(
-                    f"{stage.stage_id} verification recovery stopped "
-                    f"(status={terminal.status}, "
-                    f"reason={terminal.terminal_reason})"
-                ),
-            )
-            actions.append(
-                "re-escalated to HUMAN_REQUIRED("
-                "verification_infrastructure_unresolved)"
-            )
-        else:
-            verification_status = outcome.result.status
-            _release_pointer(state)
-            actions.append(
-                "bounded verification recovery rerun resolved"
+                "resumed: the bounded recovery result was already "
+                "persisted before the crash"
             )
             stage_document = diagnosis_result.stage_document
             if stage_document is not None:
@@ -967,6 +1148,75 @@ def repair_verification_recovery_state(
                 actions.append(
                     "restored routing (no STAGE_RESULT to apply)"
                 )
+        else:
+            outcome = run_bounded_verification_recovery(
+                task_directory=task_directory,
+                episode_id=episode.episode_id,
+                commands=stage.verification_commands,
+                repository_path=repository_path,
+            )
+            _save_execution_journal(
+                task_directory,
+                repair_id=record.repair_id,
+                phase="verification_persisted",
+                executed_actions=tuple(actions),
+                verification_status=verification_status,
+            )
+            if outcome.result is None:
+                terminal = outcome.episode
+                _release_pointer(
+                    state,
+                    keep_requirement=True,
+                )
+                state.verification_recovery_episode_id = (
+                    terminal.episode_id
+                )
+                actions.append(
+                    "bounded verification recovery rerun "
+                    "terminated "
+                    f"(status={terminal.status}, "
+                    f"reason={terminal.terminal_reason})"
+                )
+                _escalate_unresolved(
+                    state,
+                    task_directory,
+                    detail=(
+                        f"{stage.stage_id} verification recovery "
+                        "stopped "
+                        f"(status={terminal.status}, "
+                        f"reason={terminal.terminal_reason})"
+                    ),
+                )
+                actions.append(
+                    "re-escalated to HUMAN_REQUIRED("
+                    "verification_infrastructure_unresolved)"
+                )
+            else:
+                verification_status = outcome.result.status
+                _release_pointer(state)
+                actions.append(
+                    "bounded verification recovery rerun resolved"
+                )
+                stage_document = (
+                    diagnosis_result.stage_document
+                )
+                if stage_document is not None:
+                    _apply_progress_from_stage_result(
+                        state=state,
+                        task_directory=task_directory,
+                        repository_path=repository_path,
+                        stage_document=stage_document,
+                    )
+                    actions.append(
+                        "applied PLAN progress from the persisted "
+                        "STAGE_RESULT"
+                    )
+                else:
+                    _restore_routing(state)
+                    actions.append(
+                        "restored routing (no STAGE_RESULT to "
+                        "apply)"
+                    )
     elif diagnosis == "stale_or_orphaned_episode":
         stage_document = diagnosis_result.stage_document
         assert stage_document is not None
@@ -974,17 +1224,42 @@ def repair_verification_recovery_state(
         actions.append(
             "released stale/orphaned recovery pointer"
         )
-        result = run_verification_commands(
-            stage_id=stage.stage_id,
-            commands=stage.verification_commands,
-            repository_path=repository_path,
-        )
-        save_verification_result(task_directory, result)
-        verification_status = result.status
-        actions.append(
-            "executed the current verification definition exactly "
-            "once"
-        )
+        if completed_phase == "verification_persisted":
+            # Crash-resume: the one legal verifier execution already
+            # happened; rerunning would duplicate verification.
+            try:
+                persisted = load_verification_result(
+                    task_directory
+                )
+            except Exception as exc:
+                raise VerificationRecoveryRepairError(
+                    "resumed transaction cannot load the persisted "
+                    f"verification result: {exc}"
+                ) from exc
+            verification_status = persisted.status
+            actions.append(
+                "resumed: the verification result was already "
+                "persisted before the crash"
+            )
+        else:
+            result = run_verification_commands(
+                stage_id=stage.stage_id,
+                commands=stage.verification_commands,
+                repository_path=repository_path,
+            )
+            save_verification_result(task_directory, result)
+            verification_status = result.status
+            actions.append(
+                "executed the current verification definition "
+                "exactly once"
+            )
+            _save_execution_journal(
+                task_directory,
+                repair_id=record.repair_id,
+                phase="verification_persisted",
+                executed_actions=tuple(actions),
+                verification_status=verification_status,
+            )
         _apply_progress_from_stage_result(
             state=state,
             task_directory=task_directory,
@@ -999,38 +1274,20 @@ def repair_verification_recovery_state(
             f"unhandled diagnosis: {diagnosis}"
         )
 
-    record = VerificationRecoveryRepairRecord(
-        repair_id=_repair_id(
-            task_id=state.task_id,
-            diagnosis=diagnosis,
-            plan_revision=diagnosis_result.plan.revision,
-            stage_id=stage.stage_id,
-            evidence_facts=diagnosis_result.facts,
-        ),
-        task_id=state.task_id,
-        diagnosis=diagnosis,
-        plan_revision=diagnosis_result.plan.revision,
-        stage_id=stage.stage_id,
-        pointer_episode_id=(
-            None if episode is None else episode.episode_id
-        ),
-        episode_status=(
-            None if episode is None else episode.status
-        ),
-        evidence_facts=diagnosis_result.facts,
-        actions=tuple(actions),
-        verification_status=verification_status,
-        applied_at=_utc_now_iso(),
-    )
-    save_verification_recovery_repair_record(
+    journal = _save_execution_journal(
         task_directory,
-        record,
+        repair_id=record.repair_id,
+        phase="converged",
+        executed_actions=tuple(actions),
+        verification_status=verification_status,
     )
     return VerificationRecoveryRepairResult(
         record=record,
         state=state,
         choice_required=False,
         replayed=False,
+        executed_actions=tuple(actions),
+        verification_status=verification_status,
     )
 
 

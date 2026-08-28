@@ -24,6 +24,7 @@ gated) after the change.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -49,6 +50,7 @@ from long_agent_orchestrator.plan_recovery import (
 )
 from long_agent_orchestrator.requirement_revision import (
     RequirementRevisionError,
+    _resolve_source_role_inputs,
     create_requirement_revision,
     load_requirement_revision,
     requirement_revision_path,
@@ -231,22 +233,139 @@ def _preserve_damaged_pointer(
     )
     if not pointer_path.exists():
         return None
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
+    damaged = pointer_path.read_bytes()
+    digest = hashlib.sha256(damaged).hexdigest()[:12]
     evidence_path = (
         task_directory
         / _REPAIR_DIRECTORY
-        / f"damaged-active-{stamp}.json"
+        / f"damaged-active-{digest}.json"
     )
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
-    evidence_path.write_bytes(pointer_path.read_bytes())
+    if not evidence_path.exists():
+        evidence_path.write_bytes(damaged)
     return str(
         evidence_path.relative_to(task_directory)
     )
 
 
-def _record_id(action: str) -> str:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
-    return f"authority-repair-{action}-{stamp}"
+def _record_id(
+    *,
+    task_id: str,
+    damage: AuthorityDamage,
+    action: str,
+    target: str | None,
+    damage_detail: str,
+    source_digest: str | None = None,
+) -> str:
+    """Content-addressed transaction identity (F4).
+
+    Binds the task, diagnosed damage, action, and the explicit human
+    decision (target revision, or the exact source-set digest for the
+    new-revision mode) — never the wall clock — so a re-derived
+    transaction after a crash converges onto the same immutable
+    record.
+    """
+
+    payload = json.dumps(
+        {
+            "task_id": task_id,
+            "damage": damage,
+            "action": action,
+            "target": target,
+            "damage_detail": damage_detail,
+            "source_digest": source_digest,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()[:16]
+    return f"authority-repair-{digest}"
+
+
+def _source_set_digest(
+    *,
+    repository_path: Path,
+    requirement_paths: tuple[Path, ...],
+    reference_paths: tuple[Path, ...],
+) -> str:
+    """Content digest of the exact human-supplied source set.
+
+    Computed before any mutation so the immutable intent record can
+    bind the decision even though the created revision id does not
+    exist yet.
+    """
+
+    contracts, references = _resolve_source_role_inputs(
+        repository_path=repository_path,
+        source_paths=None,
+        requirement_paths=requirement_paths,
+        reference_paths=reference_paths,
+    )
+    triples = sorted(
+        (
+            source.source_role,
+            source.source_path,
+            source.fingerprint,
+        )
+        for source in [*contracts, *references]
+    )
+    payload = json.dumps(
+        triples,
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def _reusable_frozen_revision(
+    task_directory: Path,
+    *,
+    source_digest: str,
+    active_revision_id: str | None,
+) -> str | None:
+    """A frozen revision with exactly this source set, if any.
+
+    Closes the crash window between freezing a new revision and
+    journaling its id: a re-entry reuses the already-frozen revision
+    instead of creating a duplicate.
+    """
+
+    root = requirement_revisions_root(task_directory)
+    if not root.is_dir():
+        return None
+    for path in sorted(
+        root.glob("REQREV-*"),
+        reverse=True,
+    ):
+        if not path.is_dir():
+            continue
+        if path.name == active_revision_id:
+            continue
+        try:
+            manifest = load_requirement_revision(
+                task_directory=task_directory,
+                requirement_revision_id=path.name,
+            )
+        except Exception:
+            continue
+        triples = sorted(
+            (
+                entry.source_role,
+                entry.source_path,
+                entry.fingerprint,
+            )
+            for entry in manifest.files
+        )
+        candidate = hashlib.sha256(
+            json.dumps(
+                triples,
+                ensure_ascii=False,
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()[:16]
+        if candidate == source_digest:
+            return path.name
+    return None
 
 
 def _save_record(
@@ -262,7 +381,10 @@ def _save_record(
         existing = json.loads(
             target.read_text(encoding="utf-8")
         )
-        if existing == record.model_dump(mode="json"):
+        existing.pop("applied_at", None)
+        replayed = record.model_dump(mode="json")
+        replayed.pop("applied_at", None)
+        if existing == replayed:
             return target
         raise RequirementAuthorityRepairError(
             f"immutable authority-repair record conflict: {target}"
@@ -280,6 +402,69 @@ def _save_record(
     return target
 
 
+def _save_journal(
+    task_directory: Path,
+    *,
+    record_id: str,
+    phase: str,
+    compatibility_facts: tuple[str, ...] = (),
+    revision_id: str | None = None,
+) -> None:
+    """Persist the durable phase marker and executed facts.
+
+    The journal is the mutable execution half of one recorded
+    transaction: it carries the durable phase frontier (intent,
+    revision_created, activated, converged) and, for the
+    new-revision mode, the revision id that the immutable intent
+    record cannot know before the freeze.
+    """
+
+    target = (
+        task_directory
+        / _REPAIR_DIRECTORY
+        / f"{record_id}.journal.json"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(
+            {
+                "phase": phase,
+                "compatibility_facts": list(
+                    compatibility_facts
+                ),
+                "revision_id": revision_id,
+                "updated_at": _utc_now_iso(),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def _load_journal(
+    task_directory: Path,
+    record_id: str,
+) -> dict[str, object] | None:
+    """Load the execution journal of one recorded transaction."""
+
+    target = (
+        task_directory
+        / _REPAIR_DIRECTORY
+        / f"{record_id}.journal.json"
+    )
+    if not target.is_file():
+        return None
+    try:
+        loaded = json.loads(
+            target.read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
 def load_requirement_authority_repair_records(
     task_directory: Path,
 ) -> tuple[RequirementAuthorityRepairRecord, ...]:
@@ -288,6 +473,8 @@ def load_requirement_authority_repair_records(
         return ()
     records: list[RequirementAuthorityRepairRecord] = []
     for path in sorted(directory.glob("authority-repair-*.json")):
+        if path.name.endswith(".journal.json"):
+            continue
         records.append(
             RequirementAuthorityRepairRecord.model_validate(
                 json.loads(path.read_text(encoding="utf-8"))
@@ -390,6 +577,56 @@ def _restore_routing(
     save_autonomous_state(state, task_directory)
 
 
+def _converge_after_activation(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    record: RequirementAuthorityRepairRecord,
+    revision_id: str | None = None,
+) -> tuple[str, ...]:
+    """Idempotent post-activation tail of one repair transaction.
+
+    Compatibility check, routing convergence, and the durable
+    ``converged`` journal marker. Redone wholesale on crash-resume —
+    every step is safe to repeat.
+    """
+
+    facts, guard_state = _compatibility_check(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+    )
+    if guard_state is None:
+        _restore_routing(
+            state,
+            task_directory,
+            repository_path,
+        )
+    else:
+        for field in AutonomousState.model_fields:
+            setattr(
+                state,
+                field,
+                getattr(
+                    guard_state,
+                    field,
+                ),
+            )
+    _save_journal(
+        task_directory,
+        record_id=record.record_id,
+        phase="converged",
+        compatibility_facts=facts,
+        revision_id=(
+            revision_id
+            if revision_id is not None
+            else record.target_requirement_revision_id
+        ),
+    )
+    return facts
+
+
 def repair_requirement_authority(
     *,
     state: AutonomousState,
@@ -423,6 +660,61 @@ def repair_requirement_authority(
     diagnosis = diagnose_requirement_authority(task_directory)
 
     if diagnosis.damage == "authority_healthy":
+        # F4 crash-resume door: a prior transaction may have already
+        # activated the target revision and died before the routing
+        # mirror converged. The unconverged journal plus an active
+        # pointer on the recorded target is the resume marker; the
+        # idempotent tail completes onto the SAME record.
+        records = (
+            load_requirement_authority_repair_records(
+                task_directory
+            )
+        )
+        for candidate in reversed(records):
+            if candidate.action not in {
+                "pointer_rebuilt",
+                "new_revision_frozen",
+            }:
+                continue
+            journal = _load_journal(
+                task_directory,
+                candidate.record_id,
+            )
+            if (
+                journal is None
+                or journal.get("phase") == "converged"
+            ):
+                continue
+            resumed_target = (
+                candidate.target_requirement_revision_id
+            )
+            journaled_revision = journal.get("revision_id")
+            if (
+                resumed_target is None
+                and isinstance(journaled_revision, str)
+            ):
+                resumed_target = journaled_revision
+            if (
+                resumed_target is None
+                or resumed_target
+                != diagnosis.active_revision_id
+            ):
+                continue
+            facts = _converge_after_activation(
+                state=state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                record=candidate,
+            )
+            return AuthorityRepairResult(
+                record=candidate,
+                state=state,
+                detail=(
+                    "resumed the recorded authority repair to "
+                    f"convergence on {resumed_target}; "
+                    + "; ".join(facts)
+                ),
+            )
         raise RequirementAuthorityRepairError(
             "the Requirement authority passes integrity checks; "
             "the blocked state has another cause"
@@ -439,33 +731,17 @@ def repair_requirement_authority(
                 f"{list(diagnosis.validated_revisions)}"
             )
         preserved = _preserve_damaged_pointer(task_directory)
-        activate_requirement_revision(
-            task_directory=task_directory,
-            requirement_revision_id=target_revision,
-        )
-        facts, guard_state = _compatibility_check(
-            state=state,
-            task_directory=task_directory,
-            repository_path=repository_path,
-        )
-        if guard_state is None:
-            _restore_routing(
-                state,
-                task_directory,
-                repository_path,
-            )
-        else:
-            for field in AutonomousState.model_fields:
-                setattr(
-                    state,
-                    field,
-                    getattr(
-                        guard_state,
-                        field,
-                    ),
-                )
+        # F4: the deterministic immutable intent record lands BEFORE
+        # the pointer activation; durable phase markers and the
+        # executed compatibility facts live in the mutable journal.
         record = RequirementAuthorityRepairRecord(
-            record_id=_record_id("pointer-rebuilt"),
+            record_id=_record_id(
+                task_id=state.task_id,
+                damage=diagnosis.damage,
+                action="pointer_rebuilt",
+                target=target_revision,
+                damage_detail=diagnosis.detail,
+            ),
             task_id=state.task_id,
             damage=diagnosis.damage,
             damage_detail=diagnosis.detail,
@@ -474,10 +750,31 @@ def repair_requirement_authority(
             evidence_preserved=(
                 () if preserved is None else (preserved,)
             ),
-            compatibility_facts=facts,
+            compatibility_facts=(),
             applied_at=_utc_now_iso(),
         )
         _save_record(task_directory, record)
+        _save_journal(
+            task_directory,
+            record_id=record.record_id,
+            phase="intent",
+        )
+        activate_requirement_revision(
+            task_directory=task_directory,
+            requirement_revision_id=target_revision,
+        )
+        _save_journal(
+            task_directory,
+            record_id=record.record_id,
+            phase="activated",
+            revision_id=target_revision,
+        )
+        facts = _converge_after_activation(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            record=record,
+        )
         return AuthorityRepairResult(
             record=record,
             state=state,
@@ -493,55 +790,129 @@ def repair_requirement_authority(
                 "freezing a complete new Requirement revision "
                 "requires explicit --approve"
             )
-        preserved = _preserve_damaged_pointer(task_directory)
-        created = create_requirement_revision(
+        # F4: the immutable intent record binds the exact human
+        # source set (content digest) BEFORE the freeze — the created
+        # revision id cannot be known yet, so it is journaled, and a
+        # crash between freeze and journal reuses the frozen revision
+        # by content instead of duplicating it. The freeze itself
+        # changes the diagnosis detail (the validated-revision list),
+        # so crash-resume matches on the stable digest fact rather
+        # than re-deriving the record id.
+        source_digest = _source_set_digest(
             repository_path=repository_path,
-            task_directory=task_directory,
-            requirement_paths=list(requirement_paths),
-            reference_paths=list(reference_paths),
+            requirement_paths=requirement_paths,
+            reference_paths=reference_paths,
         )
-        revision_id = (
-            created.requirement_revision_id
+        digest_fact = (
+            f"human source set sha256: {source_digest}"
         )
+        resumable_record = None
+        for candidate in reversed(
+            load_requirement_authority_repair_records(
+                task_directory
+            )
+        ):
+            if (
+                candidate.task_id == state.task_id
+                and candidate.action == "new_revision_frozen"
+                and candidate.compatibility_facts[:1]
+                == (digest_fact,)
+            ):
+                journal = _load_journal(
+                    task_directory,
+                    candidate.record_id,
+                )
+                if (
+                    journal is not None
+                    and journal.get("phase") != "converged"
+                ):
+                    resumable_record = candidate
+                break
+        if resumable_record is not None:
+            record = resumable_record
+        else:
+            preserved = _preserve_damaged_pointer(
+                task_directory
+            )
+            record = RequirementAuthorityRepairRecord(
+                record_id=_record_id(
+                    task_id=state.task_id,
+                    damage=diagnosis.damage,
+                    action="new_revision_frozen",
+                    target=None,
+                    damage_detail=diagnosis.detail,
+                    source_digest=source_digest,
+                ),
+                task_id=state.task_id,
+                damage=diagnosis.damage,
+                damage_detail=diagnosis.detail,
+                action="new_revision_frozen",
+                target_requirement_revision_id=None,
+                evidence_preserved=(
+                    () if preserved is None else (preserved,)
+                ),
+                compatibility_facts=(digest_fact,),
+                applied_at=_utc_now_iso(),
+            )
+            _save_record(task_directory, record)
+        _save_journal(
+            task_directory,
+            record_id=record.record_id,
+            phase="intent",
+        )
+        journal = _load_journal(
+            task_directory,
+            record.record_id,
+        )
+        revision_id: str | None = None
+        journaled_revision = (
+            journal.get("revision_id")
+            if journal is not None
+            else None
+        )
+        if isinstance(journaled_revision, str):
+            revision_id = journaled_revision
+        if revision_id is None:
+            revision_id = _reusable_frozen_revision(
+                task_directory,
+                source_digest=source_digest,
+                active_revision_id=(
+                    diagnosis.active_revision_id
+                ),
+            )
+        if revision_id is None:
+            created = create_requirement_revision(
+                repository_path=repository_path,
+                task_directory=task_directory,
+                requirement_paths=list(requirement_paths),
+                reference_paths=list(reference_paths),
+            )
+            revision_id = (
+                created.requirement_revision_id
+            )
+            _save_journal(
+                task_directory,
+                record_id=record.record_id,
+                phase="revision_created",
+                revision_id=revision_id,
+            )
         activate_requirement_revision(
             task_directory=task_directory,
             requirement_revision_id=revision_id,
         )
-        facts, guard_state = _compatibility_check(
+        _save_journal(
+            task_directory,
+            record_id=record.record_id,
+            phase="activated",
+            revision_id=revision_id,
+        )
+        facts = _converge_after_activation(
             state=state,
             task_directory=task_directory,
             repository_path=repository_path,
+            record=record,
+            revision_id=revision_id,
         )
-        if guard_state is None:
-            _restore_routing(
-                state,
-                task_directory,
-                repository_path,
-            )
-        else:
-            for field in AutonomousState.model_fields:
-                setattr(
-                    state,
-                    field,
-                    getattr(
-                        guard_state,
-                        field,
-                    ),
-                )
-        record = RequirementAuthorityRepairRecord(
-            record_id=_record_id("new-revision"),
-            task_id=state.task_id,
-            damage=diagnosis.damage,
-            damage_detail=diagnosis.detail,
-            action="new_revision_frozen",
-            target_requirement_revision_id=revision_id,
-            evidence_preserved=(
-                () if preserved is None else (preserved,)
-            ),
-            compatibility_facts=facts,
-            applied_at=_utc_now_iso(),
-        )
-        _save_record(task_directory, record)
         return AuthorityRepairResult(
             record=record,
             state=state,
@@ -552,7 +923,13 @@ def repair_requirement_authority(
         )
 
     record = RequirementAuthorityRepairRecord(
-        record_id=_record_id("diagnosed"),
+        record_id=_record_id(
+            task_id=state.task_id,
+            damage=diagnosis.damage,
+            action="diagnosed_only",
+            target=None,
+            damage_detail=diagnosis.detail,
+        ),
         task_id=state.task_id,
         damage=diagnosis.damage,
         damage_detail=diagnosis.detail,

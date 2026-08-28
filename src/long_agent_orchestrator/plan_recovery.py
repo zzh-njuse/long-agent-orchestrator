@@ -146,7 +146,13 @@ def _save_record(
         existing = json.loads(
             target.read_text(encoding="utf-8")
         )
-        if existing == record.model_dump(mode="json"):
+        # Replay tolerance: the same transaction re-derived after a
+        # crash differs only in its timestamp, never in its binding
+        # facts. Anything else is a conflict.
+        existing.pop("applied_at", None)
+        replayed = record.model_dump(mode="json")
+        replayed.pop("applied_at", None)
+        if existing == replayed:
             return target
         raise PlanRecoveryError(
             f"immutable plan-recovery record conflict: {target}"
@@ -164,6 +170,65 @@ def _save_record(
     return target
 
 
+def _transaction_journal_path(
+    task_directory: Path,
+    record_id: str,
+) -> Path:
+    return (
+        task_directory
+        / _HISTORY_DIRECTORY
+        / f"{record_id}.journal.json"
+    )
+
+
+def _load_transaction_journal(
+    task_directory: Path,
+    record_id: str,
+) -> dict[str, object] | None:
+    """The mutable execution journal of one recorded transaction."""
+
+    target = _transaction_journal_path(
+        task_directory,
+        record_id,
+    )
+    if not target.is_file():
+        return None
+    try:
+        loaded = json.loads(
+            target.read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _advance_transaction_journal(
+    task_directory: Path,
+    *,
+    record_id: str,
+    phase: str,
+) -> None:
+    """Persist the durable phase marker after each write boundary."""
+
+    target = _transaction_journal_path(
+        task_directory,
+        record_id,
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(
+            {
+                "phase": phase,
+                "updated_at": _utc_now_iso(),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
 def load_plan_recovery_records(
     task_directory: Path,
 ) -> tuple[PlanRecoveryRecord, ...]:
@@ -172,6 +237,8 @@ def load_plan_recovery_records(
         return ()
     records: list[PlanRecoveryRecord] = []
     for path in sorted(directory.glob("*.json")):
+        if path.name.endswith(".journal.json"):
+            continue
         records.append(
             PlanRecoveryRecord.model_validate(
                 json.loads(path.read_text(encoding="utf-8"))
@@ -312,6 +379,7 @@ class PlanRecoveryResult:
     plan: AutonomousPlanDocument | None
     choice_required: bool
     detail: str
+    replayed: bool = False
 
 
 def _validate_candidate(
@@ -350,8 +418,26 @@ def _record_id(
     outcome: str,
     authority_facts: tuple[str, ...],
 ) -> str:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
-    return f"{operation}-{stamp}"
+    """Content-addressed transaction identity (F4).
+
+    The id binds the task, operation, outcome, and the exact
+    authority facts of the transaction — never the wall clock — so a
+    re-derived transaction after an injected crash converges onto the
+    same immutable record instead of duplicating audit.
+    """
+
+    payload = json.dumps(
+        {
+            "task_id": task_id,
+            "operation": operation,
+            "outcome": outcome,
+            "authority_facts": list(authority_facts),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()[:16]
+    return f"{operation}-{digest}"
 
 
 def _ledger_attempt_lower_bounds(
@@ -465,6 +551,42 @@ def _preserve_damaged_plan(
     return f"plan-recovery-evidence/{target.name}"
 
 
+def _pending_recovery_convergence(
+    state: AutonomousState,
+    *,
+    task_directory: Path,
+    plan: AutonomousPlanDocument,
+) -> PlanRecoveryRecord | None:
+    """The durable marker of a recovery that wrote PLAN but not state.
+
+    A ``recover_plan`` intent record whose recovered revision matches
+    the on-disk PLAN, over a state that still carries the blocked
+    recovery shape, proves the transaction was interrupted after the
+    document write. ``None`` means no pending convergence.
+    """
+
+    if state.status != "blocked" or state.failure_kind not in {
+        "plan_invalid",
+        None,
+    }:
+        return None
+    for record in reversed(
+        load_plan_recovery_records(task_directory)
+    ):
+        if (
+            record.operation == "recover_plan"
+            and record.outcome == "recovered"
+        ):
+            for fact in record.authority_facts:
+                if fact.startswith("recovered revision: "):
+                    revision = int(
+                        fact.split(": ", 1)[1]
+                    )
+                    if revision == plan.revision:
+                        return record
+    return None
+
+
 def recover_plan(
     *,
     state: AutonomousState,
@@ -487,6 +609,34 @@ def recover_plan(
     )
 
     if health == "valid" and plan is not None:
+        # F4 crash-resume door: a prior recovery transaction may have
+        # already written the recovered document but died before the
+        # state mirror converged. The durable intent record plus the
+        # matching recovered document is the convergence marker.
+        resume = _pending_recovery_convergence(
+            state,
+            task_directory=task_directory,
+            plan=plan,
+        )
+        if resume is not None:
+            record = resume
+            mirror_plan_into_state(state, plan)
+            state.status = "paused"
+            state.failure_kind = None
+            state.last_error = None
+            save_autonomous_state(state, task_directory)
+            return PlanRecoveryResult(
+                record=record,
+                state=state,
+                plan=plan,
+                choice_required=False,
+                detail=(
+                    "Prior recovery transaction converged: the "
+                    "recovered PLAN was already authoritative and "
+                    "the state mirror is now re-derived."
+                ),
+                replayed=True,
+            )
         if not all_plan_stages_completed(plan):
             # A valid incomplete PLAN blocked with no ready stage is a
             # graph-diagnosis problem, not a document-recovery one.
@@ -676,15 +826,6 @@ def recover_plan(
         health=health,
     )
 
-    save_autonomous_plan(repository_path, recovered)
-
-    mirror_plan_into_state(state, recovered)
-
-    state.status = "paused"
-    state.failure_kind = None
-    state.last_error = None
-    save_autonomous_state(state, task_directory)
-
     facts = (
         f"PLAN.json health before recovery: {health} ({reason})",
         f"recovery source: {source_name}",
@@ -693,6 +834,10 @@ def recover_plan(
         "canonical verification admission passed for the recovered "
         "document",
     )
+
+    # F4: the deterministic immutable intent record lands BEFORE any
+    # authoritative mutation; a crash-resumed re-derivation converges
+    # onto the same record id.
     record = PlanRecoveryRecord(
         record_id=_record_id(
             task_id=state.task_id,
@@ -707,6 +852,16 @@ def recover_plan(
         applied_at=_utc_now_iso(),
     )
     _save_record(task_directory, record)
+
+    save_autonomous_plan(repository_path, recovered)
+
+    mirror_plan_into_state(state, recovered)
+
+    state.status = "paused"
+    state.failure_kind = None
+    state.last_error = None
+    save_autonomous_state(state, task_directory)
+
     return PlanRecoveryResult(
         record=record,
         state=state,
@@ -760,12 +915,20 @@ def reconcile_plan_state(
 ) -> PlanRecoveryResult:
     """Reconcile valid PLAN/state mirrors that disagree.
 
+    F4 correction: the transaction diagnoses ALL contradictions and
+    derives every planned field-level action BEFORE any authoritative
+    mutation. Conflicting credible histories produce a structured
+    human choice with nothing changed; a pure no-op re-invocation
+    reports the prior transaction instead of duplicating audit; and
+    the deterministic immutable intent record (content-addressed on
+    the planned actions) lands before the first mutation, so an
+    injected crash converges onto the same transaction identity.
+
     Field-level authority: the immutable revision history owns the
     document (a stale on-disk PLAN is restored from the newest
     approved revision); the PLAN owns progress mirrors; the
-    attempt/replay ledger owns lower bounds on attempts; Controller
-    routing rules own continuation facts. Conflicting credible
-    histories fail closed to a structured human choice.
+    attempt/replay ledger owns attempt lower bounds (never
+    decremented); Controller routing rules own continuation facts.
     """
 
     health, plan, reason = plan_health(
@@ -778,15 +941,53 @@ def reconcile_plan_state(
             f"{reason}); use autonomous-recover-plan"
         )
 
-    facts: list[str] = []
-    authorities: list[str] = []
+    # ── Phase 0: crash-resume detection ───────────────────────────
+    # A prior reconciliation that wrote durable PLAN facts but died
+    # before the state mirror converged is resumable: the immutable
+    # record plus its unconverged phase journal is the marker. The
+    # transaction was already adjudicated, so the re-entry completes
+    # its tail onto the SAME record identity instead of duplicating
+    # audit.
+    resume_journal: dict[str, object] | None = None
+    resume_record: PlanRecoveryRecord | None = None
+    prior_records = load_plan_recovery_records(task_directory)
+    for candidate in reversed(prior_records):
+        if (
+            candidate.operation == "reconcile_plan_state"
+            and candidate.outcome == "reconciled"
+        ):
+            journal = _load_transaction_journal(
+                task_directory,
+                candidate.record_id,
+            )
+            if (
+                journal is not None
+                and journal.get("phase") != "converged"
+            ):
+                resume_record = candidate
+                resume_journal = journal
+            break
+    durable_progress = (
+        resume_journal is not None
+        and resume_journal.get("phase") not in (
+            None,
+            "intent",
+        )
+    )
+
+    # ── Phase 1: full diagnosis, zero mutations ──────────────────
     contradictions: list[str] = []
+    planned_actions: list[str] = []
 
     audits = _load_revision_audits(
         task_directory,
         state.task_id,
     )
     latest_audit = audits[-1] if audits else None
+    restore_from_audit: (
+        tuple[str, AutonomousPlanDocument]
+        | None
+    ) = None
 
     if state.plan_revision != plan.revision:
         if (
@@ -795,8 +996,6 @@ def reconcile_plan_state(
             == state.plan_revision
             and plan.revision < state.plan_revision
         ):
-            # The on-disk PLAN regressed below an approved revision:
-            # the immutable history is authoritative.
             try:
                 restored = (
                     AutonomousPlanDocument.model_validate(
@@ -811,18 +1010,21 @@ def reconcile_plan_state(
                     f"{exc}"
                 )
             else:
-                save_autonomous_plan(repository_path, restored)
-                plan = restored
-                authorities.append(
+                restore_from_audit = (
+                    latest_audit.request_id,
+                    restored,
+                )
+                planned_actions.append(
                     "PLAN document restored from immutable "
-                    f"revision history (audit {latest_audit.request_id})"
+                    "revision history (audit "
+                    f"{latest_audit.request_id})"
                 )
         elif plan.revision > state.plan_revision:
             if (
                 latest_audit is not None
                 and latest_audit.resulting_plan == plan
             ):
-                authorities.append(
+                planned_actions.append(
                     "state revision mirror updated to the "
                     "history-backed PLAN revision"
                 )
@@ -839,54 +1041,62 @@ def reconcile_plan_state(
                 "mechanical authority"
             )
 
-    facts.append(
-        f"PLAN revision {plan.revision}, state mirror "
-        f"{state.plan_revision}"
-    )
+    if restore_from_audit is not None:
+        _, plan = restore_from_audit
 
-    # Attempt lower bounds from the attempt/replay ledger.
     from long_agent_orchestrator.verification_recovery import (
-        VerificationRecoveryNotFoundError,
         load_verification_recovery_document,
     )
 
+    ledger_attempts: dict[str, int] = {}
     try:
         ledger = load_verification_recovery_document(
             task_directory
         )
-    except VerificationRecoveryNotFoundError:
-        ledger = None
     except Exception as exc:
-        contradictions.append(
-            f"attempt/replay ledger is unreadable: {exc}"
+        from long_agent_orchestrator.verification_recovery import (
+            VerificationRecoveryNotFoundError,
         )
-        ledger = None
 
-    if ledger is not None:
-        updated = plan.model_copy(deep=True)
-        for episode in ledger.episodes:
-            for candidate in updated.stages:
-                if (
-                    candidate.stage_id
-                    == episode.identity.stage_id
-                    and candidate.attempts
-                    < episode.identity.development_attempt
-                ):
-                    candidate.attempts = (
-                        episode.identity.development_attempt
-                    )
-                    authorities.append(
-                        f"{candidate.stage_id} attempts raised to "
-                        f"{candidate.attempts} from the recovery "
-                        "episode ledger"
-                    )
-        if authorities or updated != plan:
-            plan = AutonomousPlanDocument.model_validate(
-                updated.model_dump(mode="json")
+        if isinstance(
+            exc, VerificationRecoveryNotFoundError
+        ):
+            ledger = None
+        else:
+            ledger = None
+            contradictions.append(
+                f"attempt/replay ledger is unreadable: {exc}"
             )
-            save_autonomous_plan(repository_path, plan)
+    if ledger is not None:
+        for episode in ledger.episodes:
+            stage_id = episode.identity.stage_id
+            ledger_attempts[stage_id] = max(
+                ledger_attempts.get(stage_id, 0),
+                episode.identity.development_attempt,
+            )
 
-    if contradictions:
+    attempt_raises: list[tuple[str, int, int]] = []
+    for stage in plan.stages:
+        lower = ledger_attempts.get(stage.stage_id, 0)
+        if lower > stage.attempts:
+            attempt_raises.append(
+                (stage.stage_id, stage.attempts, lower)
+            )
+            planned_actions.append(
+                f"{stage.stage_id} attempts raised to {lower} "
+                "from the recovery episode ledger"
+            )
+
+    facts: list[str] = [
+        f"PLAN revision {plan.revision}, state mirror "
+        f"{state.plan_revision}",
+    ]
+
+    # ── Phase 2: contradictions → structured choice, no mutation ─
+    # A resumed transaction was already adjudicated; contradictions
+    # re-derived over its own partial durable writes must not reopen
+    # the choice after mutation.
+    if contradictions and not durable_progress:
         request = PlanRecoveryChoiceRequest(
             task_id=state.task_id,
             created_at=_utc_now_iso(),
@@ -908,21 +1118,18 @@ def reconcile_plan_state(
             + "\n",
             encoding="utf-8",
         )
+        choice_facts = tuple(facts + contradictions)
         record = PlanRecoveryRecord(
             record_id=_record_id(
                 task_id=state.task_id,
                 operation="reconcile_plan_state",
                 outcome="choice_required",
-                authority_facts=tuple(
-                    facts + contradictions
-                ),
+                authority_facts=choice_facts,
             ),
             task_id=state.task_id,
             operation="reconcile_plan_state",
             outcome="choice_required",
-            authority_facts=tuple(
-                facts + contradictions
-            ),
+            authority_facts=choice_facts,
             applied_at=_utc_now_iso(),
         )
         _save_record(task_directory, record)
@@ -934,25 +1141,146 @@ def reconcile_plan_state(
             detail="; ".join(contradictions),
         )
 
-    # Mechanical mirror convergence: the PLAN owns the mirrors.
-    before = (
+    # ── Phase 3: pure no-op convergence replays, never duplicates ─
+    mirror_before = (
         state.plan_revision,
         state.plan_stage_count,
         state.completed_plan_stages,
         state.current_plan_stage_id,
     )
-    mirror_plan_into_state(state, plan)
-    if before != (
-        state.plan_revision,
-        state.plan_stage_count,
-        state.completed_plan_stages,
-        state.current_plan_stage_id,
+    mirror_probe = state.model_copy(deep=True)
+    mirror_plan_into_state(mirror_probe, plan)
+    mirror_after = (
+        mirror_probe.plan_revision,
+        mirror_probe.plan_stage_count,
+        mirror_probe.completed_plan_stages,
+        mirror_probe.current_plan_stage_id,
+    )
+    plan_exhausted = all_plan_stages_completed(plan)
+    # Routing facts the Phase 5 execution would set; a state that
+    # already equals the full converged shape is a genuine no-op.
+    routing_converged = (
+        state.status == "paused"
+        and state.failure_kind is None
+        and state.last_error is None
+        and state.handoff_ready
+        == (not plan_exhausted)
+        and state.last_stage_result
+        == (
+            "plan_exhausted"
+            if plan_exhausted
+            else "stage_complete"
+        )
+    )
+    if (
+        not planned_actions
+        and not attempt_raises
+        and mirror_before == mirror_after
+        and routing_converged
+        and resume_record is None
     ):
-        authorities.append(
+        records = load_plan_recovery_records(task_directory)
+        prior = [
+            item
+            for item in records
+            if item.operation == "reconcile_plan_state"
+        ]
+        if prior:
+            return PlanRecoveryResult(
+                record=prior[-1],
+                state=state,
+                plan=plan,
+                choice_required=False,
+                detail=(
+                    "PLAN and state mirrors already agree; the prior "
+                    "reconciliation is reported without a new "
+                    "transaction."
+                ),
+                replayed=True,
+            )
+        outcome_facts = (
+            facts
+            + ["mirrors already agreed; no mutation required"]
+        )
+        record = PlanRecoveryRecord(
+            record_id=_record_id(
+                task_id=state.task_id,
+                operation="reconcile_plan_state",
+                outcome="noop",
+                authority_facts=tuple(outcome_facts),
+            ),
+            task_id=state.task_id,
+            operation="reconcile_plan_state",
+            outcome="noop",
+            authority_facts=tuple(outcome_facts),
+            applied_at=_utc_now_iso(),
+        )
+        _save_record(task_directory, record)
+        return PlanRecoveryResult(
+            record=record,
+            state=state,
+            plan=plan,
+            choice_required=False,
+            detail="PLAN and state mirrors already agree.",
+        )
+
+    if mirror_before != mirror_after:
+        planned_actions.append(
             "state progress mirrors re-derived from the PLAN"
         )
 
-    # Routing facts follow the PLAN's actual progress.
+    # ── Phase 4: deterministic intent before the first mutation ──
+    # A resumed transaction reuses its recorded identity.
+    if resume_record is not None:
+        record = resume_record
+    else:
+        reconciled_facts = tuple(facts + planned_actions)
+        record = PlanRecoveryRecord(
+            record_id=_record_id(
+                task_id=state.task_id,
+                operation="reconcile_plan_state",
+                outcome="reconciled",
+                authority_facts=reconciled_facts,
+            ),
+            task_id=state.task_id,
+            operation="reconcile_plan_state",
+            outcome="reconciled",
+            authority_facts=reconciled_facts,
+            applied_at=_utc_now_iso(),
+        )
+        _save_record(task_directory, record)
+    _advance_transaction_journal(
+        task_directory,
+        record_id=record.record_id,
+        phase="intent",
+    )
+
+    # ── Phase 5: idempotent execution of the planned actions ─────
+    if restore_from_audit is not None:
+        save_autonomous_plan(repository_path, plan)
+        _advance_transaction_journal(
+            task_directory,
+            record_id=record.record_id,
+            phase="plan-restored",
+        )
+
+    if attempt_raises:
+        updated = plan.model_copy(deep=True)
+        for stage in updated.stages:
+            lower = ledger_attempts.get(stage.stage_id, 0)
+            if lower > stage.attempts:
+                stage.attempts = lower
+        plan = AutonomousPlanDocument.model_validate(
+            updated.model_dump(mode="json")
+        )
+        save_autonomous_plan(repository_path, plan)
+        _advance_transaction_journal(
+            task_directory,
+            record_id=record.record_id,
+            phase="attempts-raised",
+        )
+
+    mirror_plan_into_state(state, plan)
     if all_plan_stages_completed(plan):
         state.handoff_ready = False
         state.last_stage_result = "plan_exhausted"
@@ -963,37 +1291,20 @@ def reconcile_plan_state(
     state.failure_kind = None
     state.last_error = None
     save_autonomous_state(state, task_directory)
+    _advance_transaction_journal(
+        task_directory,
+        record_id=record.record_id,
+        phase="converged",
+    )
 
-    outcome_facts = tuple(facts + authorities) or (
-        "mirrors already agreed",
-    )
-    record = PlanRecoveryRecord(
-        record_id=_record_id(
-            task_id=state.task_id,
-            operation="reconcile_plan_state",
-            outcome="reconciled",
-            authority_facts=outcome_facts,
-        ),
-        task_id=state.task_id,
-        operation="reconcile_plan_state",
-        outcome="reconciled",
-        authority_facts=outcome_facts,
-        applied_at=_utc_now_iso(),
-    )
-    _save_record(task_directory, record)
     return PlanRecoveryResult(
         record=record,
         state=state,
         plan=plan,
         choice_required=False,
-        detail="; ".join(authorities)
-        or "PLAN and state mirrors already agree.",
+        detail="; ".join(planned_actions)
+        or "mirrors converged",
     )
-
-
-# ---------------------------------------------------------------------
-# Operation 3: blocked-graph diagnosis
-# ---------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)

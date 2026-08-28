@@ -439,7 +439,7 @@ def test_terminal_result_not_applied(tmp_path: Path) -> None:
     assert repair.record.diagnosis == (
         "terminal_result_not_applied"
     )
-    assert repair.record.verification_status == "passed"
+    assert repair.verification_status == "passed"
 
     # The trusted result was applied to the ledger and the PLAN.
     episode = load_verification_recovery_episode(
@@ -490,7 +490,7 @@ def test_launched_attempt_safe_rerun(tmp_path: Path) -> None:
     assert repair.record.diagnosis == (
         "launched_attempt_safe_rerun"
     )
-    assert repair.record.verification_status == "passed"
+    assert repair.verification_status == "passed"
 
     # The interrupted reservation still counted toward the bound and
     # the rerun resolved; PLAN progress was applied from the durable
@@ -543,7 +543,7 @@ def test_stale_orphaned_episode_reruns_once(tmp_path: Path) -> None:
     assert repair.record.diagnosis == (
         "stale_or_orphaned_episode"
     )
-    assert repair.record.verification_status == "passed"
+    assert repair.verification_status == "passed"
 
     executed = load_verification_result(task_directory)
     assert [item.command for item in executed.commands] == [
@@ -581,6 +581,11 @@ def test_contradictory_evidence_requires_human_choice(
         _base_state(repository),
         episode_id=None,
     )
+    from long_agent_orchestrator.autonomous_state import (
+        save_autonomous_state,
+    )
+
+    save_autonomous_state(state, task_directory)
 
     repair = repair_verification_recovery_state(
         state=state,
