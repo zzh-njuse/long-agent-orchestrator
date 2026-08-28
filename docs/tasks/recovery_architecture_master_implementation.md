@@ -178,3 +178,24 @@ frozen implemented/validated/designed/planned vocabulary:
 No timeout, model output, classification label, or operator prose gained
 authority; every repair is a mechanical projection of durable evidence
 preceded by an immutable audit record.
+
+**Addendum (2026-08-28, later) — original completion report corrected.**
+Independent review of baseline `b2669c9` found five contract-level gaps
+(`docs/tasks/recovery_reachability_post_review_correction.md`); the R0–R6
+completion report above overstated conformance, and all five findings were
+fixed forward (never amended/rebased): F1 `c3719ea` shared one deep
+artifact-aware eligibility validator (`recovery_action_eligibility.py`)
+consumed identically by status and every command entry point; F2 `c4e840a`
+made verification-revision apply a phase-explicit replayable transaction
+(no converged-without-verification replay); F3 `350de02` enforced canonical
+no-execution admission plus provable-history preservation on every
+recover-plan source; F4 `d7bf0b5` made every R2/R3/R4 multi-artifact repair
+diagnose all conflicts first, persist a content-addressed immutable intent
+record before the first authority write, advance a durable phase journal
+at each write boundary, and converge idempotently after injected crashes
+(no duplicated verification, ledger records, frozen revisions, or audit);
+F5 `6541725` replaced the module-name conformance scan with per-write-site
+producer-ID declarations (`terminal_producer.py`) compared exactly against
+the inventory. The remaining external/terminal dispositions are unchanged
+declared boundaries. Full gates after correction: 2874 tests, Ruff clean,
+mypy 165 source files clean, `git diff --check b2669c9..HEAD` clean.

@@ -236,6 +236,20 @@ checkpoint, and final `git status --short`.
 | R5 | complete (2026-08-28) | Provenance-aware `development_blocked` routing and status. The registry's `revise-plan-exhausted-stage` gate now requires typed provenance proving the current stage's exactly-exhausted lifetime attempts (producer `stage_attempt_budget:stage_attempt_exhausted`, or any provenance whose `attempts_used == max_attempts` on the current stage); legacy escalations without provenance are not advertised (fail closed; the command's deep validator still proves the boundary from PLAN on entry). Cause-specific guidance for the other three producers: `diagnosis_exhausted` (inspect diagnosis history; revision only when the budget is also exhausted), `diagnosis_history_invalid` (external evidence repair), `repair_planning_protocol_invalid` (bounded intervention window). `human_recovery_status` now consumes the exact `project_recovery_actions` projection the commands use; text/JSON render admissible actions with disposition/entry point/root artifact plus per-action ineligibility reasons; `verification_recovery_state_invalid` guidance names the R2 reconstruction. Tests: 6 provenance-routing/representative-state + updated registry/status/CLI goldens. |
 | R6 | complete (2026-08-28) | `tests/test_recovery_reachability_fault_lab.py`: seven deterministic fixtures (invalid verification command; invalid verification recovery state; missing/corrupt/schema-invalid PLAN; PLAN/state revision-stage-progress mismatch; valid blocked graph; corrupt Requirement pointer; non-exhaustion development_blocked), each proving fail-closed behavior, correct cause/action via the shared projection, root-artifact repair or declared boundary, idempotency, invariant preservation (attempts/history/ledger/budgets untouched; zero model calls), and the correct resume point; plus the six named regression paths (fresh audit, Requirement drift, repair-limit intervention, environment repair stays external, typed decision, exhausted-stage revision) against the same projection. Architecture documents updated factually: master-ledger addendum with the implemented/validated/designed/planned distinction and the follow-up-plan work log. Final gates: 2830 passed, Ruff clean, mypy 163 source files clean, `git diff --check` clean. |
 
+**Correction (2026-08-28, post-review).** The R0–R6 completion above was
+reviewed against baseline `b2669c9` and found overstated on five
+contract-level gaps; the original completion report was corrected — see
+`docs/tasks/recovery_reachability_post_review_correction.md` and its ledger.
+Fix-forward hashes: F1 `c3719ea`, F2 `c4e840a`, F3 `350de02`, F4 `d7bf0b5`,
+F5 `6541725`. In particular: R0's module-name conformance scan is superseded
+by per-write-site producer-ID declarations (F5); R1's revision apply is
+crash-safe and phase-explicit (F2); R2/R3/R4 repairs are intent-first,
+journal-phased, and idempotently crash-convergent (F4); status and every
+command share one deep artifact-aware eligibility validator (F1); every
+authoritative PLAN recovery source passes canonical admission and preserves
+provable history (F3). Post-correction gates: 2874 passed, Ruff clean,
+mypy 165 source files clean, `git diff --check b2669c9..HEAD` clean.
+
 ### R0 producer inventory summary
 
 Machine-checkable source of truth: `TERMINAL_PRODUCER_INVENTORY` in
