@@ -31,6 +31,9 @@ from long_agent_orchestrator.plan_revision import (
     load_plan_revision_request,
     screen_plan_revision_request,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 
 PlanRevisionRuntimeAction = Literal[
     "none",
@@ -120,6 +123,9 @@ def _block_invalid_request(
 ) -> PlanRevisionRuntimeResult:
     """Block safely while preserving the invalid request for diagnosis."""
 
+    declare_terminal_producer(
+        "plan_revision_runtime._block_invalid_request"
+    )
     state.status = "blocked"
     state.handoff_ready = False
     state.failure_kind = "plan_revision_invalid"

@@ -34,6 +34,9 @@ from long_agent_orchestrator.stage_runner import (
     StageResult,
     completion_audit_prompt,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 
 ValidateStageHandoff = Callable[
     [Path, Path, StageResult],
@@ -92,6 +95,10 @@ class CompletionAuditService:
             FileNotFoundError,
             AutonomousPlanError,
         ) as exc:
+            declare_terminal_producer(
+                "autonomous_completion_audit"
+                ".run_completion_audit#plan_invalid"
+            )
             state.status = "blocked"
             state.failure_kind = "plan_invalid"
             state.last_stage_result = "plan_invalid"
@@ -104,6 +111,10 @@ class CompletionAuditService:
             return state, None
 
         if not all_plan_stages_completed(plan):
+            declare_terminal_producer(
+                "autonomous_completion_audit"
+                ".run_completion_audit#plan_incomplete"
+            )
             state.status = "blocked"
             state.failure_kind = "plan_incomplete"
             state.last_stage_result = "plan_incomplete"
@@ -191,6 +202,11 @@ class CompletionAuditService:
             AutonomousPlanError,
             OSError,
         ) as exc:
+            declare_terminal_producer(
+                "autonomous_completion_audit"
+                ".run_completion_audit"
+                "#snapshot_restore_failed"
+            )
             state.status = "blocked"
             state.handoff_ready = False
             state.failure_kind = "plan_invalid"
@@ -208,6 +224,11 @@ class CompletionAuditService:
             clear_plan_runtime_snapshot(task_directory)
 
         if not stage_result.is_valid_completion:
+            declare_terminal_producer(
+                "autonomous_completion_audit"
+                ".run_completion_audit"
+                "#invalid_completion_result"
+            )
             state.status = "blocked" if state.failure_kind else "paused"
             state.handoff_ready = False
             state.last_stage_result = "plan_exhausted"

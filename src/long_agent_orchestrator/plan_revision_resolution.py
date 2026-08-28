@@ -46,6 +46,9 @@ from long_agent_orchestrator.plan_revision_audit import (
     load_plan_revision_audit,
     save_plan_revision_audit,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 from long_agent_orchestrator.verification_definition_admission import (
     preflight_plan_verification_definitions,
 )
@@ -200,6 +203,9 @@ def _block_resolution(
     task_directory: Path,
     message: str,
 ) -> PlanRevisionResolutionResult:
+    declare_terminal_producer(
+        "plan_revision_resolution._block_resolution"
+    )
     state.status = "blocked"
     state.handoff_ready = False
     state.pending_input_type = "stage_decision"

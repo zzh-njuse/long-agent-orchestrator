@@ -34,6 +34,9 @@ from long_agent_orchestrator.plan_revision_resolution import (
 from long_agent_orchestrator.requirement_source_authority import (
     enforce_requirement_source_authority,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 from long_agent_orchestrator.vnext_control_flow import (
     completion_audit_permits_continuation,
     persist_authoritative_completion_state,
@@ -179,6 +182,11 @@ def create_autonomous_runtime_action_handlers(
         )
 
         if result.is_corrupted:
+            declare_terminal_producer(
+                "autonomous_graph_handlers"
+                ".handle_waiting_input"
+                "#waiting_input_corrupted"
+            )
             autonomous_state.status = "blocked"
             autonomous_state.last_error = _CORRUPTED_WAITING_INPUT_ERROR
             save_state_handler(

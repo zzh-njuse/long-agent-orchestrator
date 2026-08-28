@@ -10,8 +10,8 @@ and an unavailable action is never advertised.
 
 from __future__ import annotations
 
+import ast
 import copy
-import re
 from pathlib import Path
 
 import pytest
@@ -44,9 +44,141 @@ _SOURCE_ROOT = (
 # (escalated through the inventoried stage_attempt_budget seam).
 _BLOCKED_WRITE_EXCLUDED_MODULES = frozenset({"autonomous_plan"})
 
-_BLOCKED_ASSIGNMENT = re.compile(
-    r'\.status\s*=\s*"blocked"'
-)
+_DECLARE_FUNCTION = "declare_terminal_producer"
+
+
+def _is_blocked_status_write(node: ast.AST) -> bool:
+    """An assignment whose target is ``<anything>.status`` set (or
+    conditionally set) to the ``blocked`` macro state."""
+
+    if not isinstance(
+        node,
+        (ast.Assign, ast.AnnAssign),
+    ):
+        return False
+    targets = (
+        node.targets
+        if isinstance(node, ast.Assign)
+        else [node.target]
+    )
+    if len(targets) != 1 or not isinstance(
+        targets[0],
+        ast.Attribute,
+    ):
+        return False
+    if targets[0].attr != "status":
+        return False
+    value = node.value
+    if isinstance(value, ast.Constant):
+        return value.value == "blocked"
+    if isinstance(value, ast.IfExp):
+        return any(
+            isinstance(branch, ast.Constant)
+            and branch.value == "blocked"
+            for branch in (value.body, value.orelse)
+        )
+    return False
+
+
+def _declaration_id(node: ast.AST) -> str | None:
+    """The producer ID of a ``declare_terminal_producer(...)`` call."""
+
+    if (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == _DECLARE_FUNCTION
+        and len(node.value.args) == 1
+        and isinstance(node.value.args[0], ast.Constant)
+        and isinstance(node.value.args[0].value, str)
+    ):
+        return node.value.args[0].value
+    return None
+
+
+def _child_blocks(node: ast.AST) -> list[list[ast.stmt]]:
+    """The nested statement lists of one compound statement."""
+
+    blocks: list[list[ast.stmt]] = []
+    for field in (
+        "body",
+        "orelse",
+        "finalbody",
+    ):
+        block = getattr(node, field, None)
+        if isinstance(block, list):
+            blocks.append(block)
+    for handler in getattr(node, "handlers", []) or []:
+        blocks.append(handler.body)
+    return blocks
+
+
+def _discover_blocked_producer_declarations(
+    module_sources: dict[str, str],
+) -> tuple[dict[str, set[str]], list[str]]:
+    """Per-site producer declarations for every blocked write.
+
+    Returns the declared producer IDs mapped to their write sites
+    and the list of undeclared write sites. A declaration binds the
+    nearest ``declare_terminal_producer`` call preceding the write
+    within the same statement block — so a second, undeclared
+    blocked branch inside an already-inventoried module is caught
+    exactly like a writer in a fresh module.
+    """
+
+    declared: dict[str, set[str]] = {}
+    undeclared: list[str] = []
+
+    def scan_block(
+        module: str,
+        statements: list[ast.stmt],
+    ) -> None:
+        declaration_before: str | None = None
+        for statement in statements:
+            producer_id = _declaration_id(statement)
+            if producer_id is not None:
+                declaration_before = producer_id
+                continue
+            if _is_blocked_status_write(statement):
+                location = (
+                    f"{module}:{statement.lineno}"
+                )
+                if declaration_before is None:
+                    undeclared.append(location)
+                else:
+                    declared.setdefault(
+                        declaration_before,
+                        set(),
+                    ).add(location)
+                # Consume on use: a declaration covers exactly the
+                # next blocked write in its block, never a second
+                # undeclared branch appended later.
+                declaration_before = None
+            for block in _child_blocks(statement):
+                scan_block(module, block)
+
+    for module, source in module_sources.items():
+        tree = ast.parse(source)
+        scan_block(module, tree.body)
+
+    return declared, undeclared
+
+
+def _production_module_sources() -> dict[str, str]:
+    return {
+        path.stem: path.read_text(encoding="utf-8")
+        for path in sorted(_SOURCE_ROOT.glob("*.py"))
+        if path.stem
+        not in _BLOCKED_WRITE_EXCLUDED_MODULES
+    }
+
+
+def _blocked_inventory_producers() -> frozenset[str]:
+    return frozenset(
+        record.producer
+        for record in TERMINAL_PRODUCER_INVENTORY
+        if record.macro_state == "blocked"
+    )
 
 
 def _state(**overrides: object) -> AutonomousState:
@@ -70,17 +202,6 @@ def _human_required(
         human_required_reason=reason,
         **overrides,
     )
-
-
-def _inventory_modules() -> frozenset[str]:
-    modules: set[str] = set()
-    for record in TERMINAL_PRODUCER_INVENTORY:
-        prefix = record.producer.split("#")[0]
-        for part in prefix.split("/"):
-            module = part.split(".")[0]
-            if module and not module.startswith("("):
-                modules.add(module)
-    return frozenset(modules)
 
 
 def test_action_contracts_are_complete_and_unique() -> None:
@@ -131,29 +252,104 @@ def test_every_human_required_reason_is_inventoried() -> None:
 
 
 def test_blocked_macro_state_writers_are_inventoried() -> None:
-    """Fail when a new blocked producer lacks an inventory row.
+    """Per-site producer conformance for the blocked macro state.
 
-    Scans production modules for AutonomousState-style ``blocked``
-    macro-state assignments and requires each writing module to appear
-    in the producer inventory. PLAN-internal stage marks are excluded
-    explicitly (their escalation seam is inventoried separately).
+    Every production ``.status = "blocked"`` write must declare a
+    stable producer ID, and the discovered IDs must match the
+    inventory's blocked producers EXACTLY in both directions — a
+    new unregistered blocked branch fails even inside an
+    already-inventoried module, and a stale inventory row whose
+    writer was removed fails too.
     """
 
-    writer_modules: set[str] = set()
-    for path in sorted(_SOURCE_ROOT.glob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if _BLOCKED_ASSIGNMENT.search(text):
-            writer_modules.add(path.stem)
+    declared, undeclared = (
+        _discover_blocked_producer_declarations(
+            _production_module_sources()
+        )
+    )
+    assert not undeclared, (
+        "blocked macro-state writes without a producer "
+        f"declaration: {sorted(undeclared)}"
+    )
+    inventory = _blocked_inventory_producers()
+    unregistered = set(declared) - inventory
+    assert not unregistered, (
+        "declared blocked producers missing from "
+        f"TERMINAL_PRODUCER_INVENTORY: {sorted(unregistered)}"
+    )
+    unwritten = inventory - set(declared)
+    assert not unwritten, (
+        "inventory blocked producers with no declaring write "
+        f"site: {sorted(unwritten)}"
+    )
 
-    uncovered = (
-        writer_modules
-        - _BLOCKED_WRITE_EXCLUDED_MODULES
-        - _inventory_modules()
+
+def test_second_unregistered_writer_in_inventoried_module_fails() -> None:
+    """Mutation check: a new blocked branch cannot slip through.
+
+    Injects a second blocked write into a copy of an
+    already-inventoried module — first without any declaration,
+    then with a declaration whose producer ID is not in the
+    inventory. Both mutations must violate conformance.
+    """
+
+    sources = _production_module_sources()
+    module = "autonomous_plan_runtime"
+    original = sources[module]
+    anchor = 'state.status = "blocked"\n'
+    assert anchor in original
+
+    mutated = original.replace(
+        anchor,
+        (
+            anchor
+            + (
+                "            if True:\n"
+                "                state.status"
+                ' = "blocked"\n'
+            )
+        ),
+        1,
     )
-    assert not uncovered, (
-        "modules writing status='blocked' without an inventory "
-        f"record: {sorted(uncovered)}"
+    declared, undeclared = (
+        _discover_blocked_producer_declarations(
+            {module: mutated}
+        )
     )
+    assert undeclared, (
+        "an undeclared second blocked write inside an "
+        "inventoried module passed conformance"
+    )
+
+    declared_id = (
+        "autonomous_plan_runtime"
+        ".some_new_branch#unregistered_cause"
+    )
+    declared_mutated = original.replace(
+        anchor,
+        (
+            anchor
+            + (
+                "            if True:\n"
+                "                declare_terminal_producer(\n"
+                f'                    "{declared_id}"\n'
+                "                )\n"
+                "                state.status"
+                ' = "blocked"\n'
+            )
+        ),
+        1,
+    )
+    declared, undeclared = (
+        _discover_blocked_producer_declarations(
+            {module: declared_mutated}
+        )
+    )
+    assert not undeclared
+    assert declared_id in declared
+    assert (
+        declared_id not in _blocked_inventory_producers()
+    ), "the mutation's producer ID must not already be registered"
 
 
 def test_unavailable_actions_are_never_advertised() -> None:

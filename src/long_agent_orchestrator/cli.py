@@ -275,6 +275,9 @@ from long_agent_orchestrator.task_launcher import (
 )
 from long_agent_orchestrator.task_runtime import TaskRuntimeContext
 from long_agent_orchestrator.task_store import load_task_state
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 from long_agent_orchestrator.verification import (
     VerificationPreflightJsonError,
     VerificationPreflightSchemaError,
@@ -3917,6 +3920,10 @@ def _run_autonomous_resume(
 
             if result.is_corrupted:
                 # 无 pending 且无 resolution → 状态损坏
+                declare_terminal_producer(
+                    "cli._run_autonomous_resume"
+                    "#waiting_input_corrupted"
+                )
                 existing.status = "blocked"
                 existing.last_error = (
                     "waiting_input state corrupted: no pending and no resolution found"

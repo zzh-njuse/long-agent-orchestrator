@@ -44,6 +44,9 @@ from long_agent_orchestrator.structured_finalizer import (
     StructuredFinalizerService,
     protocol_correction_error,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 from long_agent_orchestrator.verification import (
     VerificationResultJsonError,
     VerificationResultSchemaError,
@@ -453,6 +456,10 @@ class RecoveryService:
             return state, None
 
         if state.failure_kind is not None:
+            declare_terminal_producer(
+                "autonomous_recovery.run_recovery"
+                "#failure_kind"
+            )
             state.status = "blocked"
             clear_durable_session_identity(state)
             state.current_stage_session_id = None

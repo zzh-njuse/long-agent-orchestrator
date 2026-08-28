@@ -67,6 +67,9 @@ from long_agent_orchestrator.requirement_revision import (
     RequirementSourceDriftEntry,
     compare_requirement_sources,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 
 # Keep structured details bounded; drift detail lists paths only and never
 # Requirement content.
@@ -254,6 +257,10 @@ def _blocked_authority_state(
 
     blocked = state.model_copy(deep=True)
 
+    declare_terminal_producer(
+        "requirement_source_authority"
+        "._blocked_authority_state"
+    )
     blocked.status = "blocked"
     blocked.handoff_ready = False
     blocked.failure_kind = (

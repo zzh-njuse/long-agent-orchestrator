@@ -47,6 +47,9 @@ from long_agent_orchestrator.stage_runner import (
     STAGE_COMPLETE_RESULT,
     StageResult,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 from long_agent_orchestrator.verification import (
     VerificationPreflightJsonError,
     VerificationPreflightSchemaError,
@@ -266,6 +269,10 @@ def prepare_next_plan_stage(
                 state.last_plan_error = None
                 state.last_error = None
             else:
+                declare_terminal_producer(
+                    "autonomous_plan_runtime"
+                    ".prepare_next_plan_stage#plan_blocked"
+                )
                 state.status = "blocked"
                 state.handoff_ready = False
                 state.failure_kind = "plan_blocked"
@@ -300,6 +307,10 @@ def prepare_next_plan_stage(
         save_autonomous_state(state, task_directory)
         return selected
     except (FileNotFoundError, AutonomousPlanError) as exc:
+        declare_terminal_producer(
+            "autonomous_plan_runtime"
+            ".prepare_next_plan_stage#plan_invalid"
+        )
         state.status = "blocked"
         state.handoff_ready = False
         state.failure_kind = "plan_invalid"

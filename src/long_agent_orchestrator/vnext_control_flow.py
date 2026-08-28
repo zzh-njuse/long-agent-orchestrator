@@ -45,6 +45,9 @@ from long_agent_orchestrator.human_verification_runtime import (
     HumanVerificationWaitingResult,
     handle_human_verification_waiting_input,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 
 RequirementVerificationAction = Literal[
     "waiting",
@@ -130,6 +133,11 @@ def resolve_requirement_verification_waiting(
     audit_cycle = working.pending_human_verification_cycle
 
     if audit_cycle is None:
+        declare_terminal_producer(
+            "vnext_control_flow"
+            ".resolve_requirement_verification_waiting"
+            "#missing_audit_cycle"
+        )
         working.status = "blocked"
         working.last_error = (
             "requirement_verification waiting state has no exact audit cycle"
@@ -149,6 +157,11 @@ def resolve_requirement_verification_waiting(
             audit_cycle=audit_cycle,
         )
     except HumanVerificationWaitingInputError as exc:
+        declare_terminal_producer(
+            "vnext_control_flow"
+            ".resolve_requirement_verification_waiting"
+            "#handler_failed_closed"
+        )
         working.status = "blocked"
         working.last_error = (
             f"requirement_verification failed: {exc}"

@@ -34,6 +34,9 @@ from long_agent_orchestrator.stage_result import (
     load_stage_result,
     stage_result_was_updated,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 
 # ── 共享阶段护栏 ──
 
@@ -564,6 +567,10 @@ def update_state_after_stage(
         # 上下文保护是主动 session 轮换，不是永久阻塞错误。
         failure_kind = None
     elif failure_kind is not None:
+        declare_terminal_producer(
+            "stage_runner.apply_stage_failure"
+            "#generic_failure_kind"
+        )
         state.status = "blocked"
         state.handoff_ready = False
         state.last_stage_result = f"error:{failure_kind}"

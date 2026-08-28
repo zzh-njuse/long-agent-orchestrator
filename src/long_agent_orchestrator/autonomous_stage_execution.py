@@ -38,6 +38,9 @@ from long_agent_orchestrator.stage_runner import (
     resolve_stage_result_from_json,
     update_state_after_stage,
 )
+from long_agent_orchestrator.terminal_producer import (
+    declare_terminal_producer,
+)
 from long_agent_orchestrator.transient_api_retry import (
     is_transient_api_failure,
 )
@@ -282,6 +285,10 @@ class StageExecutionService:
                 )
             )
         except VNextCompletionBarrierError as exc:
+            declare_terminal_producer(
+                "autonomous_stage_execution.run"
+                "#vnext_completion_barrier"
+            )
             state.status = "blocked"
             state.handoff_ready = False
             state.failure_kind = (
@@ -414,6 +421,10 @@ class StageExecutionService:
                     "Claude call interrupted by user"
                 )
             else:
+                declare_terminal_producer(
+                    "autonomous_stage_execution.run"
+                    "#invocation_exception"
+                )
                 state.status = "blocked"
                 state.failure_kind = "process_error"
                 state.failure_signal_provenance = FailureSignalProvenance(
