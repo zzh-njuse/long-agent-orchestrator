@@ -358,6 +358,87 @@ def test_candidate_without_approval_rejected_shared_reason(
     ).read_bytes() == state_bytes
 
 
+def test_corrupt_ledger_fails_closed_preserving_bytes(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    """C2: invalid history never becomes empty attempt bounds."""
+
+    repository, state_root, task_directory = (
+        _cli_fixture(tmp_path)
+    )
+    # A corrupt ledger that once proved development_attempt 2 for
+    # stage-001; the approved candidate's attempts sit below that
+    # intended bound and must not slip through as "no bounds".
+    ledger_path = (
+        task_directory / "verification-recovery.json"
+    )
+    ledger_path.write_text(
+        "{corrupt-ledger",
+        encoding="utf-8",
+    )
+    candidate = _candidate_file(
+        tmp_path,
+        _plan(),
+    )
+    state_bytes = (
+        task_directory / "autonomous-state.json"
+    ).read_bytes()
+    ledger_bytes = ledger_path.read_bytes()
+
+    exit_code = main(
+        [
+            "autonomous-recover-plan",
+            "--task-id",
+            "task-c1-cli",
+            "--state-root",
+            str(state_root),
+            "--plan-file",
+            str(candidate),
+            "--approve",
+        ]
+    )
+    assert exit_code == 2
+    assert "ledger is unreadable" in capsys.readouterr().err
+    # Byte-for-byte non-mutation: PLAN, state, ledger, and audit.
+    assert not autonomous_plan_path(repository).exists()
+    assert (
+        task_directory / "autonomous-state.json"
+    ).read_bytes() == state_bytes
+    assert ledger_path.read_bytes() == ledger_bytes
+    history = task_directory / "plan-recovery-history"
+    assert not history.exists() or not any(
+        path.name.endswith(".json")
+        for path in history.glob("*.json")
+        if not path.name.endswith(".journal.json")
+    )
+
+    # The service-level verdict carries the same typed rejection.
+    from long_agent_orchestrator.plan_recovery import (
+        evaluate_plan_recovery_sources,
+    )
+
+    admission = evaluate_plan_recovery_sources(
+        state=load_autonomous_state(task_directory),
+        task_directory=task_directory,
+        repository_path=repository,
+        candidate_path=candidate,
+        approve_candidate=True,
+    )
+    assert admission.admitted is None
+    assert admission.invalid_history is not None
+    with pytest.raises(PlanRecoveryError) as raised:
+        recover_plan(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+            candidate_path=candidate,
+            approve_candidate=True,
+        )
+    assert "ledger is unreadable" in str(raised.value)
+    assert not autonomous_plan_path(repository).exists()
+
+
 def test_invalid_candidate_rejected_before_authority_mutation(
     tmp_path: Path,
     capsys,

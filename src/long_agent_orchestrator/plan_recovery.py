@@ -387,12 +387,17 @@ class PlanRecoveryAdmission:
     carries every per-source rejection reason; ``candidate_required``
     marks that no mechanical source is immediately executable, so a
     human candidate with explicit approval is the only remaining
-    route.
+    route. ``invalid_history`` is the typed rejection raised by an
+    unreadable, schema-invalid, or integrity-contradictory recovery
+    ledger: with unprovable history nothing is admissible — not even
+    an approved candidate — and callers must fail closed without
+    mutating anything.
     """
 
     admitted: AdmittedRecoverySource | None
     source_failures: tuple[str, ...]
     candidate_required: bool
+    invalid_history: str | None = None
 
 
 def evaluate_plan_recovery_sources(
@@ -424,7 +429,17 @@ def evaluate_plan_recovery_sources(
     )
 
     provable_completed = state.completed_plan_stages
-    ledger_attempts = _ledger_attempt_lower_bounds(task_directory)
+    ledger_attempts, invalid_history = (
+        _ledger_attempt_lower_bounds(task_directory)
+    )
+    if invalid_history is not None:
+        # C2: invalid durable history fails closed for every source.
+        return PlanRecoveryAdmission(
+            admitted=None,
+            source_failures=(invalid_history,),
+            candidate_required=False,
+            invalid_history=invalid_history,
+        )
     failures: list[str] = []
 
     def _admit_mechanical(
@@ -604,17 +619,37 @@ def _record_id(
 
 def _ledger_attempt_lower_bounds(
     task_directory: Path,
-) -> dict[str, int]:
-    """Attempt lower bounds provable from the recovery ledger."""
+) -> tuple[dict[str, int], str | None]:
+    """Attempt lower bounds provable from the recovery ledger.
+
+    C2 of the second post-review correction: a genuinely absent
+    ledger yields empty bounds with no complaint, while an
+    unreadable, schema-invalid, or integrity-contradictory ledger
+    yields a typed rejection instead — invalid durable history must
+    never silently become an empty attempt lower bound.
+    """
 
     from long_agent_orchestrator.verification_recovery import (
+        VerificationRecoveryError,
+        VerificationRecoveryNotFoundError,
         load_verification_recovery_document,
     )
 
     try:
         ledger = load_verification_recovery_document(task_directory)
-    except Exception:
-        return {}
+    except VerificationRecoveryNotFoundError:
+        return {}, None
+    except VerificationRecoveryError as exc:
+        return {}, (
+            "the attempt/replay ledger is unreadable or "
+            f"integrity-invalid, so provable history cannot be "
+            f"established: {exc}"
+        )
+    except OSError as exc:
+        return {}, (
+            "the attempt/replay ledger is unreadable, so provable "
+            f"history cannot be established: {exc}"
+        )
     bounds: dict[str, int] = {}
     for episode in ledger.episodes:
         stage_id = episode.identity.stage_id
@@ -623,7 +658,7 @@ def _ledger_attempt_lower_bounds(
             bounds.get(stage_id, 0),
             attempt,
         )
-    return bounds
+    return bounds, None
 
 
 def _adopt_ledger_attempt_bounds(
@@ -824,6 +859,12 @@ def recover_plan(
         candidate_path=candidate_path,
         approve_candidate=approve_candidate,
     )
+
+    if admission.invalid_history is not None:
+        # C2: invalid durable history fails closed BEFORE any write —
+        # no choice artifact, no audit record, no PLAN/state/ledger
+        # mutation. The bytes stay exactly as they are.
+        raise PlanRecoveryError(admission.invalid_history)
 
     if admission.admitted is None:
         if candidate_path is not None and approve_candidate:
