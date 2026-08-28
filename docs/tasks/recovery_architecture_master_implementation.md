@@ -139,3 +139,42 @@ schema: typed decision requests pass the frozen gate and receive the
 normalized wait, while legacy requests keep their grandfathered behavior.
 Generic Requirement Authorization application remains blocked pending ruling
 D3.
+
+**Addendum (2026-08-28) — Recovery Reachability R0–R6 (implemented and
+validated).** The recovery-reachability plan
+(`docs/tasks/recovery_reachability_r0_r6_implementation_plan.md`) closed the
+gap between failure classification and executable recovery. Status per the
+frozen implemented/validated/designed/planned vocabulary:
+
+- **implemented + validated** — Controller-owned recovery-action registry
+  (`recovery_action_registry.py`) with the frozen terminal-producer
+  inventory (28 rows; a conformance test scans production modules for
+  `blocked` writers) and the pure `project_recovery_actions` eligibility
+  projection; canonical no-execution verification-definition admission at
+  every PLAN-authority seam plus the two-phase human-approved
+  `autonomous-revise-verification` repair (resume at verification, never
+  Development); `autonomous-repair-verification-recovery` mechanical
+  reconstruction (six evidence-derived cases, structured human choice for
+  contradictions); `autonomous-reconcile-plan-state` /
+  `autonomous-recover-plan` (field-level authority from immutable revision
+  history, snapshot/prior-revision/approved-candidate recovery,
+  blocked-graph diagnosis with cause routing);
+  `autonomous-repair-requirement-authority` (pointer rebuild/rollback/new
+  revision from validated frozen evidence, damaged authority preserved);
+  provenance-aware `development_blocked` advertisement (the exhausted-stage
+  revision is advertised only on typed proof of an exactly-exhausted
+  current stage) and status text/JSON rendering of admissible actions with
+  dispositions and ineligibility reasons; the seven-fixture deterministic
+  fault lab plus the six named regression paths.
+- **designed (not implemented)** — none of this work introduces a new
+  taxonomy or a second verification policy; the seven-class vocabulary,
+  six-route registry, budgets, attempts, replay identity, and legacy
+  loading are unchanged.
+- **planned** — nothing from this plan remains open; the external/terminal
+  dispositions (environment repair, protocol-artifact repair, the reserved
+  `human_decision_required` reason, contradictory-evidence choices) are
+  declared boundaries, not pending work.
+
+No timeout, model output, classification label, or operator prose gained
+authority; every repair is a mechanical projection of durable evidence
+preceded by an immutable audit record.
