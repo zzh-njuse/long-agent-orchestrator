@@ -645,6 +645,18 @@ def _save_execution_journal(
     executed_actions: tuple[str, ...],
     verification_status: str | None,
 ) -> dict[str, object]:
+    """Persist the durable phase marker atomically (C4).
+
+    The shared ``atomic_write_json`` primitive (fsync +
+    ``os.replace``) guarantees a crash before the replace leaves the
+    prior valid phase and a crash after it exposes the new one; a
+    torn or truncated journal is never an outcome of this writer.
+    """
+
+    from long_agent_orchestrator.runtime_json import (
+        atomic_write_json,
+    )
+
     payload: dict[str, object] = {
         "phase": phase,
         "executed_actions": list(executed_actions),
@@ -652,12 +664,7 @@ def _save_execution_journal(
         "updated_at": _utc_now_iso(),
     }
     target = _execution_journal_path(task_directory, repair_id)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2)
-        + "\n",
-        encoding="utf-8",
-    )
+    atomic_write_json(target, payload)
     return payload
 
 

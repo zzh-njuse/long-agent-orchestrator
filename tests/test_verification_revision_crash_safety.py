@@ -681,3 +681,199 @@ def test_journal_binding_mismatch_fails_closed(
         _converge(
             repository, task_directory, proposal.proposal_id
         )
+
+
+# ── C4: atomic journal replacement ────────────────────────────────
+
+
+def _journal_crash_wrapper(
+    monkeypatch,
+    journal_name: str,
+    *,
+    crash_call: int,
+    before_replace: bool,
+) -> None:
+    """Crash around the atomic replace of one journal write.
+
+    ``before_replace`` raises after the temp file is written but
+    before ``os.replace`` runs (the prior phase survives); otherwise
+    the replace happens first and the crash exposes the new phase.
+    Only writes targeting the named journal are counted, so other
+    atomic writes in the same transaction are untouched.
+    """
+
+    import long_agent_orchestrator.runtime_json as rj
+
+    real = rj.atomic_write_json
+    calls = {"n": 0}
+
+    def wrapper(path, payload):
+        if Path(path).name != journal_name:
+            return real(path, payload)
+        calls["n"] += 1
+        if calls["n"] == crash_call and before_replace:
+            raise _Crash("injected before replace")
+        result = real(path, payload)
+        if calls["n"] == crash_call and not before_replace:
+            raise _Crash("injected after replace")
+        return result
+
+    monkeypatch.setattr(
+        rj,
+        "atomic_write_json",
+        wrapper,
+    )
+
+
+def test_journal_initial_write_crash_before_replace(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """No journal exists yet; replay starts the transaction fresh."""
+
+    repository, task_directory, state = _write_fixture(
+        tmp_path, "journal-initial-before"
+    )
+    proposal = _make_proposal(repository, task_directory, state)
+    journal_name = f"{proposal.proposal_id}.json"
+
+    _journal_crash_wrapper(
+        monkeypatch,
+        journal_name,
+        crash_call=1,
+        before_replace=True,
+    )
+    with pytest.raises(_Crash):
+        apply_verification_revision(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+            proposal_id=proposal.proposal_id,
+        )
+    journal = load_verification_revision_transaction(
+        task_directory,
+        proposal.proposal_id,
+    )
+    assert journal is None
+
+    monkeypatch.undo()
+    result = _converge(
+        repository, task_directory, proposal.proposal_id
+    )
+    _assert_converged(repository, task_directory, result)
+    assert result.verification_status == "passed"
+
+
+def test_journal_later_phase_crash_before_replace(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The prior phase survives; the durable result binds on replay."""
+
+    repository, task_directory, state = _write_fixture(
+        tmp_path, "journal-later-before"
+    )
+    proposal = _make_proposal(repository, task_directory, state)
+
+    # The result file becomes durable, then the process dies before
+    # the journal advance past verification_started.
+    real_save = vr.save_verification_result
+
+    def crashing_save(task_dir, result):
+        real_save(task_dir, result)
+        raise _Crash("injected after result save")
+
+    monkeypatch.setattr(
+        vr,
+        "save_verification_result",
+        crashing_save,
+    )
+    with pytest.raises(_Crash):
+        apply_verification_revision(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+            proposal_id=proposal.proposal_id,
+        )
+    monkeypatch.undo()
+
+    journal = load_verification_revision_transaction(
+        task_directory,
+        proposal.proposal_id,
+    )
+    assert journal is not None
+    assert journal.phase == "verification_started"
+
+    # The durable result is bound without executing the provider
+    # command again, and the transaction converges.
+    runs: list[int] = []
+    real_run = vr.run_verification_commands
+
+    def counting_run(**kwargs):
+        runs.append(1)
+        return real_run(**kwargs)
+
+    monkeypatch.setattr(
+        vr, "run_verification_commands", counting_run
+    )
+    result = _converge(
+        repository, task_directory, proposal.proposal_id
+    )
+    assert runs == []
+    _assert_converged(repository, task_directory, result)
+
+
+def test_journal_later_phase_crash_after_replace(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The new phase is exposed; replay continues from it."""
+
+    repository, task_directory, state = _write_fixture(
+        tmp_path, "journal-later-after"
+    )
+    proposal = _make_proposal(repository, task_directory, state)
+    journal_name = f"{proposal.proposal_id}.json"
+
+    _journal_crash_wrapper(
+        monkeypatch,
+        journal_name,
+        crash_call=3,
+        before_replace=False,
+    )
+    with pytest.raises(_Crash):
+        apply_verification_revision(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+            proposal_id=proposal.proposal_id,
+        )
+    monkeypatch.undo()
+
+    journal = load_verification_revision_transaction(
+        task_directory,
+        proposal.proposal_id,
+    )
+    assert journal is not None
+    assert journal.phase in {
+        "boundary_cleared",
+        "verification_started",
+        "result_persisted",
+    }
+
+    runs: list[int] = []
+    real_run = vr.run_verification_commands
+
+    def counting_run(**kwargs):
+        runs.append(1)
+        return real_run(**kwargs)
+
+    monkeypatch.setattr(
+        vr, "run_verification_commands", counting_run
+    )
+    result = _converge(
+        repository, task_directory, proposal.proposal_id
+    )
+    # No more than the permitted at-least-once retry; the durable
+    # result binds and progress is applied once.
+    assert len(runs) <= 1
+    _assert_converged(repository, task_directory, result)
+    plan_final = load_autonomous_plan(repository)
+    assert plan_final.stages[0].attempts == 1

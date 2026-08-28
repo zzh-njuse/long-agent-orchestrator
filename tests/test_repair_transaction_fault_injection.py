@@ -1470,3 +1470,363 @@ def test_recover_plan_rejects_choice_after_mutation_shape() -> None:
     choice_index = source.index("choice_required=True")
     save_index = source.index("save_autonomous_plan")
     assert choice_index < save_index
+
+
+# ── C4: atomic journal replacement for R2/R3/R4 ───────────────────
+
+
+def _atomic_journal_crash(
+    monkeypatch,
+    *,
+    crash_call: int,
+    before_replace: bool,
+) -> None:
+    """Crash around the atomic replace of a transaction journal.
+
+    Only ``*.journal.json`` writes are counted. ``before_replace``
+    raises after the temp file is written but before ``os.replace``
+    runs (the prior valid phase survives); otherwise the replace
+    happens first and the crash exposes the new valid phase.
+    """
+
+    import long_agent_orchestrator.runtime_json as rj
+
+    real = rj.atomic_write_json
+    calls = {"n": 0}
+
+    def wrapper(path, payload):
+        if not str(path).endswith(".journal.json"):
+            return real(path, payload)
+        calls["n"] += 1
+        if calls["n"] == crash_call and before_replace:
+            raise _Crash("injected before replace")
+        result = real(path, payload)
+        if calls["n"] == crash_call and not before_replace:
+            raise _Crash("injected after replace")
+        return result
+
+    monkeypatch.setattr(
+        rj,
+        "atomic_write_json",
+        wrapper,
+    )
+
+
+def _stale_episode_fixture(
+    tmp_path: Path,
+    name: str,
+) -> tuple[Path, Path]:
+    """An escalated task pointing at a stale recovery episode."""
+
+    repository, task_directory = _r2_fixture(
+        tmp_path, name
+    )
+    from long_agent_orchestrator.stage_result import (
+        StageResultDocument,
+        VerificationResult,
+        save_stage_result,
+    )
+    from long_agent_orchestrator.verification import (
+        VerificationCommandResult,
+        VerificationRunResult,
+    )
+    from long_agent_orchestrator.verification_recovery import (
+        build_verification_recovery_identity,
+        create_verification_recovery_episode,
+    )
+
+    save_stage_result(
+        repository,
+        StageResultDocument(
+            schema_version=1,
+            stage_number=1,
+            outcome="stage_complete",
+            summary="Development completed.",
+            verification=VerificationResult(
+                passed=True,
+                commands=[GOOD_COMMAND],
+            ),
+            human_request=None,
+        ),
+    )
+    transient = VerificationRunResult(
+        schema_version=1,
+        stage_id="stage-001",
+        repository_path=str(repository),
+        started_at="2026-08-28T00:00:00+00:00",
+        completed_at="2026-08-28T00:00:01+00:00",
+        status="setup_error",
+        passed=False,
+        failure_cause="transient_launcher_error",
+        launcher_errno=errno.EAGAIN,
+        commands=(
+            VerificationCommandResult(
+                command=GOOD_COMMAND,
+                executed_command=GOOD_COMMAND,
+                status="setup_error",
+                exit_code=127,
+                stdout="",
+                stderr="launcher busy",
+                duration_seconds=0.05,
+                failure_cause="transient_launcher_error",
+                launcher_errno=errno.EAGAIN,
+            ),
+        ),
+    )
+    identity = build_verification_recovery_identity(
+        task_id=TASK_ID,
+        plan_revision=1,
+        stage_id="stage-001",
+        development_attempt=1,
+        commands=[GOOD_COMMAND],
+        source_result=transient,
+    )
+    episode = create_verification_recovery_episode(
+        task_directory=task_directory,
+        identity=identity,
+        source_result=transient,
+        commands=[GOOD_COMMAND],
+        stage_result_kind="stage_complete",
+    )
+    plan = _plan()
+    plan.revision = 2
+    save_autonomous_plan(repository, plan)
+    state = load_autonomous_state(task_directory)
+    state.plan_revision = 2
+    state.verification_recovery_episode_id = (
+        episode.episode_id
+    )
+    save_autonomous_state(state, task_directory)
+    return repository, task_directory
+
+
+def test_r2_journal_advance_crash_after_replace(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R2: the new phase is exposed; replay applies, never re-runs."""
+
+    repository, task_directory = _stale_episode_fixture(
+        tmp_path, "journal-stale"
+    )
+
+    executions = 0
+    real_run = vrr.run_verification_commands
+
+    def counting_run(**kwargs):
+        nonlocal executions
+        executions += 1
+        return real_run(**kwargs)
+
+    monkeypatch.setattr(
+        vrr, "run_verification_commands", counting_run
+    )
+    # Journal writes: 1 = intent, 2 = verification_persisted.
+    _atomic_journal_crash(
+        monkeypatch,
+        crash_call=2,
+        before_replace=False,
+    )
+    with pytest.raises(_Crash):
+        repair_verification_recovery_state(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+        )
+    monkeypatch.undo()
+
+    journal_path = next(
+        (
+            task_directory
+            / "verification-recovery-repairs"
+        ).glob("*.journal.json")
+    )
+    assert json.loads(
+        journal_path.read_text(encoding="utf-8")
+    )["phase"] == ("verification_persisted")
+
+    result = repair_verification_recovery_state(
+        state=load_autonomous_state(task_directory),
+        task_directory=task_directory,
+        repository_path=repository,
+    )
+    assert result.choice_required is False
+    # The durable result is applied without a second provider
+    # execution beyond the permitted at-least-once retry.
+    assert executions == 1
+    plan_after = load_autonomous_plan(repository)
+    assert plan_after.stages[0].status == "completed"
+    persisted = load_autonomous_state(task_directory)
+    assert persisted.status == "paused"
+    assert len(
+        load_verification_recovery_repair_records(
+            task_directory
+        )
+    ) == 1
+
+
+def test_reconcile_journal_intent_crash_after_replace(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R3: the initial intent phase is exposed; replay converges."""
+
+    repository, task_directory = (
+        _reconcile_restore_fixture(tmp_path)
+    )
+
+    _atomic_journal_crash(
+        monkeypatch,
+        crash_call=1,
+        before_replace=False,
+    )
+    with pytest.raises(_Crash):
+        reconcile_plan_state(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+        )
+    monkeypatch.undo()
+
+    journal_files = [
+        path
+        for path in (
+            task_directory / "plan-recovery-history"
+        ).glob("*.journal.json")
+    ]
+    assert len(journal_files) == 1
+    assert json.loads(
+        journal_files[0].read_text(encoding="utf-8")
+    )["phase"] == ("intent")
+
+    result = reconcile_plan_state(
+        state=load_autonomous_state(task_directory),
+        task_directory=task_directory,
+        repository_path=repository,
+    )
+    assert result.choice_required is False
+    records = [
+        path
+        for path in (
+            task_directory / "plan-recovery-history"
+        ).glob("*.json")
+        if not path.name.endswith(".journal.json")
+    ]
+    assert len(records) == 1
+    persisted = load_autonomous_state(task_directory)
+    assert persisted.status == "paused"
+    assert persisted.completed_plan_stages == 1
+    assert json.loads(
+        journal_files[0].read_text(encoding="utf-8")
+    )["phase"] == ("converged")
+
+
+def test_reconcile_journal_phase_crash_before_replace(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R3: the prior valid phase survives a torn replace window."""
+
+    repository, task_directory = (
+        _reconcile_restore_fixture(tmp_path)
+    )
+
+    # Journal writes: 1 = intent, 2 = plan-restored. The PLAN write
+    # already happened when the journal advance dies before the
+    # replace, so the journal still shows the valid prior phase.
+    _atomic_journal_crash(
+        monkeypatch,
+        crash_call=2,
+        before_replace=True,
+    )
+    with pytest.raises(_Crash):
+        reconcile_plan_state(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+        )
+    monkeypatch.undo()
+
+    journal_files = [
+        path
+        for path in (
+            task_directory / "plan-recovery-history"
+        ).glob("*.journal.json")
+    ]
+    assert len(journal_files) == 1
+    assert json.loads(
+        journal_files[0].read_text(encoding="utf-8")
+    )["phase"] == ("intent")
+    assert (
+        load_autonomous_plan(repository).revision == 2
+    )
+
+    result = reconcile_plan_state(
+        state=load_autonomous_state(task_directory),
+        task_directory=task_directory,
+        repository_path=repository,
+    )
+    assert result.choice_required is False
+    records = [
+        path
+        for path in (
+            task_directory / "plan-recovery-history"
+        ).glob("*.json")
+        if not path.name.endswith(".journal.json")
+    ]
+    assert len(records) == 1
+    persisted = load_autonomous_state(task_directory)
+    assert persisted.status == "paused"
+    assert persisted.plan_revision == 2
+
+
+def test_r4_journal_activated_crash_before_replace(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R4: the prior phase survives; the resume door converges."""
+
+    repository, task_directory = _r4_fixture(tmp_path)
+
+    # Journal writes: 1 = intent, 2 = activated, 3 = converged. The
+    # pointer activation is durable when the journal advance to
+    # "activated" dies before the replace.
+    _atomic_journal_crash(
+        monkeypatch,
+        crash_call=2,
+        before_replace=True,
+    )
+    with pytest.raises(_Crash):
+        repair_requirement_authority(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+            target_revision="REQREV-000001",
+        )
+    monkeypatch.undo()
+
+    journal_files = [
+        path
+        for path in (
+            task_directory
+            / "requirement-authority-repair-history"
+        ).glob("*.journal.json")
+    ]
+    assert len(journal_files) == 1
+    assert json.loads(
+        journal_files[0].read_text(encoding="utf-8")
+    )["phase"] == ("intent")
+
+    result = repair_requirement_authority(
+        state=load_autonomous_state(task_directory),
+        task_directory=task_directory,
+        repository_path=repository,
+        target_revision="REQREV-000001",
+    )
+    assert result.record.action == "pointer_rebuilt"
+    assert len(
+        load_requirement_authority_repair_records(
+            task_directory
+        )
+    ) == 1
+    assert json.loads(
+        journal_files[0].read_text(encoding="utf-8")
+    )["phase"] == ("converged")
+    persisted = load_autonomous_state(task_directory)
+    assert persisted.status == "paused"

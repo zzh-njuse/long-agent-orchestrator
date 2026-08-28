@@ -416,30 +416,31 @@ def _save_journal(
     transaction: it carries the durable phase frontier (intent,
     revision_created, activated, converged) and, for the
     new-revision mode, the revision id that the immutable intent
-    record cannot know before the freeze.
+    record cannot know before the freeze. The replacement goes
+    through the shared ``atomic_write_json`` primitive (fsync +
+    ``os.replace``, C4), so a crash before the replace leaves the
+    prior valid phase and a crash after it exposes the new one.
     """
+
+    from long_agent_orchestrator.runtime_json import (
+        atomic_write_json,
+    )
 
     target = (
         task_directory
         / _REPAIR_DIRECTORY
         / f"{record_id}.journal.json"
     )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(
-            {
-                "phase": phase,
-                "compatibility_facts": list(
-                    compatibility_facts
-                ),
-                "revision_id": revision_id,
-                "updated_at": _utc_now_iso(),
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    atomic_write_json(
+        target,
+        {
+            "phase": phase,
+            "compatibility_facts": list(
+                compatibility_facts
+            ),
+            "revision_id": revision_id,
+            "updated_at": _utc_now_iso(),
+        },
     )
 
 

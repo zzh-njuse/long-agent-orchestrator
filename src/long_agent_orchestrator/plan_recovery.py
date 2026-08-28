@@ -208,24 +208,28 @@ def _advance_transaction_journal(
     record_id: str,
     phase: str,
 ) -> None:
-    """Persist the durable phase marker after each write boundary."""
+    """Persist the durable phase marker after each write boundary.
+
+    C4 of the second post-review correction: the replacement goes
+    through the shared ``atomic_write_json`` primitive (fsync +
+    ``os.replace``), so a crash before the replace leaves the prior
+    valid phase and a crash after it exposes the new one.
+    """
+
+    from long_agent_orchestrator.runtime_json import (
+        atomic_write_json,
+    )
 
     target = _transaction_journal_path(
         task_directory,
         record_id,
     )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(
-            {
-                "phase": phase,
-                "updated_at": _utc_now_iso(),
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    atomic_write_json(
+        target,
+        {
+            "phase": phase,
+            "updated_at": _utc_now_iso(),
+        },
     )
 
 

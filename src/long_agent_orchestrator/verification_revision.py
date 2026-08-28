@@ -929,21 +929,26 @@ def save_verification_revision_transaction(
     task_directory: Path,
     transaction: VerificationRevisionTransaction,
 ) -> VerificationRevisionTransaction:
-    """Atomically persist the journal (mutable by design)."""
+    """Atomically persist the journal (mutable by design).
+
+    C4 of the second post-review correction: the phase replacement
+    goes through the shared ``atomic_write_json`` primitive
+    (fsync + ``os.replace``), so a crash before the replace leaves
+    the prior valid phase and a crash after it exposes the new one —
+    a torn/truncated journal is never an outcome of this writer.
+    """
+
+    from long_agent_orchestrator.runtime_json import (
+        atomic_write_json,
+    )
 
     target = _transaction_path(
         task_directory,
         transaction.proposal_id,
     )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(
-            transaction.model_dump(mode="json"),
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    atomic_write_json(
+        target,
+        transaction.model_dump(mode="json"),
     )
     return transaction
 
