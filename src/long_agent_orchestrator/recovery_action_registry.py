@@ -275,7 +275,7 @@ RECOVERY_ACTION_CONTRACTS: dict[
         replay_identity="reconciliation audit record",
         audit_artifact="plan reconciliation audit record",
         entry_point="autonomous-reconcile-plan-state",
-        available=False,
+        available=True,
         introduced_by="R3",
     ),
     "recover-plan": RecoveryActionContract(
@@ -294,7 +294,7 @@ RECOVERY_ACTION_CONTRACTS: dict[
         replay_identity="recovery audit record",
         audit_artifact="plan recovery audit record",
         entry_point="autonomous-recover-plan",
-        available=False,
+        available=True,
         introduced_by="R3",
     ),
     "repair-requirement-authority": RecoveryActionContract(

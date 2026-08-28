@@ -193,6 +193,11 @@ from long_agent_orchestrator.phase_b_final_verdict_service import (
 from long_agent_orchestrator.phase_b_orchestration_service import (
     PhaseBOrchestrationService,
 )
+from long_agent_orchestrator.plan_recovery import (
+    reconcile_plan_state,
+    recover_plan,
+    resolve_blocked_graph,
+)
 from long_agent_orchestrator.plan_revision_resolution import (
     apply_plan_revision_resolution,
     prepare_plan_revision_recovery_state,
@@ -5525,6 +5530,139 @@ def _run_autonomous_repair_verification_recovery(
         )
 
 
+def _run_plan_recovery_command(
+    arguments: argparse.Namespace,
+    *,
+    mode: str,
+) -> int:
+    """Shared driver for the R3 PLAN recovery commands."""
+
+    task_id = str(arguments.task_id).strip()
+    if not task_id:
+        raise ValueError("--task-id must not be blank")
+
+    state_root = (
+        Path(arguments.state_root).expanduser().resolve()
+    )
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            "Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        existing = load_autonomous_state(
+            task_directory
+        )
+
+        if existing is None:
+            raise ValueError(
+                "Autonomous task does not exist: "
+                f"{task_id}"
+            )
+
+        repository_path = (
+            Path(
+                existing.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        if mode == "recover-plan":
+            result = recover_plan(
+                state=existing,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                candidate_path=(
+                    None
+                    if arguments.plan_file is None
+                    else Path(
+                        arguments.plan_file
+                    ).expanduser().resolve()
+                ),
+                approve_candidate=bool(
+                    arguments.approve
+                ),
+            )
+        elif mode == "reconcile-plan-state":
+            result = reconcile_plan_state(
+                state=existing,
+                task_directory=task_directory,
+                repository_path=repository_path,
+            )
+        else:
+            result = resolve_blocked_graph(
+                state=existing,
+                task_directory=task_directory,
+                repository_path=repository_path,
+            )
+
+        if arguments.json_output:
+            print(
+                json.dumps(
+                    {
+                        "recovery": f"plan_{mode.replace('-', '_')}",
+                        "operation": (
+                            result.record.operation
+                        ),
+                        "outcome": result.record.outcome,
+                        "authority_facts": list(
+                            result.record.authority_facts
+                        ),
+                        "choice_required": (
+                            result.choice_required
+                        ),
+                        "status": existing.status,
+                        "detail": result.detail,
+                    }
+                )
+            )
+        else:
+            print(
+                f"{mode}: {result.record.outcome} — "
+                f"{result.detail}"
+            )
+            if result.choice_required:
+                print(
+                    "A structured human choice is required; see "
+                    "plan-recovery-choice-request.json."
+                )
+            else:
+                print(
+                    "Run autonomous-resume to continue the task."
+                )
+
+        _print_autonomous_outcome(
+            existing,
+            json_output=(
+                arguments.json_output
+            ),
+            task_directory=task_directory,
+        )
+        return _autonomous_exit_code(
+            existing
+        )
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
+
 def _run_autonomous_status(
     arguments: argparse.Namespace,
 ) -> int:
@@ -7078,6 +7216,64 @@ def build_parser() -> argparse.ArgumentParser:
         autonomous_repair_verification_recovery_parser
     )
 
+    reconcile_plan_parser = commands.add_parser(
+        "autonomous-reconcile-plan-state",
+        help=(
+            "Reconcile valid PLAN/state mirrors that disagree, "
+            "deriving authority field-by-field from durable evidence"
+        ),
+        description=(
+            "Reconcile a valid PLAN.json and autonomous-state.json "
+            "that disagree: the immutable plan-revision history owns "
+            "the document, the PLAN owns progress mirrors, the "
+            "attempt/replay ledger owns attempt lower bounds, and "
+            "Controller routing rules own continuation facts. "
+            "Conflicting credible histories fail closed to a "
+            "structured human choice."
+        ),
+    )
+    _add_lookup_arguments(reconcile_plan_parser)
+
+    recover_plan_parser = commands.add_parser(
+        "autonomous-recover-plan",
+        help=(
+            "Recover a missing, unparsable, or schema-invalid PLAN "
+            "from validated durable sources"
+        ),
+        description=(
+            "Recover the authoritative PLAN.json in preference "
+            "order: the validated pre-call runtime snapshot, the "
+            "newest validated immutable prior revision (plan "
+            "revision audit or repair application intent), or a "
+            "bounded human-approved complete candidate supplied via "
+            "--plan-file and applied only with --approve. The "
+            "recovered document preserves its source's runtime "
+            "history; state mirrors are re-derived mechanically. "
+            "With no mechanical source, a structured human choice "
+            "is required. The command also resolves a blocked "
+            "graph diagnosis when the PLAN is valid but has no "
+            "ready stage."
+        ),
+    )
+    _add_lookup_arguments(recover_plan_parser)
+    recover_plan_parser.add_argument(
+        "--plan-file",
+        default=None,
+        help=(
+            "Path to a complete candidate PLAN.json document "
+            "(strict schema; task_id must match)"
+        ),
+    )
+    recover_plan_parser.add_argument(
+        "--approve",
+        action="store_true",
+        default=False,
+        help=(
+            "Explicitly approve applying the human-supplied "
+            "candidate when no mechanical recovery source exists"
+        ),
+    )
+
     autonomous_graph_status_parser = commands.add_parser(
         "autonomous-graph-status",
         help=(
@@ -7227,6 +7423,21 @@ def main(
                 _run_autonomous_repair_verification_recovery(
                     arguments
                 )
+            )
+
+        if (
+            arguments.command
+            == "autonomous-reconcile-plan-state"
+        ):
+            return _run_plan_recovery_command(
+                arguments,
+                mode="reconcile-plan-state",
+            )
+
+        if arguments.command == "autonomous-recover-plan":
+            return _run_plan_recovery_command(
+                arguments,
+                mode="recover-plan",
             )
 
         if arguments.command == "autonomous-status":
