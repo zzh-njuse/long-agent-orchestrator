@@ -564,13 +564,25 @@ def test_crash_after_result_before_progress(
     monkeypatch.setattr(
         vr, "apply_plan_progress", crashing_progress
     )
-    with pytest.raises(_Crash):
+    # The thrown application surfaces as the resumable transaction
+    # error; the journal stays at result_persisted (never a false
+    # progress_applied/converged claim).
+    with pytest.raises(
+        VerificationRevisionApplyError,
+        match="stays resumable at result_persisted",
+    ):
         apply_verification_revision(
             state=load_autonomous_state(task_directory),
             task_directory=task_directory,
             repository_path=repository,
             proposal_id=proposal.proposal_id,
         )
+    journal = load_verification_revision_transaction(
+        task_directory,
+        proposal.proposal_id,
+    )
+    assert journal is not None
+    assert journal.phase == "result_persisted"
 
     def durable_run(**kwargs):
         runs.append(1)

@@ -630,3 +630,140 @@ def test_gate_rejects_unrelated_state(tmp_path: Path) -> None:
     assert not verification_result_path(
         task_directory
     ).exists()
+
+
+def test_stale_episode_progress_applies_on_lifetime_plan(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Shared incident fix: a 45-stage lifetime PLAN converges.
+
+    Without the pinned runtime source, the missing snapshot would
+    classify this recovery-path progress application as a first-call
+    bootstrap and reject the document against the bootstrap-only
+    stage bound, leaving the repair falsely converged.
+    """
+
+    repository = tmp_path / "repo-lifetime"
+    repository.mkdir()
+    task_directory = tmp_path / "task-lifetime"
+    task_directory.mkdir()
+
+    stages = []
+    for index in range(1, 46):
+        stage_id = f"stage-{index:03d}"
+        if index < 42:
+            payload = {
+                "stage_id": stage_id,
+                "title": f"Stage {index}",
+                "objective": "Do the work.",
+                "dependencies": [],
+                "acceptance_criteria": ["Checks."],
+                "verification_commands": [GOOD_COMMAND],
+                "status": "completed",
+                "attempts": 1 + (index % 3),
+                "completed_stage_number": index,
+            }
+        elif index == 42:
+            payload = {
+                "stage_id": stage_id,
+                "title": "Stage 42",
+                "objective": "Do the work.",
+                "dependencies": [],
+                "acceptance_criteria": ["Checks."],
+                "verification_commands": [GOOD_COMMAND],
+                "status": "in_progress",
+                "attempts": 2,
+            }
+        else:
+            payload = {
+                "stage_id": stage_id,
+                "title": f"Stage {index}",
+                "objective": "Do the work.",
+                "dependencies": ["stage-042"],
+                "acceptance_criteria": ["Checks."],
+                "verification_commands": [GOOD_COMMAND],
+                "status": "pending",
+                "attempts": 0,
+            }
+        stages.append(
+            AutonomousPlanStage.model_validate(payload)
+        )
+    plan = AutonomousPlanDocument(
+        task_id=TASK_ID,
+        objective="Lifetime fixture",
+        revision=2,
+        stages=stages,
+    )
+    save_autonomous_plan(repository, plan)
+    save_stage_result(
+        repository,
+        StageResultDocument(
+            schema_version=1,
+            stage_number=42,
+            outcome="stage_complete",
+            summary="Development completed.",
+            verification=VerificationResult(
+                passed=True,
+                commands=[GOOD_COMMAND],
+            ),
+            human_request=None,
+        ),
+    )
+    stale_episode_id = _create_episode(
+        task_directory,
+        repository,
+        plan_revision=1,
+        command=GOOD_COMMAND,
+    )
+
+    state = AutonomousState.model_validate(
+        {
+            "task_id": TASK_ID,
+            "repository_path": str(repository),
+            "task_description": "d",
+            "base_commit": "abc123",
+            "status": "paused",
+            "plan_required": True,
+            "plan_revision": 2,
+            "plan_stage_count": 45,
+            "completed_plan_stages": 41,
+            "current_plan_stage_id": "stage-042",
+            "stage_count": 42,
+        }
+    )
+    state = _escalated(state, episode_id=stale_episode_id)
+
+    import long_agent_orchestrator.autonomous_plan_runtime as apr
+
+    def forbidden(plan_arg):
+        raise AssertionError(
+            "bootstrap normalization must never run for a "
+            "revised lifetime PLAN"
+        )
+
+    monkeypatch.setattr(
+        apr,
+        "normalize_bootstrap_plan",
+        forbidden,
+    )
+
+    repair = repair_verification_recovery_state(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository,
+    )
+    assert repair.choice_required is False
+    assert repair.record.diagnosis == (
+        "stale_or_orphaned_episode"
+    )
+    plan_after = load_autonomous_plan(repository)
+    assert len(plan_after.stages) == 45
+    assert plan_after.stages[41].status == "completed"
+    for index in range(41):
+        assert (
+            plan_after.stages[index].attempts
+            == 1 + ((index + 1) % 3)
+        )
+    persisted = load_autonomous_state(task_directory)
+    assert persisted.completed_plan_stages == 42
+    assert persisted.plan_revision == 2

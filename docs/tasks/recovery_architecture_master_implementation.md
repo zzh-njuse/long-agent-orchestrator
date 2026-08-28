@@ -221,3 +221,35 @@ evidence correction tightened the journal crash injection to the
 filtered transaction injection; the ledger claims only the windows actually
 tested). Final gates: 2889 tests, Ruff clean, mypy 165 source files clean,
 `git diff --check d361ee9..HEAD` clean, status clean.
+
+**Addendum (2026-08-28, final) — reproduced VREV progress-source defect,
+corrected.** Real evidence after `fd4d001`: a VREV transaction at base
+revision 14 produced the authoritative revision-15 PLAN with 45 stages,
+every replacement verification command passed, and the journal claimed
+`converged` — yet stage-042 stayed `in_progress` and the state mirrors
+stayed at revision 14 / 41 completed with
+`bootstrap PLAN must not exceed 30 stages, got 45`. Root cause:
+`verification_revision` cleared the obsolete runtime snapshot before
+`apply_plan_progress`, which classifies every missing snapshot as a
+first-call bootstrap and ran the human-revised lifetime PLAN through
+`normalize_bootstrap_plan` (bootstrap-only bound), then journaled
+`progress_applied`/`converged` without proving progress. Corrections:
+the revised PLAN is pinned as the authoritative runtime source
+(fresh snapshot after the obsolete one is cleared, re-pinned idempotently
+on every replay) before any durable continuation; `progress_applied`/
+`converged` are journaled only after progress is proven (bound stage
+completed plus synchronized revision/completed/current mirrors), and a
+downgrading, escalating, no-op, or throwing application leaves the
+journal resumable at `result_persisted` and surfaces
+`VerificationRevisionApplyError`; the false-converged legacy shape heals
+on replay (the unhealed-transaction probe keeps the action executable —
+a converged marker alone never suppresses the progress proof) and the
+heal clears only that transaction's own stale marker; the same
+missing-snapshot pin was applied to the demonstrated shared callers (R2
+reconstruction progress and the R3 blocked-graph completion
+application). `MAX_BOOTSTRAP_PLAN_STAGES` is unchanged. Replay for an
+existing unhealed proposal:
+`long-agent autonomous-revise-verification --task-id <id> --approve
+--proposal-id <VREV-id>`. Post-fix gates: 2894 tests, Ruff clean,
+mypy 165 source files clean, `git diff --check fd4d001..HEAD` clean,
+status clean.

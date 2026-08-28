@@ -796,10 +796,26 @@ def _apply_progress_from_stage_result(
         if stage_document.outcome == "task_complete"
         else STAGE_COMPLETE_RESULT
     )
+    from long_agent_orchestrator.autonomous_plan import (
+        save_plan_runtime_snapshot,
+    )
     from long_agent_orchestrator.autonomous_plan_runtime import (
         apply_plan_progress,
     )
 
+    # Shared incident fix: pin the authoritative PLAN as the runtime
+    # source. A missing snapshot would classify this recovery-path
+    # progress application as a first-call bootstrap and run the
+    # lifetime PLAN through normalize_bootstrap_plan — rejecting a
+    # document grown past the bootstrap-only stage bound or
+    # resetting its runtime history.
+    save_plan_runtime_snapshot(
+        task_directory,
+        load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        ),
+    )
     apply_plan_progress(
         state=state,
         repository_path=repository_path,

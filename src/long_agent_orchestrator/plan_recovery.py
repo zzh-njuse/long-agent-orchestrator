@@ -1674,6 +1674,18 @@ def resolve_blocked_graph(
             if document.outcome == "task_complete"
             else STAGE_COMPLETE_RESULT
         )
+        # Shared incident fix: pin the authoritative PLAN as the
+        # runtime source. A missing snapshot would classify this
+        # recovery-path progress application as a first-call
+        # bootstrap and run the lifetime PLAN through
+        # normalize_bootstrap_plan — rejecting a document grown past
+        # the bootstrap-only stage bound or resetting its runtime
+        # history.
+        from long_agent_orchestrator.autonomous_plan import (
+            save_plan_runtime_snapshot,
+        )
+
+        save_plan_runtime_snapshot(task_directory, plan)
         apply_plan_progress(
             state=state,
             repository_path=repository_path,

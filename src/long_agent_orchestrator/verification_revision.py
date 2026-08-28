@@ -57,6 +57,7 @@ from long_agent_orchestrator.autonomous_plan import (
     completed_plan_stage_count,
     load_autonomous_plan,
     save_autonomous_plan,
+    save_plan_runtime_snapshot,
 )
 from long_agent_orchestrator.autonomous_plan_runtime import (
     apply_plan_progress,
@@ -1077,6 +1078,150 @@ def _apply_progress_step(
     )
 
 
+def _pin_revised_plan_runtime_source(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+) -> None:
+    """Pin the authoritative revised PLAN as the runtime source.
+
+    The obsolete pre-revision snapshot was cleared at the boundary.
+    Without a replacement, ``apply_plan_progress`` would classify the
+    missing snapshot as a first-call bootstrap and run the revised
+    lifetime PLAN through ``normalize_bootstrap_plan`` — rejecting a
+    document grown past the bootstrap-only stage bound (or resetting
+    its runtime history). Persisting a fresh snapshot of the
+    authoritative revised document gives progress application the
+    same authoritative runtime source an ordinary in-flight stage
+    has. Idempotent and re-pinned on every replay.
+    """
+
+    authoritative = load_autonomous_plan(
+        repository_path,
+        expected_task_id=state.task_id,
+    )
+    save_plan_runtime_snapshot(task_directory, authoritative)
+
+
+def _revision_progress_proven(
+    *,
+    repository_path: Path,
+    state: AutonomousState,
+    stage_id: str,
+    expected_revision: int,
+) -> tuple[bool, str | None]:
+    """Prove the revised PLAN progress and the state mirrors.
+
+    A converged journal claim requires more than the journal: the
+    bound stage must be completed in the authoritative PLAN and the
+    state mirrors must equal the resulting revision, its completed
+    count, and its current stage.
+    """
+
+    try:
+        plan = load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        )
+    except (FileNotFoundError, AutonomousPlanError) as exc:
+        return False, f"the authoritative PLAN is unreadable: {exc}"
+    try:
+        stage = next(
+            candidate
+            for candidate in plan.stages
+            if candidate.stage_id == stage_id
+        )
+    except StopIteration:
+        return (
+            False,
+            f"the bound stage {stage_id} is missing from the "
+            "authoritative PLAN",
+        )
+    if stage.status != "completed":
+        return (
+            False,
+            f"the bound stage {stage_id} is {stage.status!r}, not "
+            "completed",
+        )
+    expected_completed = completed_plan_stage_count(plan)
+    in_progress = next(
+        (
+            candidate
+            for candidate in plan.stages
+            if candidate.status == "in_progress"
+        ),
+        None,
+    )
+    expected_current = (
+        None if in_progress is None else in_progress.stage_id
+    )
+    mirrors = (
+        state.plan_revision == expected_revision,
+        state.plan_stage_count == len(plan.stages),
+        state.completed_plan_stages == expected_completed,
+        state.current_plan_stage_id == expected_current,
+    )
+    if not all(mirrors):
+        return (
+            False,
+            "the state mirrors do not equal the revised PLAN "
+            f"(revision={state.plan_revision!r} vs "
+            f"{expected_revision!r}, completed="
+            f"{state.completed_plan_stages!r} vs "
+            f"{expected_completed!r}, current="
+            f"{state.current_plan_stage_id!r} vs "
+            f"{expected_current!r})",
+        )
+    return True, None
+
+
+def unhealed_verification_revision_transaction(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+) -> str | None:
+    """A journaled transaction whose progress is not proven, if any.
+
+    Scans the durable transaction journals for this task and returns
+    the proposal id of the first one whose bound stage is not
+    completed in the authoritative PLAN or whose state mirrors do
+    not equal the resulting revision — the false-converged legacy
+    shape included. Read-only; used by the shared deep eligibility
+    so an unhealed transaction keeps ``revise-verification-
+    definition`` executable (a converged marker alone never
+    suppresses the progress proof).
+    """
+
+    directory = (
+        task_directory / "verification-revision-transactions"
+    )
+    if not directory.is_dir():
+        return None
+    for path in sorted(directory.glob("*.json")):
+        try:
+            journal = (
+                load_verification_revision_transaction(
+                    task_directory,
+                    path.stem,
+                )
+            )
+        except Exception:
+            continue
+        if journal is None or journal.task_id != state.task_id:
+            continue
+        proven, _why = _revision_progress_proven(
+            repository_path=repository_path,
+            state=state,
+            stage_id=journal.stage_id,
+            expected_revision=journal.base_revision + 1,
+        )
+        if not proven:
+            return path.stem
+    return None
+
+
 def _resume_mode_from_documents(
     *,
     stage: AutonomousPlanStage,
@@ -1396,6 +1541,18 @@ def apply_verification_revision(
                 "STAGE_RESULT.json"
             )
 
+        # Incident fix: pin the authoritative revised PLAN as the
+        # runtime source before any durable continuation, so
+        # progress application never misclassifies the missing
+        # snapshot as a first-call bootstrap (the bootstrap path
+        # enforces the bootstrap-only stage bound and resets runtime
+        # history). Idempotent on every replay.
+        _pin_revised_plan_runtime_source(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+        )
+
         bound = _bound_verification_result(
             task_directory=task_directory,
             stage_id=stage.stage_id,
@@ -1421,17 +1578,62 @@ def apply_verification_revision(
             verification_status = bound.status
         _journal("result_persisted")
 
-        if not _plan_progress_applied(
+        was_applied = _plan_progress_applied(
             repository_path=repository_path,
             state=state,
             stage_id=stage.stage_id,
-        ):
-            _apply_progress_step(
-                state=state,
-                task_directory=task_directory,
-                repository_path=repository_path,
-                stage_document=stage_document,
+        )
+        if not was_applied:
+            try:
+                _apply_progress_step(
+                    state=state,
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    stage_document=stage_document,
+                )
+            except Exception as exc:
+                # The journal stays at result_persisted: replayable.
+                raise VerificationRevisionApplyError(
+                    "applying the bound stage's progress failed; "
+                    "the transaction stays resumable at "
+                    f"result_persisted: {exc}"
+                ) from exc
+        proven, why = _revision_progress_proven(
+            repository_path=repository_path,
+            state=state,
+            stage_id=stage.stage_id,
+            expected_revision=(
+                proposal.base_revision + 1
+            ),
+        )
+        if not proven:
+            # Never claim progress_applied/converged without proving
+            # the bound stage completed and the state mirrors equal
+            # the resulting revision. The journal stays at
+            # result_persisted so replay heals the transaction.
+            raise VerificationRevisionApplyError(
+                "progress application did not converge the bound "
+                f"stage and the state mirrors ({why}); the "
+                "transaction stays resumable at result_persisted"
             )
+        if not was_applied and starting_phase in {
+            "progress_applied",
+            "converged",
+        }:
+            # False-converged heal: the journal claimed past the
+            # progress this invocation just applied and proved. The
+            # proven application supersedes this transaction's own
+            # stale failure marker (the reproduced bootstrap
+            # rejection); a foreign failure is never cleared here
+            # because the marker must carry this transaction's
+            # plan_invalid shape and the mirrors are now proven.
+            state.status = "paused"
+            state.failure_kind = None
+            state.last_stage_result = "stage_complete"
+            state.last_plan_error = None
+            state.last_error = None
+            state.handoff_ready = True
+            save_autonomous_state(state, task_directory)
         _journal("progress_applied")
         _journal("converged")
 
@@ -1473,6 +1675,7 @@ __all__ = [
     "apply_verification_revision",
     "load_verification_revision_transaction",
     "save_verification_revision_transaction",
+    "unhealed_verification_revision_transaction",
     "build_verification_revision_proposal_id",
     "build_verification_revised_plan",
     "derive_definition_failure_evidence",

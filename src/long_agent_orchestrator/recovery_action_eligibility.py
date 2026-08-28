@@ -107,6 +107,39 @@ def _revision_action_admissibility(
             admissible=True,
             rejection_reasons=(),
         )
+    # Incident door: a journaled verification-revision transaction
+    # whose progress is not proven keeps the action executable even
+    # when the macro escalation was already cleared — a converged
+    # journal marker alone never suppresses the progress proof, and
+    # replay heals the transaction without re-running the durably
+    # bound verification.
+    from long_agent_orchestrator.verification_revision import (
+        unhealed_verification_revision_transaction,
+    )
+
+    try:
+        unhealed = (
+            unhealed_verification_revision_transaction(
+                state=state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+            )
+        )
+    except Exception as exc:
+        return ActionAdmissibility(
+            action_id="revise-verification-definition",
+            admissible=False,
+            rejection_reasons=(
+                *result,
+                f"unhealed-transaction probe failed closed: {exc}",
+            ),
+        )
+    if unhealed is not None:
+        return ActionAdmissibility(
+            action_id="revise-verification-definition",
+            admissible=True,
+            rejection_reasons=(),
+        )
     return ActionAdmissibility(
         action_id="revise-verification-definition",
         admissible=False,

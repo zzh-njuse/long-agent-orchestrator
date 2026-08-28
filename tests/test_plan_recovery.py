@@ -650,6 +650,115 @@ def test_graph_missing_completion_applies_result(
     assert applied.stages[0].status == "completed"
 
 
+def test_graph_missing_completion_applies_on_lifetime_plan(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Shared incident fix: a 45-stage lifetime PLAN converges.
+
+    Without the pinned runtime source, the missing snapshot would
+    classify this graph-path completion application as a first-call
+    bootstrap and reject the document against the bootstrap-only
+    stage bound.
+    """
+
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    task_directory = tmp_path / "task"
+    task_directory.mkdir()
+
+    stages = []
+    for index in range(1, 46):
+        stage_id = f"stage-{index:03d}"
+        if index < 42:
+            stage = _stage(
+                stage_id,
+                status="completed",
+                attempts=1 + (index % 3),
+                completed_stage_number=index,
+            )
+        elif index == 42:
+            stage = _stage(stage_id)
+        else:
+            stage = _stage(
+                stage_id,
+                dependencies=["stage-042"],
+            )
+        stages.append(stage)
+    plan = _plan(stages)
+    _write_plan(repository, plan)
+
+    save_stage_result(
+        repository,
+        StageResultDocument(
+            schema_version=1,
+            stage_number=42,
+            outcome="stage_complete",
+            summary="Completed.",
+            verification=VerificationResult(
+                passed=True,
+                commands=[COMMAND],
+            ),
+            human_request=None,
+        ),
+    )
+    save_verification_result(
+        task_directory,
+        VerificationRunResult(
+            schema_version=1,
+            stage_id="stage-042",
+            repository_path=str(repository),
+            started_at="2026-08-28T00:00:00+00:00",
+            completed_at="2026-08-28T00:00:01+00:00",
+            status="passed",
+            passed=True,
+            commands=(
+                VerificationCommandResult(
+                    command=COMMAND,
+                    executed_command=COMMAND,
+                    status="passed",
+                    exit_code=0,
+                    stdout="",
+                    stderr="",
+                    duration_seconds=0.1,
+                ),
+            ),
+        ),
+    )
+
+    state = _graph_state(repository, plan)
+    save_autonomous_state(state, task_directory)
+
+    import long_agent_orchestrator.autonomous_plan_runtime as apr
+
+    def forbidden(plan_arg):
+        raise AssertionError(
+            "bootstrap normalization must never run for a "
+            "revised lifetime PLAN"
+        )
+
+    monkeypatch.setattr(
+        apr,
+        "normalize_bootstrap_plan",
+        forbidden,
+    )
+
+    result = resolve_blocked_graph(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository,
+    )
+    assert result.choice_required is False
+    applied = load_autonomous_plan(repository)
+    assert len(applied.stages) == 45
+    assert applied.stages[41].status == "completed"
+    for index in range(41):
+        assert (
+            applied.stages[index].attempts
+            == 1 + ((index + 1) % 3)
+        )
+
+
 def test_graph_inconsistent_status_restores_pending(
     tmp_path: Path,
 ) -> None:
