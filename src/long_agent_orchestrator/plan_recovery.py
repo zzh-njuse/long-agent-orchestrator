@@ -29,6 +29,7 @@ projection of durable evidence, preceded by an immutable audit record.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -353,6 +354,117 @@ def _record_id(
     return f"{operation}-{stamp}"
 
 
+def _ledger_attempt_lower_bounds(
+    task_directory: Path,
+) -> dict[str, int]:
+    """Attempt lower bounds provable from the recovery ledger."""
+
+    from long_agent_orchestrator.verification_recovery import (
+        load_verification_recovery_document,
+    )
+
+    try:
+        ledger = load_verification_recovery_document(task_directory)
+    except Exception:
+        return {}
+    bounds: dict[str, int] = {}
+    for episode in ledger.episodes:
+        stage_id = episode.identity.stage_id
+        attempt = episode.identity.development_attempt
+        bounds[stage_id] = max(
+            bounds.get(stage_id, 0),
+            attempt,
+        )
+    return bounds
+
+
+def _adopt_ledger_attempt_bounds(
+    plan: AutonomousPlanDocument,
+    ledger_attempts: dict[str, int],
+) -> None:
+    """Conservatively adopt ledger attempt lower bounds in place."""
+
+    changed = False
+    for stage in plan.stages:
+        lower = ledger_attempts.get(stage.stage_id, 0)
+        if lower > stage.attempts:
+            stage.attempts = lower
+            changed = True
+    if changed:
+        AutonomousPlanDocument.model_validate(
+            plan.model_dump(mode="json")
+        )
+
+
+def _history_reset_reason(
+    plan: AutonomousPlanDocument,
+    *,
+    provable_completed: int,
+    ledger_attempts: dict[str, int],
+) -> str | None:
+    """Why a candidate would reset mechanically provable history."""
+
+    completed = [
+        stage
+        for stage in plan.stages
+        if stage.status == "completed"
+    ]
+    if len(completed) < provable_completed:
+        return (
+            f"resets provable completion history: {len(completed)} "
+            f"completed stages vs {provable_completed} provable"
+        )
+    for stage in plan.stages:
+        lower = ledger_attempts.get(stage.stage_id, 0)
+        if stage.attempts < lower:
+            return (
+                f"resets {stage.stage_id} attempts to "
+                f"{stage.attempts} below the ledger-provable bound "
+                f"{lower}"
+            )
+    return None
+
+
+def _preserve_damaged_plan(
+    repository_path: Path,
+    task_directory: Path,
+    *,
+    health: PlanHealth,
+) -> str:
+    """Preserve the damaged PLAN bytes or the absence fact."""
+
+    from long_agent_orchestrator.autonomous_plan import (
+        autonomous_plan_path,
+    )
+
+    evidence_dir = task_directory / "plan-recovery-evidence"
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    path = autonomous_plan_path(repository_path)
+    if health == "missing" or not path.exists():
+        marker = evidence_dir / "damaged-plan-absent.json"
+        marker.write_text(
+            json.dumps(
+                {
+                    "task_id_note": "PLAN.json was absent before "
+                    "recovery",
+                    "preserved_at": _utc_now_iso(),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return "plan-recovery-evidence/damaged-plan-absent.json"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    target = (
+        evidence_dir / f"damaged-plan-{digest[:12]}.json"
+    )
+    if not target.exists():
+        target.write_bytes(path.read_bytes())
+    return f"plan-recovery-evidence/{target.name}"
+
+
 def recover_plan(
     *,
     state: AutonomousState,
@@ -401,16 +513,80 @@ def recover_plan(
         except Exception:
             snapshot_valid = False
 
+    from long_agent_orchestrator.verification_definition_admission import (
+        preflight_plan_verification_definitions,
+    )
+
+    # F3: provable history from durable Controller-written records —
+    # the state mirror's completed count and the recovery ledger's
+    # attempt lower bounds. A recovery source may never drop below a
+    # mechanically provable fact.
+    provable_completed = state.completed_plan_stages
+    ledger_attempts = _ledger_attempt_lower_bounds(task_directory)
+
+    admission_failures: list[str] = []
+
+    def _source_admissible(
+        source_plan: AutonomousPlanDocument,
+        source_name: str,
+        *,
+        strict_history: bool,
+    ) -> tuple[bool, str | None]:
+        failure = preflight_plan_verification_definitions(
+            source_plan,
+            repository_path=repository_path,
+        )
+        if failure is not None:
+            return (
+                False,
+                f"{source_name} fails canonical verification "
+                f"admission ({failure.category}): "
+                f"{failure.reason}",
+            )
+        if strict_history:
+            reset = _history_reset_reason(
+                source_plan,
+                provable_completed=provable_completed,
+                ledger_attempts=ledger_attempts,
+            )
+            if reset is not None:
+                return (False, f"{source_name} {reset}")
+        else:
+            # Mechanical sources conservatively adopt ledger attempt
+            # lower bounds (budgets may only shrink).
+            _adopt_ledger_attempt_bounds(
+                source_plan,
+                ledger_attempts,
+            )
+        return (True, None)
+
     chosen: tuple[str, AutonomousPlanDocument] | None = None
     if snapshot_valid and snapshot is not None:
-        chosen = ("plan runtime snapshot", snapshot)
-    else:
+        ok, why = _source_admissible(
+            snapshot,
+            "plan runtime snapshot",
+            strict_history=False,
+        )
+        if ok:
+            chosen = ("plan runtime snapshot", snapshot)
+        elif why is not None:
+            admission_failures.append(why)
+
+    if chosen is None:
         for source_name, source_plan in _prior_revision_sources(
             task_directory,
             state.task_id,
         ):
-            chosen = (source_name, source_plan)
-            break
+            ok, why = _source_admissible(
+                source_plan,
+                source_name,
+                strict_history=False,
+            )
+            if ok:
+                chosen = (source_name, source_plan)
+                break
+            if why is not None:
+                admission_failures.append(why)
 
     if chosen is None and candidate_path is not None:
         if not approve_candidate:
@@ -418,24 +594,39 @@ def recover_plan(
                 "a human-supplied candidate PLAN requires explicit "
                 "--approve"
             )
-        chosen = (
-            "human-approved candidate",
-            _validate_candidate(candidate_path, state.task_id),
+        candidate = _validate_candidate(
+            candidate_path,
+            state.task_id,
         )
+        ok, why = _source_admissible(
+            candidate,
+            "human-approved candidate",
+            strict_history=True,
+        )
+        if not ok:
+            # --approve plus an arbitrary file is insufficient: a
+            # candidate that resets provable history or carries a
+            # forbidden verification definition is rejected outright.
+            raise PlanRecoveryError(why or "candidate is inadmissible")
+        chosen = ("human-approved candidate", candidate)
 
     if chosen is None:
+        contradictions = [
+            f"PLAN.json health: {health} ({reason})",
+            "no admissible snapshot, prior immutable revision, or "
+            "approved candidate is available",
+        ]
+        contradictions.extend(admission_failures)
         request = PlanRecoveryChoiceRequest(
             task_id=state.task_id,
             created_at=_utc_now_iso(),
-            contradictions=(
-                f"PLAN.json health: {health} ({reason})",
-                "no validated snapshot, prior immutable revision, or "
-                "approved candidate is available",
-            ),
+            contradictions=tuple(contradictions),
             decision_required=(
-                "Supply a complete candidate PLAN document and "
-                "approve it explicitly; no automatic recovery source "
-                "exists."
+                "Supply a complete candidate PLAN document that "
+                "passes canonical verification admission and "
+                "preserves every mechanically provable completed "
+                "stage, attempt lower bound, and completion record, "
+                "then approve it explicitly."
             ),
         )
         target = (
@@ -470,12 +661,21 @@ def recover_plan(
             plan=None,
             choice_required=True,
             detail=(
-                "No mechanical recovery source exists; a structured "
+                "No admissible recovery source exists; a structured "
                 "human choice is required."
             ),
         )
 
     source_name, recovered = chosen
+
+    # F3: preserve the damaged PLAN bytes (or the absence fact)
+    # before any replacement.
+    damaged_reference = _preserve_damaged_plan(
+        repository_path,
+        task_directory,
+        health=health,
+    )
+
     save_autonomous_plan(repository_path, recovered)
 
     mirror_plan_into_state(state, recovered)
@@ -489,6 +689,9 @@ def recover_plan(
         f"PLAN.json health before recovery: {health} ({reason})",
         f"recovery source: {source_name}",
         f"recovered revision: {recovered.revision}",
+        f"damaged PLAN preserved as {damaged_reference}",
+        "canonical verification admission passed for the recovered "
+        "document",
     )
     record = PlanRecoveryRecord(
         record_id=_record_id(
