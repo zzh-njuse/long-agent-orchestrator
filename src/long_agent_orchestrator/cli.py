@@ -219,6 +219,9 @@ from long_agent_orchestrator.repair_planning_invocation import (
 from long_agent_orchestrator.repair_runtime_service import (
     RepairRuntimeService,
 )
+from long_agent_orchestrator.requirement_authority_repair import (
+    repair_requirement_authority,
+)
 from long_agent_orchestrator.requirement_bootstrap import (
     RequirementBootstrapError,
     bootstrap_authoritative_requirement_revision,
@@ -5663,6 +5666,144 @@ def _run_plan_recovery_command(
         )
 
 
+def _run_autonomous_repair_requirement_authority(
+    arguments: argparse.Namespace,
+) -> int:
+    """Repair a corrupt Requirement authority (R4).
+
+    Explicit path for blocked(requirement_revision_invalid):
+    rebuild the active pointer from a human-selected validated frozen
+    revision (--revision), or freeze and activate a complete new
+    revision from an explicitly supplied human source set
+    (--requirement-file/--requirement-reference with --approve).
+    Damaged authority is preserved as evidence; Requirement truth is
+    never inferred; PLAN compatibility is checked, never gated.
+    """
+
+    task_id = str(arguments.task_id).strip()
+    if not task_id:
+        raise ValueError("--task-id must not be blank")
+
+    state_root = (
+        Path(arguments.state_root).expanduser().resolve()
+    )
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            "Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        existing = load_autonomous_state(
+            task_directory
+        )
+
+        if existing is None:
+            raise ValueError(
+                "Autonomous task does not exist: "
+                f"{task_id}"
+            )
+
+        repository_path = (
+            Path(
+                existing.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        requirement_files = tuple(
+            Path(str(item).strip())
+            for item in (
+                arguments.requirement_files or ()
+            )
+            if str(item).strip()
+        )
+        reference_files = tuple(
+            Path(str(item).strip())
+            for item in (
+                arguments.requirement_references or ()
+            )
+            if str(item).strip()
+        )
+
+        result = repair_requirement_authority(
+            state=existing,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            target_revision=(
+                None
+                if arguments.revision is None
+                else str(arguments.revision).strip()
+                or None
+            ),
+            requirement_paths=requirement_files,
+            reference_paths=reference_files,
+            approve_new_revision=bool(arguments.approve),
+        )
+
+        if arguments.json_output:
+            print(
+                json.dumps(
+                    {
+                        "recovery": (
+                            "requirement_authority_repaired"
+                        ),
+                        "damage": result.record.damage,
+                        "action": result.record.action,
+                        "target_requirement_revision_id": (
+                            result
+                            .record
+                            .target_requirement_revision_id
+                        ),
+                        "evidence_preserved": list(
+                            result.record.evidence_preserved
+                        ),
+                        "compatibility_facts": list(
+                            result.record.compatibility_facts
+                        ),
+                        "status": existing.status,
+                        "detail": result.detail,
+                    }
+                )
+            )
+        else:
+            print(
+                f"Requirement authority repair "
+                f"({result.record.damage} -> "
+                f"{result.record.action}): {result.detail}"
+            )
+
+        _print_autonomous_outcome(
+            existing,
+            json_output=(
+                arguments.json_output
+            ),
+            task_directory=task_directory,
+        )
+        return _autonomous_exit_code(
+            existing
+        )
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
+
 def _run_autonomous_status(
     arguments: argparse.Namespace,
 ) -> int:
@@ -7274,6 +7415,75 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    repair_requirement_authority_parser = (
+        commands.add_parser(
+            "autonomous-repair-requirement-authority",
+            help=(
+                "Repair a corrupt Requirement authority "
+                "(pointer or frozen revision) from validated "
+                "frozen evidence only"
+            ),
+            description=(
+                "Explicit repair path for "
+                "blocked(requirement_revision_invalid): rebuild "
+                "requirements/active.json from a human-selected "
+                "validated frozen revision (--revision REQREV-NNNNNN, "
+                "also serving as an explicit rollback), or freeze and "
+                "activate a complete new revision from an explicitly "
+                "supplied human source set (--requirement-file, "
+                "repo-relative, plus optional --requirement-reference, "
+                "applied only with --approve). Damaged authority is "
+                "preserved as evidence; Requirement truth is never "
+                "inferred from product code, model prose, PLAN, or a "
+                "partial manifest; PLAN compatibility is checked after "
+                "the change (provenance only, never a gate)."
+            ),
+        )
+    )
+    _add_lookup_arguments(
+        repair_requirement_authority_parser
+    )
+    repair_requirement_authority_parser.add_argument(
+        "--revision",
+        default=None,
+        help=(
+            "Validated frozen revision id to rebuild the active "
+            "pointer from (REQREV-NNNNNN)"
+        ),
+    )
+    repair_requirement_authority_parser.add_argument(
+        "--requirement-file",
+        action="append",
+        dest="requirement_files",
+        metavar="REPO_RELATIVE_PATH",
+        default=None,
+        help=(
+            "Authoritative Requirement CONTRACT Markdown file, "
+            "relative to the repository root (repeatable; used only "
+            "with --approve to freeze a complete new revision)"
+        ),
+    )
+    repair_requirement_authority_parser.add_argument(
+        "--requirement-reference",
+        action="append",
+        dest="requirement_references",
+        metavar="REPO_RELATIVE_PATH",
+        default=None,
+        help=(
+            "Authoritative reference source, relative to the "
+            "repository root (repeatable)"
+        ),
+    )
+    repair_requirement_authority_parser.add_argument(
+        "--approve",
+        action="store_true",
+        default=False,
+        help=(
+            "Explicitly approve freezing and activating the new "
+            "revision from the supplied source set"
+        ),
+    )
+
     autonomous_graph_status_parser = commands.add_parser(
         "autonomous-graph-status",
         help=(
@@ -7438,6 +7648,16 @@ def main(
             return _run_plan_recovery_command(
                 arguments,
                 mode="recover-plan",
+            )
+
+        if (
+            arguments.command
+            == "autonomous-repair-requirement-authority"
+        ):
+            return (
+                _run_autonomous_repair_requirement_authority(
+                    arguments
+                )
             )
 
         if arguments.command == "autonomous-status":

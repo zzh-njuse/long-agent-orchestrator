@@ -164,7 +164,9 @@ def test_unavailable_actions_are_never_advertised() -> None:
         )
         if not contract.available
     }
-    assert unavailable, "every action is available; nothing is staged"
+    # After R4 every registered action is implemented: the registry
+    # intentionally holds no staged-unavailable entry anymore.
+    assert unavailable == set()
 
     states = (
         _human_required("verification_infrastructure_unresolved"),

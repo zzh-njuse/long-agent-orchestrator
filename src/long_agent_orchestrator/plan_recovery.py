@@ -478,7 +478,7 @@ def recover_plan(
     source_name, recovered = chosen
     save_autonomous_plan(repository_path, recovered)
 
-    _mirror_plan_into_state(state, recovered)
+    mirror_plan_into_state(state, recovered)
 
     state.status = "paused"
     state.failure_kind = None
@@ -516,7 +516,7 @@ def recover_plan(
     )
 
 
-def _mirror_plan_into_state(
+def mirror_plan_into_state(
     state: AutonomousState,
     plan: AutonomousPlanDocument,
 ) -> None:
@@ -738,7 +738,7 @@ def reconcile_plan_state(
         state.completed_plan_stages,
         state.current_plan_stage_id,
     )
-    _mirror_plan_into_state(state, plan)
+    mirror_plan_into_state(state, plan)
     if before != (
         state.plan_revision,
         state.plan_stage_count,
@@ -978,7 +978,7 @@ def resolve_blocked_graph(
         diagnosis.cause
         == "state_pointer_disagreement"
     ):
-        _mirror_plan_into_state(state, plan)
+        mirror_plan_into_state(state, plan)
         state.status = "paused"
         state.handoff_ready = True
         state.last_stage_result = "stage_complete"
@@ -998,7 +998,7 @@ def resolve_blocked_graph(
             updated.model_dump(mode="json")
         )
         save_autonomous_plan(repository_path, plan)
-        _mirror_plan_into_state(state, plan)
+        mirror_plan_into_state(state, plan)
         state.status = "paused"
         state.handoff_ready = True
         state.last_stage_result = "stage_complete"
@@ -1148,6 +1148,7 @@ __all__ = [
     "PlanRecoveryResult",
     "diagnose_blocked_graph",
     "load_plan_recovery_records",
+    "mirror_plan_into_state",
     "plan_health",
     "reconcile_plan_state",
     "recover_plan",

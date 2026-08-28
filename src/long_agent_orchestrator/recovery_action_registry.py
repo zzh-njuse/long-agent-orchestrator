@@ -313,7 +313,7 @@ RECOVERY_ACTION_CONTRACTS: dict[
         replay_identity="requirement authority repair record",
         audit_artifact="requirement authority repair record",
         entry_point="autonomous-repair-requirement-authority",
-        available=False,
+        available=True,
         introduced_by="R4",
     ),
 }
