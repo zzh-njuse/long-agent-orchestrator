@@ -184,7 +184,7 @@ def test_unavailable_actions_are_never_advertised() -> None:
     )
     for state in states:
         projection = project_recovery_actions(state)
-        advertised = set(projection.eligible_actions)
+        advertised = set(projection.candidate_actions)
         assert not advertised & unavailable, (
             f"unavailable actions advertised for {state.status}/"
             f"{state.human_required_reason}: "
@@ -197,12 +197,12 @@ def test_eligibility_gates_match_command_state_facts() -> None:
     assert set(
         project_recovery_actions(
             _human_required("audit_protocol_failed")
-        ).eligible_actions
+        ).candidate_actions
     ) == {"fresh-audit", "operator-intervene"}
     assert set(
         project_recovery_actions(
             _human_required("requirement_revision_required")
-        ).eligible_actions
+        ).candidate_actions
     ) == {"apply-requirements", "operator-intervene"}
     # development_blocked: the exhausted-stage revision is advertised
     # only when the typed provenance proves the exactly-exhausted
@@ -210,7 +210,7 @@ def test_eligibility_gates_match_command_state_facts() -> None:
     assert set(
         project_recovery_actions(
             _human_required("development_blocked")
-        ).eligible_actions
+        ).candidate_actions
     ) == {"operator-intervene"}
     exhausted = _human_required(
         "development_blocked",
@@ -227,7 +227,7 @@ def test_eligibility_gates_match_command_state_facts() -> None:
     assert set(
         project_recovery_actions(
             exhausted
-        ).eligible_actions
+        ).candidate_actions
     ) == {
         "operator-intervene",
         "revise-plan-exhausted-stage",
@@ -250,11 +250,11 @@ def test_eligibility_gates_match_command_state_facts() -> None:
     )
     projection = project_recovery_actions(not_exhausted)
     assert "revise-plan-exhausted-stage" not in (
-        projection.eligible_actions
+        projection.candidate_actions
     )
     rejection = {
         item.action_id: item
-        for item in projection.ineligibility
+        for item in projection.candidate_rejections
     }["revise-plan-exhausted-stage"]
     assert any(
         "only an exactly-exhausted stage" in reason
@@ -278,12 +278,12 @@ def test_eligibility_gates_match_command_state_facts() -> None:
     assert "revise-plan-exhausted-stage" in (
         project_recovery_actions(
             exhausted_diagnosis
-        ).eligible_actions
+        ).candidate_actions
     )
     assert set(
         project_recovery_actions(
             _human_required("repair_limit_reached")
-        ).eligible_actions
+        ).candidate_actions
     ) == {"operator-intervene"}
 
     # The reserved reason has no reason-specific action; only the
@@ -291,19 +291,19 @@ def test_eligibility_gates_match_command_state_facts() -> None:
     assert set(
         project_recovery_actions(
             _human_required("human_decision_required")
-        ).eligible_actions
+        ).candidate_actions
     ) == {"operator-intervene"}
 
     # A mismatched reason is rejected with a typed reason, not silence.
     projection = project_recovery_actions(
         _human_required("verification_environment_unavailable")
     )
-    assert set(projection.eligible_actions) == {
+    assert set(projection.candidate_actions) == {
         "operator-intervene"
     }
     rejections = {
         item.action_id: item.rejection_reasons
-        for item in projection.ineligibility
+        for item in projection.candidate_rejections
     }
     assert any(
         "human_required_reason" in reason
@@ -316,7 +316,7 @@ def test_waiting_input_gates() -> None:
     assert set(
         project_recovery_actions(
             _state(status="waiting_input")
-        ).eligible_actions
+        ).candidate_actions
     ) == {"answer-pending-input", "operator-intervene"}
     assert set(
         project_recovery_actions(
@@ -326,7 +326,7 @@ def test_waiting_input_gates() -> None:
                     "requirement_verification"
                 ),
             )
-        ).eligible_actions
+        ).candidate_actions
     ) == {
         "operator-intervene",
         "submit-human-verification",
@@ -337,26 +337,26 @@ def test_waiting_input_gates() -> None:
                 status="waiting_input",
                 pending_input_type="plan_revision",
             )
-        ).eligible_actions
+        ).candidate_actions
     ) == {"answer-pending-input", "operator-intervene"}
 
 
 def test_operator_intervene_rejects_terminal_and_live_states() -> None:
     assert "operator-intervene" in project_recovery_actions(
         _state(status="paused")
-    ).eligible_actions
+    ).candidate_actions
     assert "operator-intervene" in project_recovery_actions(
         _state(status="blocked")
-    ).eligible_actions
+    ).candidate_actions
     projection = project_recovery_actions(
         _state(status="completed")
     )
     assert "operator-intervene" not in (
-        projection.eligible_actions
+        projection.candidate_actions
     )
     projection = project_recovery_actions(_state(status="running"))
     assert "operator-intervene" not in (
-        projection.eligible_actions
+        projection.candidate_actions
     )
 
 

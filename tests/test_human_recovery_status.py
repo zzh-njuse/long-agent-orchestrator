@@ -78,9 +78,50 @@ def test_failure_escalation_explains_authority_and_budgets() -> None:
         "REQUEST_PLAN_REVISION",
         "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
     )
-    # The status consumes the same eligibility projection as the CLI
-    # commands: the exhausted-stage revision is advertised because the
-    # typed provenance proves the exactly-exhausted current stage.
+    # F1: the view renders ONLY what the full artifact-aware deep
+    # validator admits. Without a deep projection nothing is
+    # advertised; with one that admits the exhausted-stage revision
+    # (the deep validator would, given the provenance-proven boundary
+    # and a matching PLAN), exactly that is rendered.
+    assert view.admissible_recovery_actions == ()
+    from long_agent_orchestrator.recovery_action_eligibility import (
+        ActionAdmissibility,
+        DeepEligibilityProjection,
+    )
+
+    deep = DeepEligibilityProjection(
+        actions=(
+            ActionAdmissibility(
+                action_id="revise-plan-exhausted-stage",
+                admissible=True,
+                rejection_reasons=(),
+            ),
+            ActionAdmissibility(
+                action_id="operator-intervene",
+                admissible=True,
+                rejection_reasons=(),
+            ),
+        )
+    )
+    view = build_human_recovery_status(
+        state,
+        failure=classify_failure(
+            FailureSignalSnapshot(
+                status=state.status,
+                human_required_reason=(
+                    state.human_required_reason
+                ),
+                last_stage_result=(
+                    state.last_stage_result
+                ),
+            )
+        ),
+        request=project_human_request(state),
+        audit_repair_round=3,
+        stage_development_attempts=3,
+        stage_development_limit=3,
+        deep_eligibility=deep,
+    )
     advertised = {
         action.action_id
         for action in view.admissible_recovery_actions

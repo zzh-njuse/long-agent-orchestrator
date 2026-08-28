@@ -205,6 +205,12 @@ from long_agent_orchestrator.plan_revision_resolution import (
 from long_agent_orchestrator.plan_revision_runtime import (
     process_plan_revision_request,
 )
+from long_agent_orchestrator.recovery_action_eligibility import (
+    evaluate_recovery_actions_deep,
+)
+from long_agent_orchestrator.recovery_action_registry import (
+    RecoveryActionId,
+)
 from long_agent_orchestrator.repair_budget import (
     RepairBudgetError,
     current_repair_round,
@@ -1072,6 +1078,25 @@ def _status_human_recovery_view(
         pending=pending,
         authorization=authorization,
     )
+    # F1: admissibility comes from the same full artifact-aware
+    # validator the command entry points use. Fail soft: an evaluator
+    # crash downgrades to no advertised actions with a warning, never
+    # a fabricated advertisement.
+    deep_eligibility = None
+    try:
+        deep_eligibility = evaluate_recovery_actions_deep(
+            state=state,
+            task_directory=(
+                task_directory
+                if task_directory is not None
+                else Path(state.repository_path)
+            ),
+            repository_path=Path(
+                state.repository_path
+            ).expanduser().resolve(),
+        )
+    except Exception:
+        warnings.append("recovery_action_eligibility_unavailable")
     return build_human_recovery_status(
         state,
         failure=failure,
@@ -1080,6 +1105,7 @@ def _status_human_recovery_view(
         stage_development_attempts=stage_attempts,
         stage_development_limit=stage_limit,
         observability_warnings=tuple(warnings),
+        deep_eligibility=deep_eligibility,
     )
 
 
@@ -1334,13 +1360,12 @@ def _print_autonomous_outcome(
                 )
         else:
             print("Admissible recovery actions: -")
-        for rejection in (
+        for action_id, reasons in (
             human_recovery.inadmissible_recovery_actions
         ):
-            reasons = "; ".join(rejection.rejection_reasons)
             print(
                 "Inadmissible action: "
-                f"{rejection.action_id} — {reasons}"
+                f"{action_id} — {'; '.join(reasons)}"
             )
         print(
             "Relevant budgets: "
@@ -5276,6 +5301,25 @@ def _run_autonomous_revise_verification(
             require_clean=False,
         )
 
+        # F1: the command entry point consults the exact shared deep
+        # validator the status projection uses.
+        eligibility = evaluate_recovery_actions_deep(
+            state=existing,
+            task_directory=task_directory,
+            repository_path=repository_path,
+        )
+        if "revise-verification-definition" not in (
+            eligibility.admissible_actions
+        ):
+            raise ValueError(
+                "autonomous-revise-verification is not admissible: "
+                + "; ".join(
+                    eligibility.rejection_reasons(
+                        "revise-verification-definition"
+                    )
+                )
+            )
+
         if arguments.approve:
             proposal_id = str(
                 arguments.proposal_id or ""
@@ -5483,6 +5527,25 @@ def _run_autonomous_repair_verification_recovery(
             require_clean=False,
         )
 
+        # F1: shared deep validator gate.
+        eligibility = evaluate_recovery_actions_deep(
+            state=existing,
+            task_directory=task_directory,
+            repository_path=repository_path,
+        )
+        if "repair-verification-recovery-state" not in (
+            eligibility.admissible_actions
+        ):
+            raise ValueError(
+                "autonomous-repair-verification-recovery is not "
+                "admissible: "
+                + "; ".join(
+                    eligibility.rejection_reasons(
+                        "repair-verification-recovery-state"
+                    )
+                )
+            )
+
         result = repair_verification_recovery_state(
             state=existing,
             task_directory=task_directory,
@@ -5606,6 +5669,31 @@ def _run_plan_recovery_command(
             repository_path,
             require_clean=False,
         )
+
+        # F1: shared deep validator gate; the PLAN-health split
+        # decides which of the two operations is admissible.
+        eligibility = evaluate_recovery_actions_deep(
+            state=existing,
+            task_directory=task_directory,
+            repository_path=repository_path,
+        )
+        if mode == "reconcile-plan-state":
+            mode_action_id: RecoveryActionId = (
+                "reconcile-plan-state"
+            )
+        else:
+            mode_action_id = "recover-plan"
+        if mode_action_id not in (
+            eligibility.admissible_actions
+        ):
+            raise ValueError(
+                f"autonomous-{mode} is not admissible: "
+                + "; ".join(
+                    eligibility.rejection_reasons(
+                        mode_action_id
+                    )
+                )
+            )
 
         if mode == "recover-plan":
             result = recover_plan(
@@ -5746,6 +5834,25 @@ def _run_autonomous_repair_requirement_authority(
             repository_path,
             require_clean=False,
         )
+
+        # F1: shared deep validator gate.
+        eligibility = evaluate_recovery_actions_deep(
+            state=existing,
+            task_directory=task_directory,
+            repository_path=repository_path,
+        )
+        if "repair-requirement-authority" not in (
+            eligibility.admissible_actions
+        ):
+            raise ValueError(
+                "autonomous-repair-requirement-authority is not "
+                "admissible: "
+                + "; ".join(
+                    eligibility.rejection_reasons(
+                        "repair-requirement-authority"
+                    )
+                )
+            )
 
         requirement_files = tuple(
             Path(str(item).strip())

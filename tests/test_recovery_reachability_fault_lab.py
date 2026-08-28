@@ -49,6 +49,9 @@ from long_agent_orchestrator.plan_recovery import (
     recover_plan,
     resolve_blocked_graph,
 )
+from long_agent_orchestrator.recovery_action_eligibility import (
+    evaluate_recovery_actions_deep,
+)
 from long_agent_orchestrator.recovery_action_registry import (
     project_recovery_actions,
 )
@@ -160,6 +163,14 @@ def _dirs(tmp_path: Path, name: str) -> tuple[Path, Path]:
     return repository, task_directory
 
 
+def _deep(state, task_directory, repository):
+    return evaluate_recovery_actions_deep(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository,
+    )
+
+
 def _stage_document() -> StageResultDocument:
     return StageResultDocument(
         schema_version=1,
@@ -232,9 +243,11 @@ def test_fixture_invalid_verification_command(tmp_path: Path) -> None:
 
     # Correct cause/action: the registered revision action is
     # advertised on exactly this state.
-    projection = project_recovery_actions(persisted)
+    projection = _deep(
+        persisted, task_directory, repository
+    )
     assert "revise-verification-definition" in (
-        projection.eligible_actions
+        projection.admissible_actions
     )
 
     # Root-artifact repair through the two-phase transaction.
@@ -397,9 +410,9 @@ def test_fixture_invalid_verification_recovery_state(
         )
     save_autonomous_state(state, task_directory)
 
-    projection = project_recovery_actions(state)
+    projection = _deep(state, task_directory, repository)
     assert "repair-verification-recovery-state" in (
-        projection.eligible_actions
+        projection.admissible_actions
     )
 
     repair = repair_verification_recovery_state(
@@ -497,8 +510,8 @@ def test_fixture_missing_corrupt_schema_invalid_plan(
         ):
             load_autonomous_plan(repository)
 
-        projection = project_recovery_actions(state)
-        assert "recover-plan" in projection.eligible_actions
+        projection = _deep(state, task_directory, repository)
+        assert "recover-plan" in projection.admissible_actions
 
         result = recover_plan(
             state=load_autonomous_state(task_directory),
@@ -641,8 +654,10 @@ def test_fixture_valid_blocked_graph(tmp_path: Path) -> None:
     assert blocked.status == "blocked"
     assert blocked.failure_kind == "plan_blocked"
 
-    projection = project_recovery_actions(blocked)
-    assert "recover-plan" in projection.eligible_actions
+    projection = _deep(
+        blocked, task_directory, repository
+    )
+    assert "recover-plan" in projection.admissible_actions
 
     result = resolve_blocked_graph(
         state=blocked,
@@ -662,9 +677,11 @@ def test_fixture_valid_blocked_graph(tmp_path: Path) -> None:
 
     # R5: the exhausted-stage revision is advertised on exactly this
     # provenance-proven state.
-    post_projection = project_recovery_actions(persisted)
+    post_projection = _deep(
+        persisted, task_directory, repository
+    )
     assert "revise-plan-exhausted-stage" in (
-        post_projection.eligible_actions
+        post_projection.admissible_actions
     )
 
     # Invariants: history preserved, no attempt reset.
@@ -752,9 +769,9 @@ def test_fixture_corrupt_requirement_pointer(tmp_path: Path) -> None:
             task_directory=task_directory
         )
 
-    projection = project_recovery_actions(state)
+    projection = _deep(state, task_directory, repository)
     assert "repair-requirement-authority" in (
-        projection.eligible_actions
+        projection.admissible_actions
     )
 
     repair = repair_requirement_authority(
@@ -841,16 +858,25 @@ def test_fixture_non_exhaustion_development_blocked(
         )
     save_autonomous_state(state, task_directory)
 
-    # Fail closed: the exhausted-stage revision is NOT advertised.
+    # Fail closed: the exhausted-stage revision is NOT advertised,
+    # at candidate level AND in the full deep validator.
     projection = project_recovery_actions(
         load_autonomous_state(task_directory)
     )
     assert "revise-plan-exhausted-stage" not in (
-        projection.eligible_actions
+        projection.candidate_actions
+    )
+    deep = _deep(
+        load_autonomous_state(task_directory),
+        task_directory,
+        repository,
+    )
+    assert "revise-plan-exhausted-stage" not in (
+        deep.admissible_actions
     )
     rejection = {
         item.action_id: item
-        for item in projection.ineligibility
+        for item in projection.candidate_rejections
     }["revise-plan-exhausted-stage"]
     assert any(
         "exactly-exhausted" in reason
@@ -860,7 +886,7 @@ def test_fixture_non_exhaustion_development_blocked(
     # Declared boundary: the intervention epoch remains the only
     # executable action; the cause is surfaced with the diagnosis
     # history as the root artifact.
-    assert projection.eligible_actions == (
+    assert projection.candidate_actions == (
         "operator-intervene",
     )
     persisted = load_autonomous_state(task_directory)
@@ -894,7 +920,7 @@ def test_regression_paths_advertise_their_actions() -> None:
         state(
             human_required_reason="audit_protocol_failed"
         )
-    ).eligible_actions
+    ).candidate_actions
 
     # Requirement drift: the human-only apply seam.
     assert "apply-requirements" in project_recovery_actions(
@@ -903,14 +929,14 @@ def test_regression_paths_advertise_their_actions() -> None:
                 "requirement_revision_required"
             )
         )
-    ).eligible_actions
+    ).candidate_actions
 
     # Repair-limit intervention epoch.
     assert "operator-intervene" in project_recovery_actions(
         state(
             human_required_reason="repair_limit_reached"
         )
-    ).eligible_actions
+    ).candidate_actions
 
     # Environment repair stays external: no executable action
     # pretends to install the missing capability.
@@ -921,7 +947,7 @@ def test_regression_paths_advertise_their_actions() -> None:
             )
         )
     )
-    assert environment.eligible_actions == (
+    assert environment.candidate_actions == (
         "operator-intervene",
     )
 
@@ -937,7 +963,7 @@ def test_regression_paths_advertise_their_actions() -> None:
                 "pending_input_type": "stage_decision",
             }
         )
-    ).eligible_actions
+    ).candidate_actions
 
     # Exhausted-stage revision: provenance-proven only (R5).
     exhausted = state(
@@ -956,5 +982,5 @@ def test_regression_paths_advertise_their_actions() -> None:
         ),
     )
     assert "revise-plan-exhausted-stage" in (
-        project_recovery_actions(exhausted).eligible_actions
+        project_recovery_actions(exhausted).candidate_actions
     )

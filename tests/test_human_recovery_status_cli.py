@@ -27,11 +27,48 @@ def test_text_status_renders_complete_failure_recovery_explanation(
     tmp_path: Path,
     capsys,
 ) -> None:
+    from long_agent_orchestrator.autonomous_plan import (
+        AutonomousPlanDocument,
+        AutonomousPlanStage,
+        save_autonomous_plan,
+    )
     from long_agent_orchestrator.failure_provenance import (
         FailureSignalProvenance,
     )
 
+    # A real PLAN fixture so the deep artifact-aware validator the
+    # status now consumes genuinely admits the exhausted-stage
+    # revision (in_progress, exactly-exhausted budget).
+    repository = tmp_path / "repo"
+    save_autonomous_plan(
+        repository,
+        AutonomousPlanDocument(
+            task_id="task-1",
+            objective="Status UX fixture",
+            revision=1,
+            stages=[
+                AutonomousPlanStage.model_validate(
+                    {
+                        "stage_id": "stage-001",
+                        "title": "Stage",
+                        "objective": "Do the work.",
+                        "dependencies": [],
+                        "acceptance_criteria": ["Checks."],
+                        "verification_commands": [
+                            "uv run pytest -q"
+                        ],
+                        "status": "in_progress",
+                        "attempts": 3,
+                        "max_attempts": 3,
+                    }
+                )
+            ],
+        ),
+    )
+
     state = _state(
+        repository_path=str(repository),
+        plan_required=True,
         status="human_required",
         human_required_reason="development_blocked",
         human_required_detail="Stage attempt budget is exhausted.",

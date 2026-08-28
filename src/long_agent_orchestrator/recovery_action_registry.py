@@ -664,17 +664,24 @@ TERMINAL_PRODUCER_INVENTORY: tuple[TerminalProducerRecord, ...] = (
 
 
 class RecoveryActionEligibility(BaseModel):
-    """One action's pure admissibility answer for a durable state."""
+    """One action's state-level candidate answer (a hint, not proof)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     action_id: RecoveryActionId
-    eligible: bool
+    candidate: bool
     rejection_reasons: tuple[str, ...] = ()
 
 
 class RecoveryActionProjection(BaseModel):
-    """Pure projection of reachable recovery actions for one state."""
+    """Pure state-only CANDIDATE projection of recovery actions.
+
+    F1 correction: this projection reads state fields alone. It is a
+    candidate hint for fast narrowing — it is never an admissibility
+    proof, because the commands additionally validate PLAN, artifacts,
+    and task context. Admissibility is answered only by the full
+    artifact-aware validator in ``recovery_action_eligibility``.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -682,8 +689,8 @@ class RecoveryActionProjection(BaseModel):
     human_required_reason: str | None = None
     failure_kind: str | None = None
     typed_cause: str | None = None
-    eligible_actions: tuple[RecoveryActionId, ...] = ()
-    ineligibility: tuple[RecoveryActionEligibility, ...] = ()
+    candidate_actions: tuple[RecoveryActionId, ...] = ()
+    candidate_rejections: tuple[RecoveryActionEligibility, ...] = ()
     registered_unavailable: tuple[RecoveryActionId, ...] = ()
 
 
@@ -723,11 +730,13 @@ def _evaluate_action(
     action_id: RecoveryActionId,
     state: AutonomousState,
 ) -> tuple[bool, tuple[str, ...]]:
-    """Pure state-level gate shared with the command's own validator.
+    """Pure state-level candidate gate (necessary, never sufficient).
 
     The command re-checks these exact state facts before any durable
-    change, then adds its I/O-bound checks (locks, artifacts, PLAN
-    loading) on top. An unavailable action is never eligible.
+    change and adds its I/O-bound checks (locks, artifacts, PLAN
+    loading) on top; only the deep validator in
+    ``recovery_action_eligibility`` answers admissibility. An
+    unavailable action is never a candidate.
     """
 
     contract = RECOVERY_ACTION_CONTRACTS[action_id]
@@ -924,16 +933,19 @@ def _evaluate_action(
 def project_recovery_actions(
     state: AutonomousState,
 ) -> RecoveryActionProjection:
-    """Project which available actions accept this durable state.
+    """Project state-level CANDIDATE actions for this durable state.
 
-    Pure and read-only: the projection reads only ``state`` fields, never
-    performs I/O, and never advertises an unavailable action. It grants
-    no authority; the command's own validator and locks remain the
-    authoritative gate.
+    Pure and read-only: the projection reads only ``state`` fields,
+    never performs I/O, and never lists an unavailable action. F1
+    correction: its answers are candidates, not admissibility —
+    commands additionally validate PLAN, artifacts, and task context.
+    The full artifact-aware admissibility answer is
+    ``recovery_action_eligibility.evaluate_recovery_actions_deep``,
+    which status and command entry points both consume.
     """
 
-    eligible: list[RecoveryActionId] = []
-    ineligibility: list[RecoveryActionEligibility] = []
+    candidates: list[RecoveryActionId] = []
+    rejections: list[RecoveryActionEligibility] = []
     unavailable: list[RecoveryActionId] = []
 
     provenance = state.failure_signal_provenance
@@ -951,15 +963,15 @@ def project_recovery_actions(
             state,
         )
         if accepted:
-            eligible.append(action_id)
+            candidates.append(action_id)
             continue
         if not contract.available:
             unavailable.append(action_id)
             continue
-        ineligibility.append(
+        rejections.append(
             RecoveryActionEligibility(
                 action_id=action_id,
-                eligible=False,
+                candidate=False,
                 rejection_reasons=reasons,
             )
         )
@@ -969,8 +981,8 @@ def project_recovery_actions(
         human_required_reason=state.human_required_reason,
         failure_kind=state.failure_kind,
         typed_cause=typed_cause,
-        eligible_actions=tuple(eligible),
-        ineligibility=tuple(ineligibility),
+        candidate_actions=tuple(candidates),
+        candidate_rejections=tuple(rejections),
         registered_unavailable=tuple(unavailable),
     )
 

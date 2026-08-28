@@ -1056,6 +1056,23 @@ def resolve_blocked_graph(
             if candidate.stage_id
             == diagnosis.stage_id
         )
+        if stage.status == "blocked":
+            # Restore the canonical exhausted-boundary runtime shape:
+            # the revision workflow's deep validator enters over an
+            # in_progress stage with an exactly-exhausted budget; the
+            # blocked mark carries the same boundary facts.
+            updated = plan.model_copy(deep=True)
+            for candidate in updated.stages:
+                if candidate.stage_id == stage.stage_id:
+                    candidate.status = "in_progress"
+            plan = AutonomousPlanDocument.model_validate(
+                updated.model_dump(mode="json")
+            )
+            save_autonomous_plan(repository_path, plan)
+            facts.append(
+                "exhausted dependency restored to the canonical "
+                "in_progress exhausted-boundary shape"
+            )
         escalate_stage_development_blocked(
             state,
             task_directory,

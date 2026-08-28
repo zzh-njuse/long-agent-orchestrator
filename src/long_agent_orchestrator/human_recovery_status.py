@@ -19,10 +19,11 @@ from long_agent_orchestrator.failure_classification import (
 from long_agent_orchestrator.human_request_semantics import (
     HumanRequestProjection,
 )
+from long_agent_orchestrator.recovery_action_eligibility import (
+    DeepEligibilityProjection,
+)
 from long_agent_orchestrator.recovery_action_registry import (
     RECOVERY_ACTION_CONTRACTS,
-    RecoveryActionEligibility,
-    project_recovery_actions,
 )
 
 RecoveryAuthority = Literal[
@@ -111,7 +112,7 @@ class HumanRecoveryStatus(BaseModel):
     failure_classification_signals: tuple[FailureClassificationSignal, ...] = ()
     failure_provenance: FailureProvenanceView | None = None
     admissible_recovery_actions: tuple[RecoveryActionView, ...] = ()
-    inadmissible_recovery_actions: tuple[RecoveryActionEligibility, ...] = ()
+    inadmissible_recovery_actions: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def _why_stopped(state: AutonomousState, request: HumanRequestProjection) -> str:
@@ -295,6 +296,7 @@ def build_human_recovery_status(
     stage_development_attempts: int | None = None,
     stage_development_limit: int | None = None,
     observability_warnings: tuple[str, ...] = (),
+    deep_eligibility: DeepEligibilityProjection | None = None,
 ) -> HumanRecoveryStatus:
     """Build an immutable view without mutating or retaining input objects."""
 
@@ -316,30 +318,46 @@ def build_human_recovery_status(
             max_attempts=provenance.max_attempts,
         )
 
-    # The same eligibility projection the CLI commands use decides
-    # which admissible actions the status may advertise.
-    projection = project_recovery_actions(state)
-    admissible = tuple(
-        RecoveryActionView(
-            action_id=action_id,
-            disposition=(
-                RECOVERY_ACTION_CONTRACTS[
-                    action_id
-                ].disposition
-            ),
-            root_artifact=(
-                RECOVERY_ACTION_CONTRACTS[
-                    action_id
-                ].root_artifact
-            ),
-            entry_point=(
-                RECOVERY_ACTION_CONTRACTS[
-                    action_id
-                ].entry_point
-            ),
+    # F1 correction: admissibility comes ONLY from the full
+    # artifact-aware projection (the exact validator the command entry
+    # points use). The state-only candidate projection is a hint and
+    # is never rendered as admissible.
+    admissible: tuple[RecoveryActionView, ...] = ()
+    rejections: tuple[
+        tuple[str, tuple[str, ...]], ...
+    ] = ()
+    if deep_eligibility is not None:
+        admissible = tuple(
+            RecoveryActionView(
+                action_id=action_id,
+                disposition=(
+                    RECOVERY_ACTION_CONTRACTS[
+                        action_id
+                    ].disposition
+                ),
+                root_artifact=(
+                    RECOVERY_ACTION_CONTRACTS[
+                        action_id
+                    ].root_artifact
+                ),
+                entry_point=(
+                    RECOVERY_ACTION_CONTRACTS[
+                        action_id
+                    ].entry_point
+                ),
+            )
+            for action_id in (
+                deep_eligibility.admissible_actions
+            )
         )
-        for action_id in projection.eligible_actions
-    )
+        rejections = tuple(
+            (
+                item.action_id,
+                item.rejection_reasons,
+            )
+            for item in deep_eligibility.actions
+            if not item.admissible
+        )
 
     return HumanRecoveryStatus(
         why_stopped=_why_stopped(state, request),
@@ -363,9 +381,7 @@ def build_human_recovery_status(
         ),
         failure_provenance=provenance_view,
         admissible_recovery_actions=admissible,
-        inadmissible_recovery_actions=(
-            projection.ineligibility
-        ),
+        inadmissible_recovery_actions=rejections,
         human_request_semantic=request.semantic,
         human_protocol=request.protocol,
         allowed_human_actions=allowed,

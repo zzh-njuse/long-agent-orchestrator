@@ -236,6 +236,62 @@ class RequirementRevisionApplyResult(BaseModel):
     state: AutonomousState
 
 
+def verify_requirement_revision_apply_preconditions(
+    state: AutonomousState,
+    *,
+    task_directory: Path,
+) -> list[str]:
+    """Read-only precondition check for the explicit apply seam.
+
+    Returns the rejection reasons; an empty list means the seam is
+    admissible. Shared by the command entry point and the deep
+    eligibility projection so both consult the exact same gate.
+    """
+
+    reasons: list[str] = []
+    if state.status != "human_required":
+        reasons.append(
+            "applying a Requirement Revision requires "
+            "status='human_required'"
+        )
+    if state.human_required_reason != "requirement_revision_required":
+        reasons.append(
+            "applying a Requirement Revision only supports "
+            "HUMAN_REQUIRED(requirement_revision_required)"
+        )
+
+    # Mirror restore_human_required_source_state's contract before any
+    # durable change: the restored routing state must be constructible.
+    source_status = state.human_required_source_status
+    if source_status is None:
+        reasons.append(
+            "HUMAN_REQUIRED state has no preserved source workflow "
+            "state"
+        )
+    elif source_status in {"completed", "human_required"}:
+        reasons.append(
+            "preserved HUMAN_REQUIRED source status is not resumable"
+        )
+
+    try:
+        active = load_active_requirement_revision(
+            task_directory=task_directory
+        )
+    except Exception as exc:
+        reasons.append(
+            "the active Requirement Revision pointer or its frozen "
+            f"revision is invalid: {exc}"
+        )
+        return reasons
+    if active is None:
+        reasons.append(
+            "no active Requirement Revision to replace; only vNext "
+            "tasks with an authoritative Requirement source set "
+            "support explicit apply"
+        )
+    return reasons
+
+
 def apply_requirement_revision(
     *,
     state: AutonomousState,
@@ -252,28 +308,12 @@ def apply_requirement_revision(
     so a rejected apply leaves the task exactly as it was.
     """
 
-    if state.status != "human_required":
-        raise RequirementRevisionApplyError(
-            "applying a Requirement Revision requires "
-            "status='human_required'"
-        )
-    if state.human_required_reason != "requirement_revision_required":
-        raise RequirementRevisionApplyError(
-            "applying a Requirement Revision only supports "
-            "HUMAN_REQUIRED(requirement_revision_required)"
-        )
-
-    # Mirror restore_human_required_source_state's contract before any
-    # durable change: the restored routing state must be constructible.
-    source_status = state.human_required_source_status
-    if source_status is None:
-        raise RequirementRevisionApplyError(
-            "HUMAN_REQUIRED state has no preserved source workflow state"
-        )
-    if source_status in {"completed", "human_required"}:
-        raise RequirementRevisionApplyError(
-            "preserved HUMAN_REQUIRED source status is not resumable"
-        )
+    reasons = verify_requirement_revision_apply_preconditions(
+        state,
+        task_directory=task_directory,
+    )
+    if reasons:
+        raise RequirementRevisionApplyError("; ".join(reasons))
 
     active = load_active_requirement_revision(task_directory=task_directory)
     if active is None:

@@ -1,11 +1,11 @@
-"""R5: provenance-aware development blocking and status advertisement.
+"""R5: provenance-aware development blocking guidance.
 
-Every ``development_blocked`` producer routes by its typed cause, and
-the status view consumes the exact eligibility projection the CLI
-commands use: the exhausted-stage PLAN revision is advertised only
-when the provenance proves the current stage's exactly-exhausted
-lifetime attempts. Every advertised command is tested against its
-representative state.
+Every ``development_blocked`` producer routes by its typed cause at
+the candidate level: the exhausted-stage PLAN revision is a candidate
+only when the provenance proves the current stage's exactly-exhausted
+lifetime attempts. (F1 correction: true advertisement is proven by the
+full artifact-aware validator in test_recovery_action_eligibility.py,
+which calls the real command validators over real artifacts.)
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ from long_agent_orchestrator.human_request_semantics import (
     project_human_request,
 )
 from long_agent_orchestrator.recovery_action_registry import (
-    RECOVERY_ACTION_CONTRACTS,
     project_recovery_actions,
 )
 
@@ -113,14 +112,9 @@ def test_stage_attempt_exhausted_advertises_revision() -> None:
         "REQUEST_PLAN_REVISION",
         "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
     )
-    advertised = {
-        action.action_id
-        for action in view.admissible_recovery_actions
-    }
-    assert "revise-plan-exhausted-stage" in advertised
-    assert not any(
-        "revise-plan-exhausted-stage" == item.action_id
-        for item in view.inadmissible_recovery_actions
+    projection = project_recovery_actions(state)
+    assert "revise-plan-exhausted-stage" in (
+        projection.candidate_actions
     )
 
 
@@ -145,14 +139,13 @@ def test_diagnosis_exhausted_routes_by_cause() -> None:
         "INSPECT_VERIFICATION_DIAGNOSIS_HISTORY",
         "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
     )
-    advertised = {
-        action.action_id
-        for action in view.admissible_recovery_actions
-    }
-    assert "revise-plan-exhausted-stage" not in advertised
+    projection = project_recovery_actions(state)
+    assert "revise-plan-exhausted-stage" not in (
+        projection.candidate_actions
+    )
     rejection = {
         item.action_id: item
-        for item in view.inadmissible_recovery_actions
+        for item in projection.candidate_rejections
     }["revise-plan-exhausted-stage"]
     assert any(
         "exactly-exhausted" in reason
@@ -170,12 +163,12 @@ def test_diagnosis_exhausted_routes_by_cause() -> None:
         attempts_used=3,
         max_attempts=3,
     )
-    view = _view(_state(exhausted))
-    advertised = {
-        action.action_id
-        for action in view.admissible_recovery_actions
-    }
-    assert "revise-plan-exhausted-stage" in advertised
+    projection = project_recovery_actions(
+        _state(exhausted)
+    )
+    assert "revise-plan-exhausted-stage" in (
+        projection.candidate_actions
+    )
 
 
 def test_diagnosis_history_invalid_routes_by_cause() -> None:
@@ -196,11 +189,10 @@ def test_diagnosis_history_invalid_routes_by_cause() -> None:
         "INSPECT_VERIFICATION_DIAGNOSIS_HISTORY",
         "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
     )
-    advertised = {
-        action.action_id
-        for action in view.admissible_recovery_actions
-    }
-    assert "revise-plan-exhausted-stage" not in advertised
+    projection = project_recovery_actions(state)
+    assert "revise-plan-exhausted-stage" not in (
+        projection.candidate_actions
+    )
 
 
 def test_repair_planning_invalid_routes_to_intervention() -> None:
@@ -215,12 +207,13 @@ def test_repair_planning_invalid_routes_to_intervention() -> None:
     assert view.allowed_human_actions == (
         "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
     )
-    advertised = {
-        action.action_id
-        for action in view.admissible_recovery_actions
-    }
-    assert "revise-plan-exhausted-stage" not in advertised
-    assert "operator-intervene" in advertised
+    projection = project_recovery_actions(state)
+    assert "revise-plan-exhausted-stage" not in (
+        projection.candidate_actions
+    )
+    assert "operator-intervene" in (
+        projection.candidate_actions
+    )
 
 
 def test_legacy_development_blocked_without_provenance_fails_closed() -> (
@@ -236,190 +229,7 @@ def test_legacy_development_blocked_without_provenance_fails_closed() -> (
         "INSPECT_AUTHORITATIVE_STATE",
         "AUTHORIZE_BOUNDED_OPERATOR_INTERVENTION",
     )
-    advertised = {
-        action.action_id
-        for action in view.admissible_recovery_actions
-    }
-    assert "revise-plan-exhausted-stage" not in advertised
-
-
-# Every advertised command is tested against its representative
-# state: the projection's state-level gate must equal the gate the
-# command entry point enforces before its I/O-bound deep validation.
-_REPRESENTATIVE_STATES = {
-    "operator-intervene": AutonomousState.model_validate(
-        {
-            "task_id": TASK_ID,
-            "repository_path": "/tmp/repo",
-            "task_description": "d",
-            "base_commit": "abc123",
-            "status": "paused",
-        }
-    ),
-    "fresh-audit": AutonomousState.model_validate(
-        {
-            "task_id": TASK_ID,
-            "repository_path": "/tmp/repo",
-            "task_description": "d",
-            "base_commit": "abc123",
-            "status": "human_required",
-            "human_required_reason": (
-                "audit_protocol_failed"
-            ),
-        }
-    ),
-    "apply-requirements": AutonomousState.model_validate(
-        {
-            "task_id": TASK_ID,
-            "repository_path": "/tmp/repo",
-            "task_description": "d",
-            "base_commit": "abc123",
-            "status": "human_required",
-            "human_required_reason": (
-                "requirement_revision_required"
-            ),
-        }
-    ),
-    "revise-plan-exhausted-stage": AutonomousState.model_validate(
-        {
-            "task_id": TASK_ID,
-            "repository_path": "/tmp/repo",
-            "task_description": "d",
-            "base_commit": "abc123",
-            "status": "human_required",
-            "human_required_reason": "development_blocked",
-            "plan_required": True,
-            "current_plan_stage_id": "stage-001",
-            "failure_signal_provenance": (
-                _stage_exhausted_provenance()
-            ),
-        }
-    ),
-    "answer-pending-input": AutonomousState.model_validate(
-        {
-            "task_id": TASK_ID,
-            "repository_path": "/tmp/repo",
-            "task_description": "d",
-            "base_commit": "abc123",
-            "status": "waiting_input",
-            "pending_input_type": "stage_decision",
-        }
-    ),
-    "submit-human-verification": AutonomousState.model_validate(
-        {
-            "task_id": TASK_ID,
-            "repository_path": "/tmp/repo",
-            "task_description": "d",
-            "base_commit": "abc123",
-            "status": "waiting_input",
-            "pending_input_type": (
-                "requirement_verification"
-            ),
-        }
-    ),
-    "revise-verification-definition": (
-        AutonomousState.model_validate(
-            {
-                "task_id": TASK_ID,
-                "repository_path": "/tmp/repo",
-                "task_description": "d",
-                "base_commit": "abc123",
-                "status": "human_required",
-                "human_required_reason": (
-                    "verification_infrastructure_unresolved"
-                ),
-                "plan_required": True,
-            }
-        )
-    ),
-    "repair-verification-recovery-state": (
-        AutonomousState.model_validate(
-            {
-                "task_id": TASK_ID,
-                "repository_path": "/tmp/repo",
-                "task_description": "d",
-                "base_commit": "abc123",
-                "status": "human_required",
-                "human_required_reason": (
-                    "verification_recovery_state_invalid"
-                ),
-                "plan_required": True,
-            }
-        )
-    ),
-    "reconcile-plan-state": AutonomousState.model_validate(
-        {
-            "task_id": TASK_ID,
-            "repository_path": "/tmp/repo",
-            "task_description": "d",
-            "base_commit": "abc123",
-            "status": "blocked",
-            "failure_kind": "plan_incomplete",
-            "plan_required": True,
-        }
-    ),
-    "recover-plan": AutonomousState.model_validate(
-        {
-            "task_id": TASK_ID,
-            "repository_path": "/tmp/repo",
-            "task_description": "d",
-            "base_commit": "abc123",
-            "status": "blocked",
-            "failure_kind": "plan_invalid",
-            "plan_required": True,
-        }
-    ),
-    "repair-requirement-authority": (
-        AutonomousState.model_validate(
-            {
-                "task_id": TASK_ID,
-                "repository_path": "/tmp/repo",
-                "task_description": "d",
-                "base_commit": "abc123",
-                "status": "blocked",
-                "failure_kind": (
-                    "requirement_revision_invalid"
-                ),
-                "plan_required": True,
-            }
-        )
-    ),
-}
-
-
-def test_every_advertised_command_has_a_representative_state() -> (
-    None
-):
-    for action_id, state in _REPRESENTATIVE_STATES.items():
-        contract = RECOVERY_ACTION_CONTRACTS[action_id]
-        assert contract.available, action_id
-        projection = project_recovery_actions(state)
-        assert action_id in projection.eligible_actions, (
-            f"{action_id} must be advertised on its representative "
-            f"state (got {projection.eligible_actions})"
-        )
-        # The status view advertises exactly the projection's actions.
-        view = _view_or_none(state)
-        if view is not None:
-            advertised = {
-                action.action_id
-                for action in (
-                    view.admissible_recovery_actions
-                )
-            }
-            assert action_id in advertised, action_id
-
-
-def _view_or_none(state: AutonomousState):
-    if state.status not in {
-        "blocked",
-        "human_required",
-        "waiting_input",
-        "paused",
-    }:
-        return None
-    return build_human_recovery_status(
-        state,
-        failure=classify_failure(_snapshot(state)),
-        request=project_human_request(state),
+    projection = project_recovery_actions(state)
+    assert "revise-plan-exhausted-stage" not in (
+        projection.candidate_actions
     )
