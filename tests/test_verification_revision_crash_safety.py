@@ -686,41 +686,44 @@ def test_journal_binding_mismatch_fails_closed(
 # ── C4: atomic journal replacement ────────────────────────────────
 
 
-def _journal_crash_wrapper(
+def _journal_replace_crash(
     monkeypatch,
-    journal_name: str,
+    journal_path: Path,
     *,
     crash_call: int,
     before_replace: bool,
 ) -> None:
-    """Crash around the atomic replace of one journal write.
+    """Crash exactly at the journal's ``os.replace`` boundary.
 
-    ``before_replace`` raises after the temp file is written but
-    before ``os.replace`` runs (the prior phase survives); otherwise
-    the replace happens first and the crash exposes the new phase.
-    Only writes targeting the named journal are counted, so other
-    atomic writes in the same transaction are untouched.
+    The injection patches ``os.replace`` itself and filters by the
+    full destination journal path (the apply record shares the
+    journal's filename in a sibling directory), so the temp file is
+    already written and fsynced when the crash fires.
+    ``before_replace`` never reaches the real replace (the prior
+    phase survives and the temp is cleaned up by the writer);
+    otherwise the real replace runs first and the crash exposes the
+    new phase.
     """
 
-    import long_agent_orchestrator.runtime_json as rj
+    import os
 
-    real = rj.atomic_write_json
+    real_replace = os.replace
     calls = {"n": 0}
 
-    def wrapper(path, payload):
-        if Path(path).name != journal_name:
-            return real(path, payload)
+    def wrapper(src, dst):
+        if Path(dst) != journal_path:
+            return real_replace(src, dst)
         calls["n"] += 1
         if calls["n"] == crash_call and before_replace:
-            raise _Crash("injected before replace")
-        result = real(path, payload)
-        if calls["n"] == crash_call and not before_replace:
-            raise _Crash("injected after replace")
+            raise _Crash("injected before replacement")
+        result = real_replace(src, dst)
+        if calls["n"] == crash_call:
+            raise _Crash("injected after replacement")
         return result
 
     monkeypatch.setattr(
-        rj,
-        "atomic_write_json",
+        os,
+        "replace",
         wrapper,
     )
 
@@ -734,11 +737,15 @@ def test_journal_initial_write_crash_before_replace(
         tmp_path, "journal-initial-before"
     )
     proposal = _make_proposal(repository, task_directory, state)
-    journal_name = f"{proposal.proposal_id}.json"
+    journal_path = (
+        task_directory
+        / "verification-revision-transactions"
+        / f"{proposal.proposal_id}.json"
+    )
 
-    _journal_crash_wrapper(
+    _journal_replace_crash(
         monkeypatch,
-        journal_name,
+        journal_path,
         crash_call=1,
         before_replace=True,
     )
@@ -754,6 +761,15 @@ def test_journal_initial_write_crash_before_replace(
         proposal.proposal_id,
     )
     assert journal is None
+    # The crash fired at the replace boundary: the temp file was
+    # written and fsynced, then cleaned up by the writer.
+    journal_dir = (
+        task_directory / "verification-revision-transactions"
+    )
+    assert (
+        list(journal_dir.glob(".*.tmp"))
+        == []
+    )
 
     monkeypatch.undo()
     result = _converge(
@@ -830,11 +846,15 @@ def test_journal_later_phase_crash_after_replace(
         tmp_path, "journal-later-after"
     )
     proposal = _make_proposal(repository, task_directory, state)
-    journal_name = f"{proposal.proposal_id}.json"
+    journal_path = (
+        task_directory
+        / "verification-revision-transactions"
+        / f"{proposal.proposal_id}.json"
+    )
 
-    _journal_crash_wrapper(
+    _journal_replace_crash(
         monkeypatch,
-        journal_name,
+        journal_path,
         crash_call=3,
         before_replace=False,
     )

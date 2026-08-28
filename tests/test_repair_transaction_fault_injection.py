@@ -1475,39 +1475,41 @@ def test_recover_plan_rejects_choice_after_mutation_shape() -> None:
 # ── C4: atomic journal replacement for R2/R3/R4 ───────────────────
 
 
-def _atomic_journal_crash(
+def _journal_replace_crash(
     monkeypatch,
     *,
     crash_call: int,
     before_replace: bool,
 ) -> None:
-    """Crash around the atomic replace of a transaction journal.
+    """Crash exactly at a journal's ``os.replace`` boundary.
 
-    Only ``*.journal.json`` writes are counted. ``before_replace``
-    raises after the temp file is written but before ``os.replace``
-    runs (the prior valid phase survives); otherwise the replace
-    happens first and the crash exposes the new valid phase.
+    The injection patches ``os.replace`` itself and filters by the
+    destination journal path, so the temp file is already written
+    and fsynced when the crash fires. ``before_replace`` never
+    reaches the real replace (the prior valid phase survives and the
+    temp is cleaned up by the writer); otherwise the real replace
+    runs first and the crash exposes the new valid phase.
     """
 
-    import long_agent_orchestrator.runtime_json as rj
+    import os
 
-    real = rj.atomic_write_json
+    real_replace = os.replace
     calls = {"n": 0}
 
-    def wrapper(path, payload):
-        if not str(path).endswith(".journal.json"):
-            return real(path, payload)
+    def wrapper(src, dst):
+        if not str(dst).endswith(".journal.json"):
+            return real_replace(src, dst)
         calls["n"] += 1
         if calls["n"] == crash_call and before_replace:
-            raise _Crash("injected before replace")
-        result = real(path, payload)
-        if calls["n"] == crash_call and not before_replace:
-            raise _Crash("injected after replace")
+            raise _Crash("injected before replacement")
+        result = real_replace(src, dst)
+        if calls["n"] == crash_call:
+            raise _Crash("injected after replacement")
         return result
 
     monkeypatch.setattr(
-        rj,
-        "atomic_write_json",
+        os,
+        "replace",
         wrapper,
     )
 
@@ -1621,7 +1623,7 @@ def test_r2_journal_advance_crash_after_replace(
         vrr, "run_verification_commands", counting_run
     )
     # Journal writes: 1 = intent, 2 = verification_persisted.
-    _atomic_journal_crash(
+    _journal_replace_crash(
         monkeypatch,
         crash_call=2,
         before_replace=False,
@@ -1673,7 +1675,7 @@ def test_reconcile_journal_intent_crash_after_replace(
         _reconcile_restore_fixture(tmp_path)
     )
 
-    _atomic_journal_crash(
+    _journal_replace_crash(
         monkeypatch,
         crash_call=1,
         before_replace=False,
@@ -1729,9 +1731,10 @@ def test_reconcile_journal_phase_crash_before_replace(
     )
 
     # Journal writes: 1 = intent, 2 = plan-restored. The PLAN write
-    # already happened when the journal advance dies before the
-    # replace, so the journal still shows the valid prior phase.
-    _atomic_journal_crash(
+    # already happened when the journal advance dies at the replace
+    # boundary, so the journal still shows the valid prior phase and
+    # the writer cleaned up its temp file.
+    _journal_replace_crash(
         monkeypatch,
         crash_call=2,
         before_replace=True,
@@ -1754,6 +1757,17 @@ def test_reconcile_journal_phase_crash_before_replace(
     assert json.loads(
         journal_files[0].read_text(encoding="utf-8")
     )["phase"] == ("intent")
+    # The crash fired at the replace boundary: the temp file was
+    # written and fsynced, then cleaned up by the writer.
+    assert (
+        list(
+            (
+                task_directory
+                / "plan-recovery-history"
+            ).glob(".*.tmp")
+        )
+        == []
+    )
     assert (
         load_autonomous_plan(repository).revision == 2
     )
@@ -1786,8 +1800,8 @@ def test_r4_journal_activated_crash_before_replace(
 
     # Journal writes: 1 = intent, 2 = activated, 3 = converged. The
     # pointer activation is durable when the journal advance to
-    # "activated" dies before the replace.
-    _atomic_journal_crash(
+    # "activated" dies at the replace boundary.
+    _journal_replace_crash(
         monkeypatch,
         crash_call=2,
         before_replace=True,

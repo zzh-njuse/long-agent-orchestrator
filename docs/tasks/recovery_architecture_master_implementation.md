@@ -215,6 +215,9 @@ external verification-command execution frozen as at-least-once with the
 guarantees on the durable boundary (one bound result authoritative, progress
 applied at most once) and all contradictory exactly-once provider-execution
 claims removed; C4 `4385678` the four mutable transaction journals replace
-phases through the shared `runtime_json.atomic_write_json`. Post-correction
-gates: 2887 tests, Ruff clean, mypy 165 source files clean,
+phases through the shared `runtime_json.atomic_write_json`. A follow-up
+evidence correction tightened the journal crash injection to the
+`os.replace` boundary itself (direct primitive tests plus destination-path
+filtered transaction injection; the ledger claims only the windows actually
+tested). Final gates: 2889 tests, Ruff clean, mypy 165 source files clean,
 `git diff --check d361ee9..HEAD` clean, status clean.

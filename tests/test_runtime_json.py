@@ -181,3 +181,103 @@ def test_atomic_write_leaves_no_temp_file_after_success(
     )
 
     assert temp_files == []
+
+
+def test_failure_before_replacement_preserves_target_and_temp(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Crash at the os.replace boundary: prior bytes survive.
+
+    The temporary file has been written and fsynced when os.replace
+    is reached; the injected failure fires at that exact boundary.
+    The previous target bytes must be preserved and the temporary
+    file must not be left behind.
+    """
+
+    import os
+
+    path = tmp_path / "journal.json"
+    path.write_text(
+        '{"phase": "old"}\n',
+        encoding="utf-8",
+    )
+
+    real_replace = os.replace
+
+    def failing_replace(src, dst):
+        if Path(dst).name == "journal.json":
+            raise OSError("injected before replacement")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(
+        os,
+        "replace",
+        failing_replace,
+    )
+    with pytest.raises(OSError):
+        atomic_write_json(
+            path,
+            {"phase": "new"},
+        )
+    monkeypatch.undo()
+
+    assert (
+        path.read_text(encoding="utf-8")
+        == '{"phase": "old"}\n'
+    )
+    assert (
+        list(
+            tmp_path.glob(
+                f".{path.name}-*.tmp"
+            )
+        )
+        == []
+    )
+
+
+def test_failure_after_replacement_exposes_new_and_cleans_temp(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Replace happened, then the crash: the new JSON is complete."""
+
+    import os
+
+    path = tmp_path / "journal.json"
+    path.write_text(
+        '{"phase": "old"}\n',
+        encoding="utf-8",
+    )
+
+    real_replace = os.replace
+
+    def crashing_replace(src, dst):
+        result = real_replace(src, dst)
+        if Path(dst).name == "journal.json":
+            raise OSError("injected after replacement")
+        return result
+
+    monkeypatch.setattr(
+        os,
+        "replace",
+        crashing_replace,
+    )
+    with pytest.raises(OSError):
+        atomic_write_json(
+            path,
+            {"phase": "new"},
+        )
+    monkeypatch.undo()
+
+    content = path.read_text(encoding="utf-8")
+    assert json.loads(content) == {"phase": "new"}
+    assert content.endswith("}\n")
+    assert (
+        list(
+            tmp_path.glob(
+                f".{path.name}-*.tmp"
+            )
+        )
+        == []
+    )
