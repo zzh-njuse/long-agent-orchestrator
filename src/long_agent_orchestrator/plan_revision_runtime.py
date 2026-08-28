@@ -187,7 +187,11 @@ def process_plan_revision_request(
             message=f"cannot load authoritative PLAN.json: {exc}",
         )
 
-    screening = screen_plan_revision_request(current_plan, request)
+    screening = screen_plan_revision_request(
+        current_plan,
+        request,
+        repository_path=repository_path,
+    )
 
     if screening.decision == "rejected":
         reasons = "; ".join(screening.reasons)

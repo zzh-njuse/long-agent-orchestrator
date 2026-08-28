@@ -1,0 +1,1225 @@
+"""Bounded human-approved repair of invalid verification definitions.
+
+``autonomous-revise-verification`` closes the motivating reachability
+gap of the recovery-reachability plan (R1): a persisted PLAN whose
+``verification_commands`` fail the canonical command-policy preflight
+escalates as ``verification_infrastructure_unresolved``, and neither
+Operator Intervention nor the exhausted-stage-only PLAN revision can
+repair the authoritative definition.
+
+The transaction is two-phase and Controller-owned:
+
+1. **Propose** — validate eligibility and durable definition-failure
+   evidence, preflight the candidate commands with the single
+   command-policy authority, and persist one immutable proposal bound
+   to task / stage / base revision / evidence. Nothing authoritative
+   changes.
+2. **Approve** — an explicit human approval re-validates every gate,
+   builds the bounded resulting PLAN (only the bound stage's
+   ``verification_commands`` change; revision increments; every other
+   field including all runtime history is preserved byte-exactly),
+   persists one immutable apply record, clears only the obsolete
+   definition-failure boundary, and resumes at verification — never
+   Development.
+
+Models may propose nothing here: the human supplies the candidate
+commands and their explicit justification; the Controller validates
+mechanically and fails closed on any ambiguity.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
+
+from long_agent_orchestrator.audit_runtime import (
+    stamp_plan_requirement_provenance,
+)
+from long_agent_orchestrator.autonomous_plan import (
+    AutonomousPlanDocument,
+    AutonomousPlanError,
+    AutonomousPlanStage,
+    clear_plan_runtime_snapshot,
+    completed_plan_stage_count,
+    load_autonomous_plan,
+    save_autonomous_plan,
+)
+from long_agent_orchestrator.autonomous_plan_runtime import (
+    apply_plan_progress,
+)
+from long_agent_orchestrator.autonomous_state import (
+    AutonomousState,
+    save_autonomous_state,
+)
+from long_agent_orchestrator.operator_intervention_recovery import (
+    restore_human_required_source_state,
+)
+from long_agent_orchestrator.stage_result import (
+    StageResultDocument,
+    StageResultJsonError,
+    StageResultSchemaError,
+    load_stage_result,
+)
+from long_agent_orchestrator.stage_runner import (
+    STAGE_COMPLETE_RESULT,
+    TASK_COMPLETE_RESULT,
+)
+from long_agent_orchestrator.verification import (
+    load_verification_preflight_failure,
+    preflight_verification_commands,
+    run_verification_commands,
+    save_verification_result,
+    verification_preflight_failure_path,
+)
+from long_agent_orchestrator.verification_definition_admission import (
+    clear_verification_definition_failure,
+    load_verification_definition_failure,
+)
+from long_agent_orchestrator.verification_recovery import (
+    VerificationRecoveryError,
+    load_verification_recovery_episode,
+)
+
+SCHEMA_VERSION = 1
+
+_PROPOSAL_DIRECTORY = "verification-revision-proposals"
+_HISTORY_DIRECTORY = "verification-revision-history"
+
+_PROPOSAL_ID_PREFIX = "VREV-"
+
+MAX_JUSTIFICATION_LENGTH = 2000
+
+VerificationRevisionEvidenceSource = Literal[
+    "plan_admission",
+    "stage_execution",
+    "verification_recovery",
+]
+
+VerificationRevisionResumeMode = Literal[
+    "verification",
+    "development_continuation",
+]
+
+
+class VerificationRevisionError(ValueError):
+    """Base error for the bounded verification-revision transaction."""
+
+
+class VerificationRevisionEligibilityError(
+    VerificationRevisionError
+):
+    """The durable state does not admit the repair."""
+
+
+class VerificationRevisionEvidenceError(
+    VerificationRevisionError
+):
+    """No durable definition-failure evidence backs the repair."""
+
+
+class VerificationRevisionProposalError(
+    VerificationRevisionError
+):
+    """A proposal is structurally invalid or conflicts."""
+
+
+class VerificationRevisionApplyError(VerificationRevisionError):
+    """Applying an approved proposal failed closed."""
+
+
+class VerificationRevisionProposal(BaseModel):
+    """Immutable human-supplied candidate for one stage's definition."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: int = SCHEMA_VERSION
+    proposal_id: str = Field(
+        min_length=1,
+        pattern=r"^VREV-[0-9a-f]{64}$",
+    )
+    task_id: str = Field(min_length=1)
+    base_revision: int = Field(ge=1)
+    stage_id: str = Field(
+        min_length=1,
+        pattern=r"^stage-[0-9]{3}$",
+    )
+    current_commands: tuple[str, ...] = Field(min_length=1)
+    proposed_commands: tuple[str, ...] = Field(min_length=1)
+    justification: str = Field(
+        min_length=1,
+        max_length=MAX_JUSTIFICATION_LENGTH,
+    )
+    evidence_source: VerificationRevisionEvidenceSource
+    evidence_reference: str = Field(min_length=1)
+    created_at: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_change(self) -> VerificationRevisionProposal:
+        if (
+            self.schema_version != SCHEMA_VERSION
+        ):  # pragma: no cover - pydantic default
+            raise ValueError("schema_version must be 1")
+        if (
+            self.current_commands
+            == self.proposed_commands
+        ):
+            raise ValueError(
+                "proposed verification commands must differ from "
+                "the current definition"
+            )
+        if not self.justification.strip():
+            raise ValueError(
+                "justification must be explicit and non-blank"
+            )
+        return self
+
+
+class VerificationRevisionApplyRecord(BaseModel):
+    """Immutable record of one explicit human approval."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: int = SCHEMA_VERSION
+    proposal_id: str = Field(
+        min_length=1,
+        pattern=r"^VREV-[0-9a-f]{64}$",
+    )
+    task_id: str = Field(min_length=1)
+    decision: Literal["approve"] = "approve"
+    base_revision: int = Field(ge=1)
+    resulting_revision: int = Field(ge=2)
+    stage_id: str = Field(
+        min_length=1,
+        pattern=r"^stage-[0-9]{3}$",
+    )
+    resume_mode: VerificationRevisionResumeMode
+    applied_at: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_revision_step(
+        self,
+    ) -> VerificationRevisionApplyRecord:
+        if (
+            self.resulting_revision
+            != self.base_revision + 1
+        ):
+            raise ValueError(
+                "resulting_revision must equal base_revision + 1"
+            )
+        return self
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def build_verification_revision_proposal_id(
+    *,
+    task_id: str,
+    base_revision: int,
+    stage_id: str,
+    proposed_commands: tuple[str, ...],
+    justification: str,
+) -> str:
+    """Deterministic content-addressed proposal identity."""
+
+    payload = json.dumps(
+        {
+            "task_id": task_id,
+            "base_revision": base_revision,
+            "stage_id": stage_id,
+            "proposed_commands": list(proposed_commands),
+            "justification": justification,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    return f"{_PROPOSAL_ID_PREFIX}{digest}"
+
+
+def _proposal_path(
+    task_directory: Path,
+    proposal_id: str,
+) -> Path:
+    return (
+        task_directory
+        / _PROPOSAL_DIRECTORY
+        / f"{proposal_id}.json"
+    )
+
+
+def _apply_record_path(
+    task_directory: Path,
+    proposal_id: str,
+) -> Path:
+    return (
+        task_directory
+        / _HISTORY_DIRECTORY
+        / f"{proposal_id}.json"
+    )
+
+
+def _save_immutable(
+    target: Path,
+    payload: dict[str, object],
+) -> None:
+    """Write-once atomic persistence with conflict detection."""
+
+    if target.exists():
+        existing = json.loads(
+            target.read_text(encoding="utf-8")
+        )
+        if existing == payload:
+            return
+        raise VerificationRevisionProposalError(
+            f"immutable record conflict: {target}"
+        )
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    encoded = (
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n"
+    )
+
+    fd, temporary = tempfile.mkstemp(
+        dir=target.parent,
+        prefix=f".{target.stem}.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def save_verification_revision_proposal(
+    task_directory: Path,
+    proposal: VerificationRevisionProposal,
+) -> Path:
+    """Persist one immutable proposal (identical replay is a no-op)."""
+
+    target = _proposal_path(
+        task_directory,
+        proposal.proposal_id,
+    )
+    _save_immutable(
+        target,
+        proposal.model_dump(mode="json"),
+    )
+    return target
+
+
+def load_verification_revision_proposal(
+    task_directory: Path,
+    proposal_id: str,
+) -> VerificationRevisionProposal | None:
+    """Load one proposal; ``None`` when it does not exist."""
+
+    target = _proposal_path(task_directory, proposal_id)
+    if not target.is_file():
+        return None
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise VerificationRevisionProposalError(
+            f"invalid proposal JSON: {exc}"
+        ) from exc
+    try:
+        return VerificationRevisionProposal.model_validate(
+            raw
+        )
+    except ValidationError as exc:
+        raise VerificationRevisionProposalError(
+            f"invalid proposal schema: {exc}"
+        ) from exc
+
+
+def save_verification_revision_apply_record(
+    task_directory: Path,
+    record: VerificationRevisionApplyRecord,
+) -> Path:
+    """Persist one immutable apply record (write-once)."""
+
+    target = _apply_record_path(
+        task_directory,
+        record.proposal_id,
+    )
+    _save_immutable(
+        target,
+        record.model_dump(mode="json"),
+    )
+    return target
+
+
+def load_verification_revision_apply_record(
+    task_directory: Path,
+    proposal_id: str,
+) -> VerificationRevisionApplyRecord | None:
+    """Load one apply record; ``None`` when it does not exist."""
+
+    target = _apply_record_path(task_directory, proposal_id)
+    if not target.is_file():
+        return None
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise VerificationRevisionApplyError(
+            f"invalid apply record JSON: {exc}"
+        ) from exc
+    try:
+        return VerificationRevisionApplyRecord.model_validate(
+            raw
+        )
+    except ValidationError as exc:
+        raise VerificationRevisionApplyError(
+            f"invalid apply record schema: {exc}"
+        ) from exc
+
+
+class DefinitionFailureEvidence(BaseModel):
+    """Durable evidence that the bound definition failed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: VerificationRevisionEvidenceSource
+    reference: str
+    stage_id: str
+    plan_revision: int
+
+
+def derive_definition_failure_evidence(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    plan: AutonomousPlanDocument,
+    stage: AutonomousPlanStage,
+) -> DefinitionFailureEvidence | None:
+    """Derive definition-failure evidence from durable artifacts only.
+
+    Accepted sources, all bound to the current task / revision / stage:
+
+    - the admission record written by the R1 admission gates
+      (``plan_admission``);
+    - the execution-time preflight failure record for this stage whose
+      failing command is part of the current definition
+      (``stage_execution``);
+    - a terminal ``unrepairable`` verification-recovery episode for the
+      current PLAN attempt (``verification_recovery``).
+
+    ``None`` means no durable evidence backs a repair; ambiguity always
+    fails closed at the caller.
+    """
+
+    admission = load_verification_definition_failure(
+        task_directory
+    )
+    if (
+        admission is not None
+        and admission.task_id == state.task_id
+        and admission.plan_revision == plan.revision
+        and admission.stage_id == stage.stage_id
+    ):
+        return DefinitionFailureEvidence(
+            source="plan_admission",
+            reference="verification-definition-failure.json",
+            stage_id=stage.stage_id,
+            plan_revision=plan.revision,
+        )
+
+    preflight_failure = load_verification_preflight_failure(
+        task_directory
+    )
+    if (
+        preflight_failure is not None
+        and preflight_failure.stage_id == stage.stage_id
+        and (
+            preflight_failure.command is None
+            or preflight_failure.command
+            in stage.verification_commands
+        )
+    ):
+        return DefinitionFailureEvidence(
+            source="stage_execution",
+            reference="verification-preflight-failure.json",
+            stage_id=stage.stage_id,
+            plan_revision=plan.revision,
+        )
+
+    if (
+        state.verification_recovery_required
+        and state.verification_recovery_episode_id
+        is not None
+    ):
+        try:
+            episode = load_verification_recovery_episode(
+                task_directory,
+                state.verification_recovery_episode_id,
+            )
+        except VerificationRecoveryError:
+            episode = None
+        if (
+            episode is not None
+            and episode.status == "unrepairable"
+            and episode.identity.task_id == state.task_id
+            and episode.identity.plan_revision == plan.revision
+            and episode.identity.stage_id == stage.stage_id
+        ):
+            return DefinitionFailureEvidence(
+                source="verification_recovery",
+                reference=(
+                    "verification-recovery.json#"
+                    f"{episode.episode_id}"
+                ),
+                stage_id=stage.stage_id,
+                plan_revision=plan.revision,
+            )
+
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationRevisionContext:
+    """Validated durable facts for one repair."""
+
+    state: AutonomousState
+    plan: AutonomousPlanDocument
+    stage: AutonomousPlanStage
+    evidence: DefinitionFailureEvidence
+    stage_document: StageResultDocument | None
+    resume_mode: VerificationRevisionResumeMode
+
+
+def verification_revision_eligibility(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    allow_advanced_mirror: bool = False,
+) -> VerificationRevisionContext | list[str]:
+    """Validate every durable gate for the repair, or list rejections.
+
+    Gates: the exact macro state and escalation reason; a persistent
+    PLAN whose revision matches the state mirror; a bound stage — the
+    state's current stage, or the admission record's stage when no
+    current pointer survives — in ``pending`` or ``in_progress``
+    status; and durable definition-failure evidence bound to the
+    current task / revision / stage.
+
+    ``allow_advanced_mirror`` admits exactly one crash window: an
+    apply transaction that already wrote the resulting PLAN revision
+    while the state mirror still names the base revision. It is set
+    only by the approval phase when its immutable apply record exists.
+
+    The resume mode is mechanical: when a valid persisted
+    STAGE_RESULT.json describes a stage beyond the completed count
+    (development already produced its durable result), the repair
+    resumes at verification; otherwise the restored routing continues
+    normally into Development of the not-yet-run stage. The same
+    validator serves the proposal phase, the approval phase, and the
+    status projection.
+    """
+
+    rejections: list[str] = []
+
+    if state.status != "human_required":
+        rejections.append(
+            f"requires status='human_required', "
+            f"got {state.status!r}"
+        )
+    if (
+        state.human_required_reason
+        != "verification_infrastructure_unresolved"
+    ):
+        rejections.append(
+            "requires human_required_reason="
+            "'verification_infrastructure_unresolved', got "
+            f"{state.human_required_reason!r}"
+        )
+    if not state.plan_required:
+        rejections.append(
+            "the repair requires a persistent PLAN"
+        )
+
+    if rejections:
+        return rejections
+
+    try:
+        plan = load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        )
+    except (
+        FileNotFoundError,
+        AutonomousPlanError,
+    ) as exc:
+        return [f"cannot load authoritative PLAN.json: {exc}"]
+
+    mirror_revisions = {state.plan_revision}
+    if allow_advanced_mirror:
+        mirror_revisions.add(state.plan_revision + 1)
+    if plan.revision not in mirror_revisions:
+        return [
+            "PLAN revision does not match the state mirror: "
+            f"PLAN {plan.revision} vs state {state.plan_revision}"
+        ]
+
+    # Candidate stage: the state's current stage when it survives,
+    # otherwise the admission record's bound stage (an admission-time
+    # failure at fresh-stage selection leaves no current pointer).
+    candidate_stage_id = state.current_plan_stage_id
+    admission_record = load_verification_definition_failure(
+        task_directory
+    )
+    if (
+        candidate_stage_id is None
+        and admission_record is not None
+        and admission_record.task_id == state.task_id
+        and admission_record.plan_revision == plan.revision
+    ):
+        candidate_stage_id = admission_record.stage_id
+
+    if candidate_stage_id is None:
+        return [
+            "the repair requires a current PLAN stage or a bound "
+            "admission record"
+        ]
+
+    try:
+        stage = next(
+            candidate
+            for candidate in plan.stages
+            if candidate.stage_id == candidate_stage_id
+        )
+    except StopIteration:
+        return [
+            "the bound stage is missing from the authoritative PLAN"
+        ]
+
+    if stage.status not in ("pending", "in_progress"):
+        return [
+            f"the bound stage {stage.stage_id} is "
+            f"{stage.status!r}; only pending or in_progress "
+            "definitions are repairable"
+        ]
+
+    evidence = derive_definition_failure_evidence(
+        state=state,
+        task_directory=task_directory,
+        plan=plan,
+        stage=stage,
+    )
+    if evidence is None:
+        return [
+            "no durable definition-failure evidence matches the "
+            "current task, PLAN revision, and stage"
+        ]
+
+    stage_document: StageResultDocument | None = None
+    try:
+        stage_document = load_stage_result(
+            repository_path,
+        )
+    except (
+        FileNotFoundError,
+        StageResultJsonError,
+        StageResultSchemaError,
+    ):
+        stage_document = None
+
+    if evidence.source in {
+        "stage_execution",
+        "verification_recovery",
+    } and stage_document is None:
+        return [
+            "execution-time evidence requires a valid persisted "
+            "STAGE_RESULT.json"
+        ]
+
+    completed = completed_plan_stage_count(plan)
+    resume_mode: VerificationRevisionResumeMode = (
+        "development_continuation"
+    )
+    if (
+        stage_document is not None
+        and stage_document.stage_number > completed
+    ):
+        if stage.status != "in_progress":
+            return [
+                "a persisted STAGE_RESULT.json describes the bound "
+                f"stage {stage.stage_id}, but the stage is "
+                f"{stage.status!r}; ambiguous evidence fails closed"
+            ]
+        resume_mode = "verification"
+
+    return VerificationRevisionContext(
+        state=state,
+        plan=plan,
+        stage=stage,
+        evidence=evidence,
+        stage_document=stage_document,
+        resume_mode=resume_mode,
+    )
+
+
+def build_verification_revised_plan(
+    current_plan: AutonomousPlanDocument,
+    *,
+    stage_id: str,
+    proposed_commands: tuple[str, ...],
+) -> AutonomousPlanDocument:
+    """Build the bounded resulting PLAN (single semantic field change).
+
+    The resulting document increments ``revision`` and replaces exactly
+    one stage's ``verification_commands``. Every other field —
+    objective, stage semantics, dependencies, repair coverage, and all
+    orchestrator-owned runtime state including attempts — is preserved
+    exactly. Any structural divergence fails closed.
+    """
+
+    if not proposed_commands:
+        raise VerificationRevisionProposalError(
+            "proposed verification commands must not be empty"
+        )
+
+    resulting = current_plan.model_copy(deep=True)
+    resulting.revision = current_plan.revision + 1
+
+    target: AutonomousPlanStage | None = None
+    for candidate in resulting.stages:
+        if candidate.stage_id == stage_id:
+            target = candidate
+            break
+    if target is None:
+        raise VerificationRevisionProposalError(
+            f"stage {stage_id} does not exist in the current PLAN"
+        )
+
+    target.verification_commands = list(proposed_commands)
+
+    # Mechanical equality proof: nothing but the revision and the one
+    # stage's verification_commands changed.
+    before_by_id = {
+        stage.stage_id: stage
+        for stage in current_plan.stages
+    }
+    for candidate in resulting.stages:
+        original = before_by_id[candidate.stage_id]
+        if candidate.stage_id == stage_id:
+            if (
+                candidate.title != original.title
+                or candidate.objective != original.objective
+                or candidate.dependencies
+                != original.dependencies
+                or candidate.acceptance_criteria
+                != original.acceptance_criteria
+                or candidate.repair_for != original.repair_for
+                or candidate.status != original.status
+                or candidate.attempts != original.attempts
+                or candidate.max_attempts
+                != original.max_attempts
+                or candidate.completed_stage_number
+                != original.completed_stage_number
+                or candidate.last_summary
+                != original.last_summary
+            ):
+                raise VerificationRevisionProposalError(
+                    "bounded verification revision must not change "
+                    f"any field of {stage_id} except "
+                    "verification_commands"
+                )
+            continue
+        if candidate != original:
+            raise VerificationRevisionProposalError(
+                "bounded verification revision must not touch any "
+                f"stage other than {stage_id}"
+            )
+    if resulting.objective != current_plan.objective:
+        raise VerificationRevisionProposalError(
+            "bounded verification revision must not change the "
+            "PLAN objective"
+        )
+
+    return AutonomousPlanDocument.model_validate(
+        resulting.model_dump(mode="json")
+    )
+
+
+def _preflight_candidate(
+    *,
+    stage_id: str,
+    proposed_commands: tuple[str, ...],
+    repository_path: Path,
+) -> None:
+    """Run the canonical no-execution preflight on the candidate."""
+
+    failure = preflight_verification_commands(
+        stage_id=stage_id,
+        commands=list(proposed_commands),
+        repository_path=repository_path,
+    )
+    if failure is not None:
+        raise VerificationRevisionProposalError(
+            "proposed verification commands fail canonical "
+            f"preflight ({failure.category}): {failure.reason}"
+        )
+
+
+def propose_verification_revision(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    proposed_commands: list[str],
+    justification: str,
+) -> VerificationRevisionProposal:
+    """Phase 1: validate, preflight, and persist one proposal."""
+
+    normalized_justification = justification.strip()
+    if not normalized_justification:
+        raise VerificationRevisionProposalError(
+            "an explicit non-blank justification is required"
+        )
+    normalized_commands = [
+        command.strip()
+        for command in proposed_commands
+        if command.strip()
+    ]
+    if not normalized_commands:
+        raise VerificationRevisionProposalError(
+            "at least one non-blank verification command is required"
+        )
+
+    eligibility = verification_revision_eligibility(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+    )
+    if not isinstance(
+        eligibility,
+        VerificationRevisionContext,
+    ):
+        raise VerificationRevisionEligibilityError(
+            "; ".join(eligibility)
+        )
+
+    stage = eligibility.stage
+    if tuple(normalized_commands) == tuple(
+        stage.verification_commands
+    ):
+        raise VerificationRevisionProposalError(
+            "proposed verification commands must differ from the "
+            "current definition"
+        )
+
+    _preflight_candidate(
+        stage_id=stage.stage_id,
+        proposed_commands=tuple(normalized_commands),
+        repository_path=repository_path,
+    )
+
+    proposal_id = build_verification_revision_proposal_id(
+        task_id=state.task_id,
+        base_revision=eligibility.plan.revision,
+        stage_id=stage.stage_id,
+        proposed_commands=tuple(normalized_commands),
+        justification=normalized_justification,
+    )
+    proposal = VerificationRevisionProposal(
+        proposal_id=proposal_id,
+        task_id=state.task_id,
+        base_revision=eligibility.plan.revision,
+        stage_id=stage.stage_id,
+        current_commands=tuple(
+            stage.verification_commands
+        ),
+        proposed_commands=tuple(normalized_commands),
+        justification=normalized_justification,
+        evidence_source=eligibility.evidence.source,
+        evidence_reference=eligibility.evidence.reference,
+        created_at=_utc_now_iso(),
+    )
+    save_verification_revision_proposal(
+        task_directory,
+        proposal,
+    )
+    return proposal
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationRevisionApplyResult:
+    """Outcome of one approved repair application."""
+
+    record: VerificationRevisionApplyRecord
+    plan: AutonomousPlanDocument
+    verification_status: str | None
+    replayed: bool
+
+
+def _already_converged_replay(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    proposal: VerificationRevisionProposal,
+    record: VerificationRevisionApplyRecord,
+) -> VerificationRevisionApplyResult | None:
+    """Report a fully converged replay without mutating anything.
+
+    A replay whose apply record exists, whose task has already left the
+    escalation macro state, and whose authoritative PLAN carries the
+    resulting revision (or newer) is complete durable proof that the
+    transaction finished; re-running any step would spend an uncounted
+    action.
+    """
+
+    if state.status == "human_required" and (
+        state.human_required_reason
+        == "verification_infrastructure_unresolved"
+    ):
+        return None
+
+    try:
+        plan = load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        )
+    except (
+        FileNotFoundError,
+        AutonomousPlanError,
+    ) as exc:
+        raise VerificationRevisionApplyError(
+            f"cannot load authoritative PLAN.json: {exc}"
+        ) from exc
+
+    if plan.revision < record.resulting_revision:
+        raise VerificationRevisionApplyError(
+            "apply record exists but the authoritative PLAN revision "
+            f"{plan.revision} predates the recorded resulting "
+            f"revision {record.resulting_revision}"
+        )
+
+    return VerificationRevisionApplyResult(
+        record=record,
+        plan=plan,
+        verification_status=None,
+        replayed=True,
+    )
+
+
+def _verification_already_executed(
+    *,
+    task_directory: Path,
+    stage_id: str,
+    proposed_commands: tuple[str, ...],
+) -> bool:
+    """Durable proof that the proposed definition already executed once."""
+
+    from long_agent_orchestrator.verification import (
+        load_verification_result,
+    )
+
+    try:
+        result = load_verification_result(task_directory)
+    except (
+        FileNotFoundError,
+        ValueError,
+    ):
+        return False
+    planned = [
+        command.command
+        for command in result.commands
+    ]
+    return (
+        result.stage_id == stage_id
+        and planned == list(proposed_commands)
+    )
+
+
+def apply_verification_revision(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    proposal_id: str,
+) -> VerificationRevisionApplyResult:
+    """Phase 2: apply one explicitly approved proposal.
+
+    Replay-safe by durable-position convergence: the immutable apply
+    record lands before any authoritative mutation, every write is
+    idempotent, and each remaining step checks its own durable
+    completion proof before running. The transaction mutates only the
+    bound boundary and resumes at verification (never Development)
+    when the persisted STAGE_RESULT proves development already
+    completed.
+    """
+
+    proposal = load_verification_revision_proposal(
+        task_directory,
+        proposal_id,
+    )
+    if proposal is None:
+        raise VerificationRevisionApplyError(
+            f"verification revision proposal {proposal_id} "
+            "does not exist"
+        )
+
+    existing_record = (
+        load_verification_revision_apply_record(
+            task_directory,
+            proposal_id,
+        )
+    )
+
+    if existing_record is not None:
+        early = _already_converged_replay(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            proposal=proposal,
+            record=existing_record,
+        )
+        if early is not None:
+            return early
+
+    eligibility = verification_revision_eligibility(
+        state=state,
+        task_directory=task_directory,
+        repository_path=repository_path,
+        allow_advanced_mirror=(
+            existing_record is not None
+        ),
+    )
+    if not isinstance(
+        eligibility,
+        VerificationRevisionContext,
+    ):
+        raise VerificationRevisionApplyError(
+            "; ".join(eligibility)
+        )
+
+    plan = eligibility.plan
+    stage = eligibility.stage
+    resume_mode = eligibility.resume_mode
+
+    binding_errors: list[str] = []
+    if proposal.task_id != state.task_id:
+        binding_errors.append("proposal task_id mismatch")
+    if proposal.stage_id != stage.stage_id:
+        binding_errors.append("proposal stage mismatch")
+
+    plan_advanced = (
+        plan.revision == proposal.base_revision + 1
+        and tuple(stage.verification_commands)
+        == proposal.proposed_commands
+    )
+    if plan.revision == proposal.base_revision:
+        if (
+            tuple(stage.verification_commands)
+            != proposal.current_commands
+        ):
+            binding_errors.append(
+                "current definition no longer matches the proposal"
+            )
+    elif not plan_advanced:
+        binding_errors.append(
+            "authoritative PLAN revision "
+            f"{plan.revision} matches neither the proposal base "
+            f"{proposal.base_revision} nor its resulting revision "
+            f"{proposal.base_revision + 1}"
+        )
+    if binding_errors:
+        raise VerificationRevisionApplyError(
+            "; ".join(binding_errors)
+        )
+
+    # Re-preflight before application even though the proposal was
+    # preflighted at propose time: the authority is the same seam.
+    _preflight_candidate(
+        stage_id=stage.stage_id,
+        proposed_commands=proposal.proposed_commands,
+        repository_path=repository_path,
+    )
+
+    record = existing_record
+    if record is None:
+        record = VerificationRevisionApplyRecord(
+            proposal_id=proposal.proposal_id,
+            task_id=state.task_id,
+            base_revision=proposal.base_revision,
+            resulting_revision=proposal.base_revision + 1,
+            stage_id=proposal.stage_id,
+            resume_mode=resume_mode,
+            applied_at=_utc_now_iso(),
+        )
+        # Audit before authority: the immutable record lands first.
+        save_verification_revision_apply_record(
+            task_directory,
+            record,
+        )
+
+    resulting_plan: AutonomousPlanDocument
+    if not plan_advanced:
+        resulting_plan = build_verification_revised_plan(
+            plan,
+            stage_id=stage.stage_id,
+            proposed_commands=proposal.proposed_commands,
+        )
+        resulting_plan = stamp_plan_requirement_provenance(
+            resulting_plan,
+            task_directory=task_directory,
+        )
+        save_autonomous_plan(
+            repository_path,
+            resulting_plan,
+        )
+    else:
+        resulting_plan = plan
+
+    # Clear only the obsolete boundary: the definition-failure records
+    # for the replaced definition and the stale pre-call plan snapshot.
+    # The append-only recovery episode ledger stays as evidence; only
+    # the workflow pointer is released because the episode's identity
+    # is bound to the replaced revision/definition.
+    clear_verification_definition_failure(task_directory)
+    verification_preflight_failure_path(
+        task_directory
+    ).unlink(missing_ok=True)
+    clear_plan_runtime_snapshot(task_directory)
+
+    state.verification_recovery_required = False
+    state.verification_recovery_episode_id = None
+
+    restored = restore_human_required_source_state(
+        state,
+    )
+    for field_name in AutonomousState.model_fields:
+        setattr(
+            state,
+            field_name,
+            getattr(restored, field_name),
+        )
+
+    if resume_mode == "development_continuation":
+        # The admission-time failure stopped the task before anything
+        # ran: restore the ordinary next-development routing shape
+        # (mirroring _sync_state_to_plan for a non-exhausted PLAN) so
+        # an explicit resume selects the repaired stage normally.
+        state.status = "paused"
+        state.handoff_ready = True
+        state.last_stage_result = "stage_complete"
+        state.failure_kind = None
+        state.last_error = None
+
+    save_autonomous_state(state, task_directory)
+
+    if resume_mode == "verification":
+        if _verification_already_executed(
+            task_directory=task_directory,
+            stage_id=stage.stage_id,
+            proposed_commands=proposal.proposed_commands,
+        ):
+            # Durable proof the repaired definition already executed
+            # exactly once (crash between verification/progress and
+            # the reporting return); never spend a second run.
+            return VerificationRevisionApplyResult(
+                record=record,
+                plan=resulting_plan,
+                verification_status=None,
+                replayed=True,
+            )
+        stage_document = eligibility.stage_document
+        if stage_document is None:  # pragma: no cover - guarded above
+            raise VerificationRevisionApplyError(
+                "verification resume requires a persisted "
+                "STAGE_RESULT.json"
+            )
+        result = run_verification_commands(
+            stage_id=stage.stage_id,
+            commands=list(proposal.proposed_commands),
+            repository_path=repository_path,
+        )
+        save_verification_result(
+            task_directory,
+            result,
+        )
+        stage_result = (
+            TASK_COMPLETE_RESULT
+            if stage_document.outcome == "task_complete"
+            else STAGE_COMPLETE_RESULT
+        )
+        apply_plan_progress(
+            state=state,
+            repository_path=repository_path,
+            task_directory=task_directory,
+            stage_result=stage_result,
+            stage_document=stage_document,
+        )
+        return VerificationRevisionApplyResult(
+            record=record,
+            plan=load_autonomous_plan(
+                repository_path,
+                expected_task_id=state.task_id,
+            ),
+            verification_status=result.status,
+            replayed=False,
+        )
+
+    return VerificationRevisionApplyResult(
+        record=record,
+        plan=resulting_plan,
+        verification_status=None,
+        replayed=False,
+    )
+
+
+__all__ = [
+    "DefinitionFailureEvidence",
+    "MAX_JUSTIFICATION_LENGTH",
+    "VerificationRevisionApplyError",
+    "VerificationRevisionApplyRecord",
+    "VerificationRevisionApplyResult",
+    "VerificationRevisionContext",
+    "VerificationRevisionEligibilityError",
+    "VerificationRevisionError",
+    "VerificationRevisionEvidenceSource",
+    "VerificationRevisionProposal",
+    "VerificationRevisionProposalError",
+    "VerificationRevisionResumeMode",
+    "apply_verification_revision",
+    "build_verification_revision_proposal_id",
+    "build_verification_revised_plan",
+    "derive_definition_failure_evidence",
+    "load_verification_revision_apply_record",
+    "load_verification_revision_proposal",
+    "propose_verification_revision",
+    "save_verification_revision_apply_record",
+    "save_verification_revision_proposal",
+    "verification_revision_eligibility",
+]

@@ -55,6 +55,10 @@ from long_agent_orchestrator.verification import (
     load_verification_preflight_failure,
     load_verification_result,
 )
+from long_agent_orchestrator.verification_definition_admission import (
+    escalate_verification_definition_invalid,
+    preflight_plan_verification_definitions,
+)
 from long_agent_orchestrator.verification_failure_diagnoser import (
     SemanticVerificationFailureDiagnoser,
     VerificationFailureDiagnosisRequest,
@@ -170,6 +174,23 @@ def prepare_next_plan_stage(
                     task_directory,
                 ):
                     return None
+                # Canonical no-execution admission: the continuation
+                # attempt is committed only under a definition the
+                # command-policy authority accepts.
+                admission_failure = preflight_plan_verification_definitions(
+                    plan,
+                    repository_path=repository_path,
+                    stage_id=current_stage_id,
+                )
+                if admission_failure is not None:
+                    escalate_verification_definition_invalid(
+                        state,
+                        task_directory,
+                        failure=admission_failure,
+                        plan_revision=plan.revision,
+                        admission_scope="stage_commencement",
+                    )
+                    return None
                 if (
                     not state.stage_attempt_retry_pending
                     and current.attempts
@@ -215,6 +236,24 @@ def prepare_next_plan_stage(
                 return current
 
         selected = next_ready_plan_stage(plan)
+        if selected is not None:
+            # Canonical no-execution admission BEFORE the attempt is
+            # committed: an invalid definition never consumes a
+            # Development attempt.
+            admission_failure = preflight_plan_verification_definitions(
+                plan,
+                repository_path=repository_path,
+                stage_id=selected.stage_id,
+            )
+            if admission_failure is not None:
+                escalate_verification_definition_invalid(
+                    state,
+                    task_directory,
+                    failure=admission_failure,
+                    plan_revision=plan.revision,
+                    admission_scope="stage_commencement",
+                )
+                return None
         if selected is None:
             sync_plan_state(state, plan, repository_path)
             state.current_plan_stage_id = None
@@ -571,6 +610,23 @@ def apply_plan_progress(
                 task_directory=task_directory,
             )
             save_autonomous_plan(repository_path, plan)
+            # Initial PLAN acceptance: the whole model-authored
+            # decomposition passes the canonical no-execution
+            # admission before any of its definitions become
+            # authoritative for execution.
+            admission_failure = preflight_plan_verification_definitions(
+                plan,
+                repository_path=repository_path,
+            )
+            if admission_failure is not None:
+                escalate_verification_definition_invalid(
+                    state,
+                    task_directory,
+                    failure=admission_failure,
+                    plan_revision=plan.revision,
+                    admission_scope="bootstrap_acceptance",
+                )
+                return stage_result
 
         current = get_plan_stage(plan, stage_id)
 

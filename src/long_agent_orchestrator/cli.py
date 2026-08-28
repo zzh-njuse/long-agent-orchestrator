@@ -279,6 +279,10 @@ from long_agent_orchestrator.verification_failure_diagnoser import (
     SemanticVerificationFailureDiagnoser,
     VerificationFailureDiagnoserService,
 )
+from long_agent_orchestrator.verification_revision import (
+    apply_verification_revision,
+    propose_verification_revision,
+)
 from long_agent_orchestrator.vnext_control_flow import (
     completion_audit_permits_continuation,
     persist_authoritative_completion_state,
@@ -5178,6 +5182,217 @@ def _run_autonomous_revise_plan(
         )
 
 
+def _run_autonomous_revise_verification(
+    arguments: argparse.Namespace,
+) -> int:
+    """Repair an invalid current-stage verification definition (R1).
+
+    Two phases under the task lock:
+
+    - default (propose): validate eligibility and durable
+      definition-failure evidence, preflight the candidate commands,
+      and persist one immutable proposal for human review;
+    - ``--approve --proposal-id``: apply the explicitly approved
+      proposal — bounded single-field PLAN revision, immutable audit,
+      obsolete-boundary clear, and resume at verification (never
+      Development).
+    """
+
+    task_id = str(arguments.task_id).strip()
+    if not task_id:
+        raise ValueError("--task-id must not be blank")
+
+    state_root = (
+        Path(arguments.state_root).expanduser().resolve()
+    )
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            "Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        existing = load_autonomous_state(
+            task_directory
+        )
+
+        if existing is None:
+            raise ValueError(
+                "Autonomous task does not exist: "
+                f"{task_id}"
+            )
+
+        repository_path = (
+            Path(
+                existing.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        if arguments.approve:
+            proposal_id = str(
+                arguments.proposal_id or ""
+            ).strip()
+            if not proposal_id:
+                raise ValueError(
+                    "--approve requires --proposal-id"
+                )
+
+            result = apply_verification_revision(
+                state=existing,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                proposal_id=proposal_id,
+            )
+
+            if arguments.json_output:
+                print(
+                    json.dumps(
+                        {
+                            "recovery": (
+                                "verification_revision_applied"
+                            ),
+                            "proposal_id": (
+                                result.record.proposal_id
+                            ),
+                            "base_revision": (
+                                result.record.base_revision
+                            ),
+                            "resulting_revision": (
+                                result.record.resulting_revision
+                            ),
+                            "stage_id": (
+                                result.record.stage_id
+                            ),
+                            "resume_mode": (
+                                result.record.resume_mode
+                            ),
+                            "verification_status": (
+                                result.verification_status
+                            ),
+                            "replayed": result.replayed,
+                            "status": existing.status,
+                        }
+                    )
+                )
+            else:
+                print(
+                    f"Applied verification revision "
+                    f"{result.record.proposal_id}: PLAN revision "
+                    f"{result.record.base_revision} -> "
+                    f"{result.record.resulting_revision} for "
+                    f"{result.record.stage_id}; resume mode: "
+                    f"{result.record.resume_mode}."
+                )
+                if (
+                    result.verification_status
+                    is not None
+                ):
+                    print(
+                        "Verification executed once with status: "
+                        f"{result.verification_status}."
+                    )
+                if result.record.resume_mode == (
+                    "development_continuation"
+                ):
+                    print(
+                        "Run autonomous-resume to continue the "
+                        "repaired stage."
+                    )
+
+            _print_autonomous_outcome(
+                existing,
+                json_output=(
+                    arguments.json_output
+                ),
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(
+                existing
+            )
+
+        commands = [
+            str(item)
+            for item in (arguments.commands or ())
+        ]
+        justification = str(
+            arguments.justification or ""
+        )
+
+        proposal = propose_verification_revision(
+            state=existing,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            proposed_commands=commands,
+            justification=justification,
+        )
+
+        if arguments.json_output:
+            print(
+                json.dumps(
+                    {
+                        "recovery": (
+                            "verification_revision_proposed"
+                        ),
+                        "proposal_id": (
+                            proposal.proposal_id
+                        ),
+                        "task_id": proposal.task_id,
+                        "base_revision": (
+                            proposal.base_revision
+                        ),
+                        "stage_id": proposal.stage_id,
+                        "current_commands": list(
+                            proposal.current_commands
+                        ),
+                        "proposed_commands": list(
+                            proposal.proposed_commands
+                        ),
+                        "evidence_source": (
+                            proposal.evidence_source
+                        ),
+                        "evidence_reference": (
+                            proposal.evidence_reference
+                        ),
+                        "status": existing.status,
+                    }
+                )
+            )
+        else:
+            print(
+                f"Proposed verification revision "
+                f"{proposal.proposal_id} for "
+                f"{proposal.stage_id} (PLAN revision "
+                f"{proposal.base_revision})."
+            )
+            print(
+                "Review the proposal, then apply it explicitly "
+                "with --approve --proposal-id "
+                f"{proposal.proposal_id}."
+            )
+
+        return 0
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
+
 def _run_autonomous_status(
     arguments: argparse.Namespace,
 ) -> int:
@@ -6641,6 +6856,71 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_lookup_arguments(autonomous_status_parser)
 
+    autonomous_revise_verification_parser = (
+        commands.add_parser(
+            "autonomous-revise-verification",
+            help=(
+                "Repair an invalid current-stage verification "
+                "definition after "
+                "HUMAN_REQUIRED(verification_infrastructure_unresolved)"
+            ),
+            description=(
+                "Two-phase human-approved repair of the authoritative "
+                "verification definition. Default: validate durable "
+                "definition-failure evidence, preflight the candidate "
+                "commands, and persist one immutable proposal. With "
+                "--approve --proposal-id: apply the approved proposal "
+                "as a bounded single-field PLAN revision (only the "
+                "bound stage's verification_commands change; history "
+                "and attempts are preserved), clear only the obsolete "
+                "boundary, and resume at verification — never "
+                "Development."
+            ),
+        )
+    )
+    _add_lookup_arguments(
+        autonomous_revise_verification_parser
+    )
+    autonomous_revise_verification_parser.add_argument(
+        "--command",
+        dest="commands",
+        action="append",
+        default=None,
+        metavar="COMMAND",
+        help=(
+            "Candidate verification command for the bound stage. "
+            "Repeatable; at least one is required in the propose "
+            "phase. Must pass the canonical no-execution preflight "
+            "(no shell operators, no blocked executables, allowed "
+            "git subcommands only)."
+        ),
+    )
+    autonomous_revise_verification_parser.add_argument(
+        "--justification",
+        default=None,
+        help=(
+            "Explicit human justification for the new verification "
+            "definition (required in the propose phase)"
+        ),
+    )
+    autonomous_revise_verification_parser.add_argument(
+        "--approve",
+        action="store_true",
+        default=False,
+        help=(
+            "Apply the explicitly approved proposal named by "
+            "--proposal-id instead of proposing"
+        ),
+    )
+    autonomous_revise_verification_parser.add_argument(
+        "--proposal-id",
+        default=None,
+        help=(
+            "The VREV-… proposal id to apply (required with "
+            "--approve)"
+        ),
+    )
+
     autonomous_graph_status_parser = commands.add_parser(
         "autonomous-graph-status",
         help=(
@@ -6773,6 +7053,14 @@ def main(
 
         if arguments.command == "autonomous-revise-plan":
             return _run_autonomous_revise_plan(arguments)
+
+        if (
+            arguments.command
+            == "autonomous-revise-verification"
+        ):
+            return _run_autonomous_revise_verification(
+                arguments
+            )
 
         if arguments.command == "autonomous-status":
             return _run_autonomous_status(arguments)

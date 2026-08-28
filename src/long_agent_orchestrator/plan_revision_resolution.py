@@ -46,6 +46,9 @@ from long_agent_orchestrator.plan_revision_audit import (
     load_plan_revision_audit,
     save_plan_revision_audit,
 )
+from long_agent_orchestrator.verification_definition_admission import (
+    preflight_plan_verification_definitions,
+)
 
 PlanRevisionDecision = Literal["approve", "reject", "revise"]
 PlanRevisionResolutionAction = Literal[
@@ -637,8 +640,13 @@ def apply_plan_revision_resolution(
         )
 
     # Re-screen after the human wait so stale/concurrently changed requests
-    # cannot be approved against a newer PLAN revision.
-    screening = screen_plan_revision_request(current_plan, request)
+    # cannot be approved against a newer PLAN revision. Screening includes
+    # the canonical no-execution verification-definition admission.
+    screening = screen_plan_revision_request(
+        current_plan,
+        request,
+        repository_path=repository_path,
+    )
     if screening.decision != "human_review":
         return _block_resolution(
             state=state,
@@ -674,6 +682,23 @@ def apply_plan_revision_resolution(
         resulting_plan,
         task_directory=task_directory,
     )
+
+    # Approved-revision application admits every verification
+    # definition with the canonical no-execution preflight before the
+    # revision becomes authoritative.
+    admission_failure = preflight_plan_verification_definitions(
+        resulting_plan,
+        repository_path=repository_path,
+    )
+    if admission_failure is not None:
+        return _block_resolution(
+            state=state,
+            task_directory=task_directory,
+            message=(
+                "approved PLAN revision fails canonical verification "
+                f"admission: {admission_failure.summary}"
+            ),
+        )
 
     audit_result = _persist_plan_revision_audit(
         state=state,

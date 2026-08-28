@@ -237,7 +237,7 @@ RECOVERY_ACTION_CONTRACTS: dict[
         ),
         audit_artifact="verification revision audit record",
         entry_point="autonomous-revise-verification",
-        available=False,
+        available=True,
         introduced_by="R1",
     ),
     "repair-verification-recovery-state": RecoveryActionContract(

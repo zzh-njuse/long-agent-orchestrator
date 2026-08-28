@@ -60,6 +60,9 @@ from long_agent_orchestrator.repair_request import (
     load_repair_request,
     repair_request_directory,
 )
+from long_agent_orchestrator.verification_definition_admission import (
+    preflight_plan_verification_definitions,
+)
 
 SCHEMA_VERSION = 1
 
@@ -810,6 +813,19 @@ def create_repair_plan_application_intent(
     repair_request = (
         validated.repair_request
     )
+
+    # Repair stages append new authoritative verification definitions:
+    # admit them with the canonical no-execution preflight before any
+    # durable intent is recorded.
+    admission_failure = preflight_plan_verification_definitions(
+        normalized_proposal.proposed_plan,
+        repository_path=repository_path,
+    )
+    if admission_failure is not None:
+        raise RepairPlanApplicationSchemaError(
+            "repair plan verification commands fail canonical "
+            f"admission: {admission_failure.summary}"
+        )
 
     existing_path = (
         repair_plan_application_intent_path(

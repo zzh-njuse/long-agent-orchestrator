@@ -18,6 +18,9 @@ from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
     AutonomousPlanStage,
 )
+from long_agent_orchestrator.verification import (
+    preflight_verification_commands,
+)
 
 SCHEMA_VERSION = 1
 
@@ -895,8 +898,17 @@ def _detect_plan_change_types(
 def screen_plan_revision_request(
     current_plan: AutonomousPlanDocument,
     request: PlanRevisionRequest,
+    *,
+    repository_path: Path | None = None,
 ) -> PlanRevisionScreeningResult:
-    """Pre-screen a model request without applying or approving it."""
+    """Pre-screen a model request without applying or approving it.
+
+    When ``repository_path`` is provided, every proposed stage's
+    ``verification_commands`` must also pass the canonical no-execution
+    preflight (the single command-policy authority in
+    ``verification.py``); a failing definition is a rejection, never a
+    silent admission.
+    """
 
     rejection_reasons: list[str] = []
 
@@ -922,6 +934,21 @@ def screen_plan_revision_request(
         rejection_reasons.append(
             "proposed_plan must not set orchestrator-owned runtime fields"
         )
+
+    if repository_path is not None:
+        for stage in request.proposed_plan.stages:
+            preflight_failure = preflight_verification_commands(
+                stage_id=stage.stage_id,
+                commands=stage.verification_commands,
+                repository_path=repository_path,
+            )
+            if preflight_failure is not None:
+                rejection_reasons.append(
+                    f"{stage.stage_id} proposed verification commands "
+                    f"fail canonical preflight "
+                    f"({preflight_failure.category}): "
+                    f"{preflight_failure.reason}"
+                )
 
     detected = _detect_plan_change_types(
         current_plan,
