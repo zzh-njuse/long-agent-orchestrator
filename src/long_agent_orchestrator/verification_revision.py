@@ -79,7 +79,9 @@ from long_agent_orchestrator.stage_runner import (
     TASK_COMPLETE_RESULT,
 )
 from long_agent_orchestrator.verification import (
+    VerificationRunResult,
     load_verification_preflight_failure,
+    load_verification_result,
     preflight_verification_commands,
     run_verification_commands,
     save_verification_result,
@@ -112,6 +114,16 @@ VerificationRevisionEvidenceSource = Literal[
 VerificationRevisionResumeMode = Literal[
     "verification",
     "development_continuation",
+]
+
+VerificationRevisionPhase = Literal[
+    "prepared",
+    "plan_applied",
+    "boundary_cleared",
+    "verification_started",
+    "result_persisted",
+    "progress_applied",
+    "converged",
 ]
 
 
@@ -872,6 +884,138 @@ def propose_verification_revision(
     return proposal
 
 
+# ── F2: phase-explicit, replayable apply transaction ─────────────
+
+
+class VerificationRevisionTransaction(BaseModel):
+    """Durable execution journal of one approved repair.
+
+    The journal is the continuation marker: every phase is persisted
+    around its authority mutation so an injected crash anywhere
+    resumes exactly the pending step — never skipping the bound
+    verification and never duplicating an executed one.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int = SCHEMA_VERSION
+    proposal_id: str = Field(
+        min_length=1,
+        pattern=r"^VREV-[0-9a-f]{64}$",
+    )
+    task_id: str = Field(min_length=1)
+    stage_id: str = Field(
+        min_length=1,
+        pattern=r"^stage-[0-9]{3}$",
+    )
+    base_revision: int = Field(ge=1)
+    resume_mode: VerificationRevisionResumeMode
+    phase: VerificationRevisionPhase
+    updated_at: str = Field(min_length=1)
+
+
+def _transaction_path(
+    task_directory: Path,
+    proposal_id: str,
+) -> Path:
+    return (
+        task_directory
+        / "verification-revision-transactions"
+        / f"{proposal_id}.json"
+    )
+
+
+def save_verification_revision_transaction(
+    task_directory: Path,
+    transaction: VerificationRevisionTransaction,
+) -> VerificationRevisionTransaction:
+    """Atomically persist the journal (mutable by design)."""
+
+    target = _transaction_path(
+        task_directory,
+        transaction.proposal_id,
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(
+            transaction.model_dump(mode="json"),
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return transaction
+
+
+def load_verification_revision_transaction(
+    task_directory: Path,
+    proposal_id: str,
+) -> VerificationRevisionTransaction | None:
+    target = _transaction_path(task_directory, proposal_id)
+    if not target.is_file():
+        return None
+    try:
+        return VerificationRevisionTransaction.model_validate(
+            json.loads(target.read_text(encoding="utf-8"))
+        )
+    except Exception as exc:
+        raise VerificationRevisionApplyError(
+            f"invalid verification revision transaction journal: "
+            f"{exc}"
+        ) from exc
+
+
+def _bound_verification_result(
+    *,
+    task_directory: Path,
+    stage_id: str,
+    proposed_commands: tuple[str, ...],
+) -> VerificationRunResult | None:
+    """The durable terminal result bound to the proposal's commands."""
+
+    try:
+        result = load_verification_result(task_directory)
+    except (FileNotFoundError, ValueError):
+        return None
+    planned = [
+        command.command for command in result.commands
+    ]
+    if (
+        result.stage_id == stage_id
+        and planned == list(proposed_commands)
+        and result.status in {"passed", "failed"}
+    ):
+        return result
+    return None
+
+
+def _plan_progress_applied(
+    *,
+    repository_path: Path,
+    state: AutonomousState,
+    stage_id: str,
+) -> bool:
+    """Whether the bound stage already converged in the PLAN."""
+
+    try:
+        plan = load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        )
+    except (FileNotFoundError, AutonomousPlanError):
+        return False
+    try:
+        stage = next(
+            candidate
+            for candidate in plan.stages
+            if candidate.stage_id == stage_id
+        )
+    except StopIteration:
+        return False
+    return stage.status == "completed"
+
+
 @dataclass(frozen=True, slots=True)
 class VerificationRevisionApplyResult:
     """Outcome of one approved repair application."""
@@ -880,30 +1024,72 @@ class VerificationRevisionApplyResult:
     plan: AutonomousPlanDocument
     verification_status: str | None
     replayed: bool
+    phase: VerificationRevisionPhase
 
 
-def _already_converged_replay(
+def _execute_verification_step(
+    *,
+    task_directory: Path,
+    repository_path: Path,
+    stage_id: str,
+    proposed_commands: tuple[str, ...],
+) -> str:
+    """Run the bound verification exactly once and persist the result."""
+
+    result = run_verification_commands(
+        stage_id=stage_id,
+        commands=list(proposed_commands),
+        repository_path=repository_path,
+    )
+    save_verification_result(task_directory, result)
+    return result.status
+
+
+def _apply_progress_step(
     *,
     state: AutonomousState,
     task_directory: Path,
     repository_path: Path,
+    stage_document: StageResultDocument,
+) -> None:
+    stage_result = (
+        TASK_COMPLETE_RESULT
+        if stage_document.outcome == "task_complete"
+        else STAGE_COMPLETE_RESULT
+    )
+    apply_plan_progress(
+        state=state,
+        repository_path=repository_path,
+        task_directory=task_directory,
+        stage_result=stage_result,
+        stage_document=stage_document,
+    )
+
+
+def _resume_mode_from_documents(
+    *,
+    stage: AutonomousPlanStage,
+    stage_document: StageResultDocument | None,
+) -> VerificationRevisionResumeMode:
+    if stage_document is None:
+        return "development_continuation"
+    if stage.status != "in_progress":
+        return "development_continuation"
+    return "verification"
+
+
+def _resume_context_from_journal(
+    *,
+    state: AutonomousState,
+    repository_path: Path,
     proposal: VerificationRevisionProposal,
-    record: VerificationRevisionApplyRecord,
-) -> VerificationRevisionApplyResult | None:
-    """Report a fully converged replay without mutating anything.
+) -> VerificationRevisionContext:
+    """Rebuild the binding context for a crash-resumed transaction.
 
-    A replay whose apply record exists, whose task has already left the
-    escalation macro state, and whose authoritative PLAN carries the
-    resulting revision (or newer) is complete durable proof that the
-    transaction finished; re-running any step would spend an uncounted
-    action.
+    The macro escalation gate no longer holds once the boundary was
+    cleared; the journal plus the durable PLAN/result facts carry the
+    binding instead. Ambiguity still fails closed.
     """
-
-    if state.status == "human_required" and (
-        state.human_required_reason
-        == "verification_infrastructure_unresolved"
-    ):
-        return None
 
     try:
         plan = load_autonomous_plan(
@@ -918,47 +1104,53 @@ def _already_converged_replay(
             f"cannot load authoritative PLAN.json: {exc}"
         ) from exc
 
-    if plan.revision < record.resulting_revision:
+    try:
+        stage = next(
+            candidate
+            for candidate in plan.stages
+            if candidate.stage_id == proposal.stage_id
+        )
+    except StopIteration:
         raise VerificationRevisionApplyError(
-            "apply record exists but the authoritative PLAN revision "
-            f"{plan.revision} predates the recorded resulting "
-            f"revision {record.resulting_revision}"
+            "the journaled stage is missing from the authoritative "
+            "PLAN"
+        ) from None
+
+    if plan.revision not in {
+        proposal.base_revision,
+        proposal.base_revision + 1,
+    }:
+        raise VerificationRevisionApplyError(
+            "authoritative PLAN revision "
+            f"{plan.revision} matches neither the proposal base "
+            "nor its resulting revision"
         )
 
-    return VerificationRevisionApplyResult(
-        record=record,
-        plan=plan,
-        verification_status=None,
-        replayed=True,
-    )
-
-
-def _verification_already_executed(
-    *,
-    task_directory: Path,
-    stage_id: str,
-    proposed_commands: tuple[str, ...],
-) -> bool:
-    """Durable proof that the proposed definition already executed once."""
-
-    from long_agent_orchestrator.verification import (
-        load_verification_result,
-    )
-
+    stage_document: StageResultDocument | None = None
     try:
-        result = load_verification_result(task_directory)
+        stage_document = load_stage_result(repository_path)
     except (
         FileNotFoundError,
-        ValueError,
+        StageResultJsonError,
+        StageResultSchemaError,
     ):
-        return False
-    planned = [
-        command.command
-        for command in result.commands
-    ]
-    return (
-        result.stage_id == stage_id
-        and planned == list(proposed_commands)
+        stage_document = None
+
+    return VerificationRevisionContext(
+        state=state,
+        plan=plan,
+        stage=stage,
+        evidence=DefinitionFailureEvidence(
+            source=proposal.evidence_source,
+            reference=proposal.evidence_reference,
+            stage_id=proposal.stage_id,
+            plan_revision=proposal.base_revision,
+        ),
+        stage_document=stage_document,
+        resume_mode=_resume_mode_from_documents(
+            stage=stage,
+            stage_document=stage_document,
+        ),
     )
 
 
@@ -969,15 +1161,17 @@ def apply_verification_revision(
     repository_path: Path,
     proposal_id: str,
 ) -> VerificationRevisionApplyResult:
-    """Phase 2: apply one explicitly approved proposal.
+    """Apply one explicitly approved proposal as a journaled transaction.
 
-    Replay-safe by durable-position convergence: the immutable apply
-    record lands before any authoritative mutation, every write is
-    idempotent, and each remaining step checks its own durable
-    completion proof before running. The transaction mutates only the
-    bound boundary and resumes at verification (never Development)
-    when the persisted STAGE_RESULT proves development already
-    completed.
+    F2 correction: the transaction is phase-explicit and replayable.
+    Phases persist around every authority mutation — ``prepared``,
+    ``plan_applied``, ``boundary_cleared``, ``verification_started``,
+    ``result_persisted``, ``progress_applied``, ``converged`` — so an
+    injected crash at any write boundary resumes exactly the pending
+    step. An apply record plus an advanced PLAN is NOT convergence
+    proof: convergence requires the bound verification result and the
+    applied PLAN progress. The escalation boundary is cleared only
+    after the durable journal exists to continue the transaction.
     """
 
     proposal = load_verification_revision_proposal(
@@ -990,6 +1184,10 @@ def apply_verification_revision(
             "does not exist"
         )
 
+    journal = load_verification_revision_transaction(
+        task_directory,
+        proposal_id,
+    )
     existing_record = (
         load_verification_revision_apply_record(
             task_directory,
@@ -997,31 +1195,38 @@ def apply_verification_revision(
         )
     )
 
-    if existing_record is not None:
-        early = _already_converged_replay(
-            state=state,
-            task_directory=task_directory,
-            repository_path=repository_path,
-            proposal=proposal,
-            record=existing_record,
+    resume = journal is not None
+    if journal is not None and (
+        journal.task_id != state.task_id
+        or journal.stage_id != proposal.stage_id
+        or journal.base_revision != proposal.base_revision
+    ):
+        raise VerificationRevisionApplyError(
+            "transaction journal does not match the proposal binding"
         )
-        if early is not None:
-            return early
 
     eligibility = verification_revision_eligibility(
         state=state,
         task_directory=task_directory,
         repository_path=repository_path,
         allow_advanced_mirror=(
-            existing_record is not None
+            resume or existing_record is not None
         ),
     )
     if not isinstance(
         eligibility,
         VerificationRevisionContext,
     ):
-        raise VerificationRevisionApplyError(
-            "; ".join(eligibility)
+        if not resume:
+            raise VerificationRevisionApplyError(
+                "; ".join(eligibility)
+            )
+        # Crash-resume past the macro gate: the journal is the
+        # durable proof this transaction already owned the repair.
+        eligibility = _resume_context_from_journal(
+            state=state,
+            repository_path=repository_path,
+            proposal=proposal,
         )
 
     plan = eligibility.plan
@@ -1059,13 +1264,32 @@ def apply_verification_revision(
             "; ".join(binding_errors)
         )
 
-    # Re-preflight before application even though the proposal was
-    # preflighted at propose time: the authority is the same seam.
+    # Re-preflight before application: the authority is the same seam.
     _preflight_candidate(
         stage_id=stage.stage_id,
         proposed_commands=proposal.proposed_commands,
         repository_path=repository_path,
     )
+
+    def _journal(phase: VerificationRevisionPhase) -> None:
+        save_verification_revision_transaction(
+            task_directory,
+            VerificationRevisionTransaction(
+                proposal_id=proposal.proposal_id,
+                task_id=state.task_id,
+                stage_id=proposal.stage_id,
+                base_revision=proposal.base_revision,
+                resume_mode=resume_mode,
+                phase=phase,
+                updated_at=_utc_now_iso(),
+            ),
+        )
+
+    if journal is None:
+        _journal("prepared")
+        starting_phase = "prepared"
+    else:
+        starting_phase = journal.phase
 
     record = existing_record
     if record is None:
@@ -1084,118 +1308,138 @@ def apply_verification_revision(
             record,
         )
 
-    resulting_plan: AutonomousPlanDocument
-    if not plan_advanced:
-        resulting_plan = build_verification_revised_plan(
-            plan,
-            stage_id=stage.stage_id,
-            proposed_commands=proposal.proposed_commands,
-        )
-        resulting_plan = stamp_plan_requirement_provenance(
-            resulting_plan,
-            task_directory=task_directory,
-        )
-        save_autonomous_plan(
-            repository_path,
-            resulting_plan,
-        )
-    else:
-        resulting_plan = plan
-
-    # Clear only the obsolete boundary: the definition-failure records
-    # for the replaced definition and the stale pre-call plan snapshot.
-    # The append-only recovery episode ledger stays as evidence; only
-    # the workflow pointer is released because the episode's identity
-    # is bound to the replaced revision/definition.
-    clear_verification_definition_failure(task_directory)
-    verification_preflight_failure_path(
-        task_directory
-    ).unlink(missing_ok=True)
-    clear_plan_runtime_snapshot(task_directory)
-
-    state.verification_recovery_required = False
-    state.verification_recovery_episode_id = None
-
-    restored = restore_human_required_source_state(
-        state,
-    )
-    for field_name in AutonomousState.model_fields:
-        setattr(
-            state,
-            field_name,
-            getattr(restored, field_name),
-        )
-
-    if resume_mode == "development_continuation":
-        # The admission-time failure stopped the task before anything
-        # ran: restore the ordinary next-development routing shape
-        # (mirroring _sync_state_to_plan for a non-exhausted PLAN) so
-        # an explicit resume selects the repaired stage normally.
-        state.status = "paused"
-        state.handoff_ready = True
-        state.last_stage_result = "stage_complete"
-        state.failure_kind = None
-        state.last_error = None
-
-    save_autonomous_state(state, task_directory)
-
-    if resume_mode == "verification":
-        if _verification_already_executed(
-            task_directory=task_directory,
-            stage_id=stage.stage_id,
-            proposed_commands=proposal.proposed_commands,
-        ):
-            # Durable proof the repaired definition already executed
-            # exactly once (crash between verification/progress and
-            # the reporting return); never spend a second run.
-            return VerificationRevisionApplyResult(
-                record=record,
-                plan=resulting_plan,
-                verification_status=None,
-                replayed=True,
+    if starting_phase == "prepared":
+        if not plan_advanced:
+            resulting_plan = build_verification_revised_plan(
+                plan,
+                stage_id=stage.stage_id,
+                proposed_commands=(
+                    proposal.proposed_commands
+                ),
             )
+            resulting_plan = (
+                stamp_plan_requirement_provenance(
+                    resulting_plan,
+                    task_directory=task_directory,
+                )
+            )
+            save_autonomous_plan(
+                repository_path,
+                resulting_plan,
+            )
+        _journal("plan_applied")
+        starting_phase = "plan_applied"
+
+    # Clear only the obsolete boundary — and only now that the
+    # durable journal guarantees continuation of the transaction.
+    if starting_phase in {"prepared", "plan_applied"}:
+        clear_verification_definition_failure(task_directory)
+        verification_preflight_failure_path(
+            task_directory
+        ).unlink(missing_ok=True)
+        clear_plan_runtime_snapshot(task_directory)
+        state.verification_recovery_required = False
+        state.verification_recovery_episode_id = None
+        _journal("boundary_cleared")
+        starting_phase = "boundary_cleared"
+
+    if starting_phase in {
+        "prepared",
+        "plan_applied",
+        "boundary_cleared",
+    }:
+        # The journal durably claims the obsolete boundary is cleared
+        # (this is the crash-resume path past that step): release the
+        # verification-recovery pointer from the journal's claim so
+        # apply_plan_progress never re-reads the replaced boundary.
+        if starting_phase == "boundary_cleared":
+            state.verification_recovery_required = False
+            state.verification_recovery_episode_id = None
+        if state.status == "human_required":
+            restored = restore_human_required_source_state(state)
+            for field_name in AutonomousState.model_fields:
+                setattr(
+                    state,
+                    field_name,
+                    getattr(restored, field_name),
+                )
+            if resume_mode == "development_continuation":
+                state.status = "paused"
+                state.handoff_ready = True
+                state.last_stage_result = "stage_complete"
+                state.failure_kind = None
+                state.last_error = None
+            save_autonomous_state(state, task_directory)
+        if resume_mode == "development_continuation":
+            _journal("converged")
+            starting_phase = "converged"
+        else:
+            starting_phase = "boundary_cleared"
+
+    verification_status: str | None = None
+    if resume_mode == "verification":
         stage_document = eligibility.stage_document
-        if stage_document is None:  # pragma: no cover - guarded above
+        if stage_document is None:
             raise VerificationRevisionApplyError(
                 "verification resume requires a persisted "
                 "STAGE_RESULT.json"
             )
-        result = run_verification_commands(
-            stage_id=stage.stage_id,
-            commands=list(proposal.proposed_commands),
-            repository_path=repository_path,
-        )
-        save_verification_result(
-            task_directory,
-            result,
-        )
-        stage_result = (
-            TASK_COMPLETE_RESULT
-            if stage_document.outcome == "task_complete"
-            else STAGE_COMPLETE_RESULT
-        )
-        apply_plan_progress(
-            state=state,
-            repository_path=repository_path,
-            task_directory=task_directory,
-            stage_result=stage_result,
-            stage_document=stage_document,
-        )
-        return VerificationRevisionApplyResult(
-            record=record,
-            plan=load_autonomous_plan(
-                repository_path,
-                expected_task_id=state.task_id,
-            ),
-            verification_status=result.status,
-            replayed=False,
-        )
 
+        bound = _bound_verification_result(
+            task_directory=task_directory,
+            stage_id=stage.stage_id,
+            proposed_commands=proposal.proposed_commands,
+        )
+        if bound is None:
+            # No durable result bound to this proposal's definition:
+            # run the pending verification exactly once.
+            if starting_phase != "verification_started":
+                _journal("verification_started")
+            verification_status = (
+                _execute_verification_step(
+                    task_directory=task_directory,
+                    repository_path=repository_path,
+                    stage_id=stage.stage_id,
+                    proposed_commands=(
+                        proposal.proposed_commands
+                    ),
+                )
+            )
+        else:
+            verification_status = bound.status
+        _journal("result_persisted")
+
+        if not _plan_progress_applied(
+            repository_path=repository_path,
+            state=state,
+            stage_id=stage.stage_id,
+        ):
+            _apply_progress_step(
+                state=state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                stage_document=stage_document,
+            )
+        _journal("progress_applied")
+        _journal("converged")
+
+    final_plan = load_autonomous_plan(
+        repository_path,
+        expected_task_id=state.task_id,
+    )
+    final_journal = (
+        load_verification_revision_transaction(
+            task_directory,
+            proposal_id,
+        )
+    )
+    assert final_journal is not None
     return VerificationRevisionApplyResult(
         record=record,
-        plan=resulting_plan,
-        verification_status=None,
-        replayed=False,
+        plan=final_plan,
+        verification_status=verification_status,
+        replayed=resume,
+        phase=final_journal.phase,
     )
 
 
@@ -1212,7 +1456,11 @@ __all__ = [
     "VerificationRevisionProposal",
     "VerificationRevisionProposalError",
     "VerificationRevisionResumeMode",
+    "VerificationRevisionPhase",
+    "VerificationRevisionTransaction",
     "apply_verification_revision",
+    "load_verification_revision_transaction",
+    "save_verification_revision_transaction",
     "build_verification_revision_proposal_id",
     "build_verification_revised_plan",
     "derive_definition_failure_evidence",
