@@ -279,6 +279,9 @@ from long_agent_orchestrator.verification_failure_diagnoser import (
     SemanticVerificationFailureDiagnoser,
     VerificationFailureDiagnoserService,
 )
+from long_agent_orchestrator.verification_recovery_reconstruction import (
+    repair_verification_recovery_state,
+)
 from long_agent_orchestrator.verification_revision import (
     apply_verification_revision,
     propose_verification_revision,
@@ -5393,6 +5396,135 @@ def _run_autonomous_revise_verification(
         )
 
 
+def _run_autonomous_repair_verification_recovery(
+    arguments: argparse.Namespace,
+) -> int:
+    """Reconstruct one invalid verification recovery state (R2).
+
+    Mechanically converges
+    HUMAN_REQUIRED(verification_recovery_state_invalid) from durable
+    PLAN, preflight/result, attempt, and replay evidence; repeated
+    repair is idempotent; contradictory evidence persists a structured
+    human-choice request and keeps the hard stop.
+    """
+
+    task_id = str(arguments.task_id).strip()
+    if not task_id:
+        raise ValueError("--task-id must not be blank")
+
+    state_root = (
+        Path(arguments.state_root).expanduser().resolve()
+    )
+    task_directory = _task_directory(
+        state_root,
+        task_id,
+    )
+
+    if not task_directory.is_dir():
+        raise ValueError(
+            "Autonomous task does not exist: "
+            f"{task_id}"
+        )
+
+    lock_fd = acquire_autonomous_lock(
+        task_directory
+    )
+
+    try:
+        existing = load_autonomous_state(
+            task_directory
+        )
+
+        if existing is None:
+            raise ValueError(
+                "Autonomous task does not exist: "
+                f"{task_id}"
+            )
+
+        repository_path = (
+            Path(
+                existing.repository_path
+            )
+            .expanduser()
+            .resolve()
+        )
+
+        _validate_repository(
+            repository_path,
+            require_clean=False,
+        )
+
+        result = repair_verification_recovery_state(
+            state=existing,
+            task_directory=task_directory,
+            repository_path=repository_path,
+        )
+
+        if arguments.json_output:
+            print(
+                json.dumps(
+                    {
+                        "recovery": (
+                            "verification_recovery_state_repaired"
+                        ),
+                        "diagnosis": (
+                            result.record.diagnosis
+                        ),
+                        "repair_id": result.record.repair_id,
+                        "stage_id": result.record.stage_id,
+                        "plan_revision": (
+                            result.record.plan_revision
+                        ),
+                        "actions": list(
+                            result.record.actions
+                        ),
+                        "verification_status": (
+                            result.record.verification_status
+                        ),
+                        "choice_required": (
+                            result.choice_required
+                        ),
+                        "replayed": result.replayed,
+                        "status": existing.status,
+                        "human_required_reason": (
+                            existing.human_required_reason
+                        ),
+                    }
+                )
+            )
+        else:
+            print(
+                f"Verification recovery state repair "
+                f"({result.record.diagnosis}): "
+                f"{'; '.join(result.record.actions)}"
+            )
+            if result.choice_required:
+                print(
+                    "Contradictory evidence requires a structured "
+                    "human choice; see "
+                    "verification-recovery-choice-request.json."
+                )
+            else:
+                print(
+                    "Run autonomous-resume to continue the task."
+                )
+
+        _print_autonomous_outcome(
+            existing,
+            json_output=(
+                arguments.json_output
+            ),
+            task_directory=task_directory,
+        )
+        return _autonomous_exit_code(
+            existing
+        )
+    finally:
+        release_autonomous_lock(
+            lock_fd
+        )
+
+
 def _run_autonomous_status(
     arguments: argparse.Namespace,
 ) -> int:
@@ -6921,6 +7053,31 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    autonomous_repair_verification_recovery_parser = (
+        commands.add_parser(
+            "autonomous-repair-verification-recovery",
+            help=(
+                "Mechanically reconstruct "
+                "HUMAN_REQUIRED(verification_recovery_state_invalid) "
+                "from durable evidence"
+            ),
+            description=(
+                "Reconstruct the invalid verification recovery state "
+                "using only durable PLAN, preflight/result, attempt, "
+                "and replay evidence: apply a trusted terminal result, "
+                "safely rerun a launched attempt through the bounded "
+                "recovery budget, release stale or orphaned pointers, "
+                "reclassify provable definition failures, and report "
+                "already-applied replays. Contradictory evidence "
+                "persists a structured human-choice request and keeps "
+                "the hard stop. Repeated repair is idempotent."
+            ),
+        )
+    )
+    _add_lookup_arguments(
+        autonomous_repair_verification_recovery_parser
+    )
+
     autonomous_graph_status_parser = commands.add_parser(
         "autonomous-graph-status",
         help=(
@@ -7060,6 +7217,16 @@ def main(
         ):
             return _run_autonomous_revise_verification(
                 arguments
+            )
+
+        if (
+            arguments.command
+            == "autonomous-repair-verification-recovery"
+        ):
+            return (
+                _run_autonomous_repair_verification_recovery(
+                    arguments
+                )
             )
 
         if arguments.command == "autonomous-status":

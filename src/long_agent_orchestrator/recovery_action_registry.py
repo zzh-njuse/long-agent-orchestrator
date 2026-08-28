@@ -257,7 +257,7 @@ RECOVERY_ACTION_CONTRACTS: dict[
         ),
         audit_artifact="verification-recovery.json (append-only)",
         entry_point="autonomous-repair-verification-recovery",
-        available=False,
+        available=True,
         introduced_by="R2",
     ),
     "reconcile-plan-state": RecoveryActionContract(
