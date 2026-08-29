@@ -253,3 +253,22 @@ existing unhealed proposal:
 --proposal-id <VREV-id>`. Post-fix gates: 2894 tests, Ruff clean,
 mypy 165 source files clean, `git diff --check fd4d001..HEAD` clean,
 status clean.
+
+**Addendum (2026-08-28, correction of the progress-source fix).** Two
+review findings on the first fix were corrected: (1) the unhealed
+probe now uses a historical healed proof — the authoritative revision
+is at least the transaction result, the bound stage remains
+completed, and the state mirrors the CURRENT authoritative PLAN — so
+a fully healed transaction stays healed after a later legitimate
+revision (a below-result plan/state revision remains unhealed), while
+the active application keeps its strict exact-resulting-revision
+proof; (2) the false-converged heal classifies the pre-heal failure
+marker BEFORE any mutation, execution, or journal advance and clears
+only the exact transaction-owned legacy bootstrap-plan rejection
+shape (the reproduced incident marker); a non-neutral foreign failure
+fails closed with `VerificationRevisionApplyError` leaving PLAN,
+state, error, and journal bytes untouched and no new convergence
+claim. Regressions cover the healed-then-advanced-to-16 case (probe
+silent, action not advertised) and the foreign-marker case
+(byte-preserved fail-closed). Post-correction gates: 2896 tests,
+Ruff clean, mypy 165 source files clean.

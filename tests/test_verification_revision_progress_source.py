@@ -446,6 +446,11 @@ def test_false_converged_legacy_shape_heals_on_replay(
             "status": "paused",
             "failure_kind": None,
             "last_stage_result": "plan_invalid",
+            "last_plan_error": (
+                "bootstrap PLAN must not exceed 30 stages, got "
+                "45; the lifetime bound of 90 stages only applies "
+                "to later human-approved revisions"
+            ),
             "last_error": (
                 "Persistent plan error: bootstrap PLAN must not "
                 "exceed 30 stages, got 45; the lifetime bound of "
@@ -507,3 +512,223 @@ def test_false_converged_legacy_shape_heals_on_replay(
     assert journal.phase == "converged"
     assert bootstrap_calls == []
     assert autonomous_plan_path(repository).exists()
+
+
+def test_healed_transaction_stays_healed_after_later_revision(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A later legitimate revision never revives a healed VREV."""
+
+    from long_agent_orchestrator.verification_revision import (
+        unhealed_verification_revision_transaction,
+    )
+
+    repository, task_directory = _escalated_fixture(
+        tmp_path, "historical"
+    )
+    proposal = _propose(repository, task_directory)
+    _forbid_bootstrap(monkeypatch)
+
+    apply_verification_revision(
+        state=load_autonomous_state(task_directory),
+        task_directory=task_directory,
+        repository_path=repository,
+        proposal_id=proposal.proposal_id,
+    )
+    # Fully healed right after the apply.
+    assert (
+        unhealed_verification_revision_transaction(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+        )
+        is None
+    )
+
+    # A later legitimate human-approved revision advances the PLAN
+    # (here: the same stages at revision 16) and the synchronized
+    # state follows it.
+    advanced = load_autonomous_plan(repository)
+    advanced = advanced.model_copy(deep=True)
+    advanced.revision = BASE_REVISION + 2
+    save_autonomous_plan(repository, advanced)
+    advanced_state = load_autonomous_state(task_directory)
+    advanced_state.plan_revision = advanced.revision
+    save_autonomous_state(advanced_state, task_directory)
+
+    # The historical 14->15 transaction stays healed, and the action
+    # is not advertised solely because of it.
+    assert (
+        unhealed_verification_revision_transaction(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+        )
+        is None
+    )
+    eligibility = evaluate_recovery_actions_deep(
+        state=load_autonomous_state(task_directory),
+        task_directory=task_directory,
+        repository_path=repository,
+    )
+    assert "revise-verification-definition" not in (
+        eligibility.admissible_actions
+    )
+
+    # The strict active-application proof still demands the exact
+    # resulting revision: a replay against the advanced plan fails
+    # closed instead of converging onto a foreign revision.
+    from long_agent_orchestrator.verification_revision import (
+        VerificationRevisionApplyError as _ApplyError,
+    )
+
+    with pytest.raises(_ApplyError):
+        apply_verification_revision(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+            proposal_id=proposal.proposal_id,
+        )
+
+
+def test_foreign_failure_marker_blocks_heal_preserving_bytes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An unrelated later failure is never cleared by the heal."""
+
+    repository, task_directory = _escalated_fixture(
+        tmp_path, "foreign"
+    )
+    proposal = _propose(repository, task_directory)
+    _forbid_bootstrap(monkeypatch)
+
+    # Same false-converged durable shape as the reproduced incident,
+    # but the state carries an unrelated LATER failure marker.
+    current = load_autonomous_plan(repository)
+    revised = build_verification_revised_plan(
+        current,
+        stage_id=BOUND_STAGE,
+        proposed_commands=[GOOD_COMMAND],
+    )
+    save_autonomous_plan(repository, revised)
+    save_verification_result(
+        task_directory,
+        VerificationRunResult(
+            schema_version=1,
+            stage_id=BOUND_STAGE,
+            repository_path=str(repository),
+            started_at="2026-08-28T00:00:00+00:00",
+            completed_at="2026-08-28T00:00:01+00:00",
+            status="passed",
+            passed=True,
+            commands=(
+                VerificationCommandResult(
+                    command=GOOD_COMMAND,
+                    executed_command=GOOD_COMMAND,
+                    status="passed",
+                    exit_code=0,
+                    stdout="",
+                    stderr="",
+                    duration_seconds=0.1,
+                ),
+            ),
+        ),
+    )
+    save_verification_revision_transaction(
+        task_directory,
+        VerificationRevisionTransaction(
+            proposal_id=proposal.proposal_id,
+            task_id=TASK_ID,
+            stage_id=BOUND_STAGE,
+            base_revision=BASE_REVISION,
+            resume_mode="verification",
+            phase="converged",
+            updated_at="2026-08-28T00:00:02+00:00",
+        ),
+    )
+    from long_agent_orchestrator.autonomous_plan import (
+        _plan_snapshot_path,
+    )
+    from long_agent_orchestrator.verification_definition_admission import (
+        clear_verification_definition_failure,
+    )
+
+    clear_verification_definition_failure(task_directory)
+    verification_preflight_failure_path(
+        task_directory
+    ).unlink(missing_ok=True)
+    _plan_snapshot_path(task_directory).unlink(missing_ok=True)
+    foreign = AutonomousState.model_validate(
+        {
+            "task_id": TASK_ID,
+            "repository_path": str(repository),
+            "task_description": "d",
+            "base_commit": "abc123",
+            "status": "blocked",
+            "failure_kind": "process_error",
+            "last_stage_result": "error:process_error",
+            "last_plan_error": (
+                "later unrelated invocation failure"
+            ),
+            "last_error": "later unrelated invocation failure",
+            "plan_required": True,
+            "plan_revision": BASE_REVISION,
+            "plan_stage_count": STAGE_COUNT,
+            "completed_plan_stages": 41,
+            "current_plan_stage_id": BOUND_STAGE,
+            "stage_count": 42,
+        }
+    )
+    save_autonomous_state(foreign, task_directory)
+
+    plan_bytes = autonomous_plan_path(repository).read_bytes()
+    state_bytes = (
+        task_directory / "autonomous-state.json"
+    ).read_bytes()
+    journal_path = (
+        task_directory
+        / "verification-revision-transactions"
+        / f"{proposal.proposal_id}.json"
+    )
+    journal_bytes = journal_path.read_bytes()
+
+    with pytest.raises(
+        VerificationRevisionApplyError,
+        match="unrelated failure",
+    ):
+        apply_verification_revision(
+            state=load_autonomous_state(task_directory),
+            task_directory=task_directory,
+            repository_path=repository,
+            proposal_id=proposal.proposal_id,
+        )
+
+    # Fail-closed before any authoritative mutation: PLAN, state,
+    # and journal bytes are unchanged and no new convergence claim
+    # exists; the foreign marker survives untouched.
+    assert (
+        autonomous_plan_path(repository).read_bytes()
+        == plan_bytes
+    )
+    assert (
+        task_directory / "autonomous-state.json"
+    ).read_bytes() == state_bytes
+    assert journal_path.read_bytes() == journal_bytes
+    assert (
+        load_autonomous_plan(repository)
+        .stages[41]
+        .status
+        == "in_progress"
+    )
+    persisted = load_autonomous_state(task_directory)
+    assert persisted.failure_kind == "process_error"
+    assert (
+        persisted.last_error
+        == "later unrelated invocation failure"
+    )
+    journal = load_verification_revision_transaction(
+        task_directory,
+        proposal.proposal_id,
+    )
+    assert journal is not None
+    assert journal.phase == "converged"

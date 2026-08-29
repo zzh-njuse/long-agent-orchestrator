@@ -1104,6 +1104,31 @@ def _pin_revised_plan_runtime_source(
     save_plan_runtime_snapshot(task_directory, authoritative)
 
 
+def _state_mirrors_plan(
+    state: AutonomousState,
+    plan: AutonomousPlanDocument,
+) -> bool:
+    """Whether the state mirror fields equal the given PLAN."""
+
+    expected_completed = completed_plan_stage_count(plan)
+    in_progress = next(
+        (
+            candidate
+            for candidate in plan.stages
+            if candidate.status == "in_progress"
+        ),
+        None,
+    )
+    expected_current = (
+        None if in_progress is None else in_progress.stage_id
+    )
+    return (
+        state.plan_stage_count == len(plan.stages)
+        and state.completed_plan_stages == expected_completed
+        and state.current_plan_stage_id == expected_current
+    )
+
+
 def _revision_progress_proven(
     *,
     repository_path: Path,
@@ -1111,12 +1136,13 @@ def _revision_progress_proven(
     stage_id: str,
     expected_revision: int,
 ) -> tuple[bool, str | None]:
-    """Prove the revised PLAN progress and the state mirrors.
+    """Strict proof for the ACTIVE application (exact revision).
 
     A converged journal claim requires more than the journal: the
-    bound stage must be completed in the authoritative PLAN and the
-    state mirrors must equal the resulting revision, its completed
-    count, and its current stage.
+    bound stage must be completed in the authoritative PLAN, the
+    authoritative revision must equal this transaction's resulting
+    revision, and the state mirrors must equal that revision, its
+    completed count, and its current stage.
     """
 
     try:
@@ -1144,25 +1170,28 @@ def _revision_progress_proven(
             f"the bound stage {stage_id} is {stage.status!r}, not "
             "completed",
         )
-    expected_completed = completed_plan_stage_count(plan)
-    in_progress = next(
-        (
-            candidate
-            for candidate in plan.stages
-            if candidate.status == "in_progress"
-        ),
-        None,
-    )
-    expected_current = (
-        None if in_progress is None else in_progress.stage_id
-    )
-    mirrors = (
-        state.plan_revision == expected_revision,
-        state.plan_stage_count == len(plan.stages),
-        state.completed_plan_stages == expected_completed,
-        state.current_plan_stage_id == expected_current,
-    )
-    if not all(mirrors):
+    if plan.revision != expected_revision:
+        return (
+            False,
+            "the authoritative PLAN revision "
+            f"{plan.revision} is not this transaction's resulting "
+            f"revision {expected_revision}",
+        )
+    if state.plan_revision != expected_revision or (
+        not _state_mirrors_plan(state, plan)
+    ):
+        expected_completed = completed_plan_stage_count(plan)
+        in_progress = next(
+            (
+                candidate
+                for candidate in plan.stages
+                if candidate.status == "in_progress"
+            ),
+            None,
+        )
+        expected_current = (
+            None if in_progress is None else in_progress.stage_id
+        )
         return (
             False,
             "the state mirrors do not equal the revised PLAN "
@@ -1176,22 +1205,145 @@ def _revision_progress_proven(
     return True, None
 
 
+def _historical_transaction_healed(
+    *,
+    repository_path: Path,
+    state: AutonomousState,
+    stage_id: str,
+    resulting_revision: int,
+) -> tuple[bool, str | None]:
+    """Historical proof used when scanning past transactions.
+
+    A fully healed transaction stays healed after later legitimate
+    PLAN revisions: the authoritative revision is at least the
+    transaction's resulting revision, the bound stage remains
+    completed, and the state mirrors the CURRENT authoritative PLAN.
+    An authoritative or mirror revision below the transaction result
+    remains unhealed. The active application keeps its strict
+    exact-revision proof; this looser bound is only for advertising.
+    """
+
+    try:
+        plan = load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        )
+    except (FileNotFoundError, AutonomousPlanError) as exc:
+        return False, f"the authoritative PLAN is unreadable: {exc}"
+    if plan.revision < resulting_revision:
+        return (
+            False,
+            f"the authoritative PLAN revision {plan.revision} is "
+            f"below the transaction result {resulting_revision}",
+        )
+    try:
+        stage = next(
+            candidate
+            for candidate in plan.stages
+            if candidate.stage_id == stage_id
+        )
+    except StopIteration:
+        return (
+            False,
+            f"the bound stage {stage_id} is missing from the "
+            "authoritative PLAN",
+        )
+    if stage.status != "completed":
+        return (
+            False,
+            f"the bound stage {stage_id} is {stage.status!r}, not "
+            "completed",
+        )
+    if (
+        state.plan_revision != plan.revision
+        or not _state_mirrors_plan(state, plan)
+    ):
+        return (
+            False,
+            "the state mirrors do not equal the authoritative PLAN "
+            f"at revision {plan.revision} "
+            f"(state revision {state.plan_revision!r})",
+        )
+    return True, None
+
+
+_PRE_HEAL_NEUTRAL = "neutral"
+_PRE_HEAL_OWNED = "owned"
+_PRE_HEAL_FOREIGN = "foreign"
+
+
+def _classify_pre_heal_marker(
+    state: AutonomousState,
+) -> tuple[str, str]:
+    """Classify the failure marker carried into a legacy heal.
+
+    ``neutral`` — no failure marker at all. ``owned`` — exactly the
+    legacy transaction-owned bootstrap-plan rejection shape this
+    incident reproduced (the ``plan_invalid`` marker
+    ``apply_plan_progress`` records when a revised lifetime PLAN is
+    misrouted through bootstrap normalization; a future explicit
+    provenance owned by the transaction would be classified here
+    too). ``foreign`` — anything else: an unrelated later failure
+    that this transaction must neither clear nor overwrite.
+    """
+
+    if (
+        state.failure_kind is None
+        and state.last_error is None
+        and state.last_plan_error is None
+    ):
+        return _PRE_HEAL_NEUTRAL, ""
+    owned = (
+        state.failure_kind is None
+        and state.last_stage_result == "plan_invalid"
+        and isinstance(state.last_error, str)
+        and state.last_error.startswith(
+            "Persistent plan error: bootstrap PLAN must not exceed"
+        )
+        and (
+            state.last_plan_error is None
+            or (
+                isinstance(state.last_plan_error, str)
+                and state.last_plan_error.startswith(
+                    "bootstrap PLAN must not exceed"
+                )
+            )
+        )
+    )
+    if owned:
+        return (
+            _PRE_HEAL_OWNED,
+            state.last_error or "",
+        )
+    detail = (
+        state.failure_kind
+        or state.last_stage_result
+        or state.last_error
+        or "an unrelated failure"
+    )
+    return _PRE_HEAL_FOREIGN, str(detail)
+
+
 def unhealed_verification_revision_transaction(
     *,
     state: AutonomousState,
     task_directory: Path,
     repository_path: Path,
 ) -> str | None:
-    """A journaled transaction whose progress is not proven, if any.
+    """A journaled transaction whose progress is not healed, if any.
 
     Scans the durable transaction journals for this task and returns
-    the proposal id of the first one whose bound stage is not
-    completed in the authoritative PLAN or whose state mirrors do
-    not equal the resulting revision — the false-converged legacy
-    shape included. Read-only; used by the shared deep eligibility
-    so an unhealed transaction keeps ``revise-verification-
-    definition`` executable (a converged marker alone never
-    suppresses the progress proof).
+    the proposal id of the first one that is not historically healed
+    — the false-converged legacy shape included. Healing here uses
+    the historical proof: the authoritative revision is at least the
+    transaction result, the bound stage remains completed, and the
+    state mirrors the CURRENT authoritative PLAN — so a fully healed
+    transaction stays healed after later legitimate revisions, while
+    a plan/state revision below the transaction result remains
+    unhealed. Read-only; used by the shared deep eligibility so an
+    unhealed transaction keeps ``revise-verification-definition``
+    executable (a converged marker alone never suppresses the
+    progress proof).
     """
 
     directory = (
@@ -1211,13 +1363,13 @@ def unhealed_verification_revision_transaction(
             continue
         if journal is None or journal.task_id != state.task_id:
             continue
-        proven, _why = _revision_progress_proven(
+        healed, _why = _historical_transaction_healed(
             repository_path=repository_path,
             state=state,
             stage_id=journal.stage_id,
-            expected_revision=journal.base_revision + 1,
+            resulting_revision=journal.base_revision + 1,
         )
-        if not proven:
+        if not healed:
             return path.stem
     return None
 
@@ -1553,6 +1705,39 @@ def apply_verification_revision(
             repository_path=repository_path,
         )
 
+        was_applied = _plan_progress_applied(
+            repository_path=repository_path,
+            state=state,
+            stage_id=stage.stage_id,
+        )
+        healing_unproven = (
+            not was_applied
+            and starting_phase in {
+                "progress_applied",
+                "converged",
+            }
+        )
+        pre_heal_kind, pre_heal_detail = (
+            _classify_pre_heal_marker(state)
+            if healing_unproven
+            else (_PRE_HEAL_NEUTRAL, "")
+        )
+        if healing_unproven and (
+            pre_heal_kind == _PRE_HEAL_FOREIGN
+        ):
+            # A foreign failure marker must neither be cleared nor
+            # overwritten by this transaction's heal: fail closed
+            # BEFORE any authoritative mutation, execution, or
+            # journal advance. The transaction stays resumable and
+            # no new convergence claim is written.
+            raise VerificationRevisionApplyError(
+                "the state carries an unrelated failure "
+                f"({pre_heal_detail}); resolve it before replaying "
+                "this transaction — the heal never clears a "
+                "foreign marker, and the transaction stays "
+                "resumable"
+            )
+
         bound = _bound_verification_result(
             task_directory=task_directory,
             stage_id=stage.stage_id,
@@ -1578,11 +1763,6 @@ def apply_verification_revision(
             verification_status = bound.status
         _journal("result_persisted")
 
-        was_applied = _plan_progress_applied(
-            repository_path=repository_path,
-            state=state,
-            stage_id=stage.stage_id,
-        )
         if not was_applied:
             try:
                 _apply_progress_step(
@@ -1616,23 +1796,22 @@ def apply_verification_revision(
                 f"stage and the state mirrors ({why}); the "
                 "transaction stays resumable at result_persisted"
             )
-        if not was_applied and starting_phase in {
-            "progress_applied",
-            "converged",
-        }:
+        if healing_unproven:
             # False-converged heal: the journal claimed past the
-            # progress this invocation just applied and proved. The
-            # proven application supersedes this transaction's own
-            # stale failure marker (the reproduced bootstrap
-            # rejection); a foreign failure is never cleared here
-            # because the marker must carry this transaction's
-            # plan_invalid shape and the mirrors are now proven.
+            # progress this invocation just applied and proved. A
+            # neutral marker only takes the ordinary completed-stage
+            # routing facts; the owned classification clears exactly
+            # the legacy bootstrap-plan rejection this transaction
+            # itself produced (the reproduced incident shape). A
+            # foreign marker never reaches here — it failed closed
+            # before the mutation.
             state.status = "paused"
-            state.failure_kind = None
             state.last_stage_result = "stage_complete"
-            state.last_plan_error = None
-            state.last_error = None
             state.handoff_ready = True
+            if pre_heal_kind == _PRE_HEAL_OWNED:
+                state.failure_kind = None
+                state.last_plan_error = None
+                state.last_error = None
             save_autonomous_state(state, task_directory)
         _journal("progress_applied")
         _journal("converged")
