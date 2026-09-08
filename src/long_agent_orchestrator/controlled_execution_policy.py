@@ -110,6 +110,60 @@ class ControlledExecutionPolicyError(ValueError):
     """Candidate argv violates Controller-owned execution policy."""
 
 
+def normalize_workspace_argv(
+    argv: Sequence[str],
+    *,
+    repository_path: Path,
+) -> tuple[str, ...]:
+    """Map host repository path arguments into the sandbox workspace.
+
+    Controlled execution chroots the disposable Product Snapshot at
+    ``/workspace``.  Auditor candidates may still name the authoritative host
+    repository in a standalone argv element (most commonly ``npm --prefix``)
+    or as an option value such as ``--prefix=/host/repository``.  Preserve the
+    candidate text for provenance, but mechanically translate those bounded
+    path forms before classification and execution.
+
+    Deliberately do not rewrite arbitrary substrings such as inline source
+    code: interpreting those strings would give the Controller semantic
+    authority it does not own.
+    """
+
+    requested_argv = _normalize_argv(argv)
+    repository = str(repository_path.resolve())
+    repository_prefix = f"{repository}/"
+
+    def normalize_path(value: str) -> str:
+        if value == repository:
+            return "/workspace"
+        if value.startswith(repository_prefix):
+            return f"/workspace/{value[len(repository_prefix):]}"
+        return value
+
+    normalized: list[str] = []
+
+    for index, argument in enumerate(requested_argv):
+        if index == 0:
+            normalized.append(argument)
+            continue
+
+        direct = normalize_path(argument)
+        if direct != argument:
+            normalized.append(direct)
+            continue
+
+        if "=" in argument:
+            option, value = argument.split("=", 1)
+            normalized_value = normalize_path(value)
+            if normalized_value != value:
+                normalized.append(f"{option}={normalized_value}")
+                continue
+
+        normalized.append(argument)
+
+    return tuple(normalized)
+
+
 @dataclass(
     frozen=True,
     slots=True,

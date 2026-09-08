@@ -405,6 +405,7 @@ class PhaseBOrchestrationService:
         ] = []
 
         protocol_correction_feedback: str | None = None
+        correction_resume_session_id: str | None = None
         committed_nonterminal_count = 0
 
         while True:
@@ -416,6 +417,7 @@ class PhaseBOrchestrationService:
             rejected_candidate_payload: (
                 str | None
             ) = None
+            candidate_session_id: str | None = None
 
             try:
                 turn_result = (
@@ -430,6 +432,9 @@ class PhaseBOrchestrationService:
                         ),
                         protocol_correction_feedback=(
                             protocol_correction_feedback
+                        ),
+                        resume_session_id=(
+                            correction_resume_session_id
                         ),
                     )
                 )
@@ -447,6 +452,14 @@ class PhaseBOrchestrationService:
                     turn.model_dump_json(
                         exclude_none=True,
                     )
+                )
+
+                candidate_session_id = (
+                    turn_result
+                    .invocation
+                    .outcome
+                    .result
+                    .session_id
                 )
 
                 preflight = (
@@ -526,6 +539,19 @@ class PhaseBOrchestrationService:
                     )
                 )
 
+                # Preflight rejects before every authoritative Phase B write.
+                # Resume that Auditor session for the bounded correction so
+                # its inspection work is retained. Invocation/protocol
+                # failures have no candidate context and remain fresh.
+                correction_resume_session_id = (
+                    candidate_session_id
+                    if isinstance(
+                        exc,
+                        PhaseBPreflightValidationError,
+                    )
+                    else None
+                )
+
                 if (
                     rejected_candidate_payload
                     is not None
@@ -557,6 +583,7 @@ class PhaseBOrchestrationService:
                 continue
 
             protocol_correction_feedback = None
+            correction_resume_session_id = None
 
             if (
                 terminal_grace

@@ -14,6 +14,7 @@ from long_agent_orchestrator.controlled_execution_policy import (
     SANDBOX_EXECUTABLE_PATH,
     ControlledExecutionPolicyError,
     approve_controlled_execution_argv,
+    normalize_workspace_argv,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -153,3 +154,58 @@ def test_policy_rejects_string_instead_of_argv_sequence() -> None:
         match="sequence of arguments",
     ):
         approve_controlled_execution_argv("python3")
+
+
+def test_workspace_argv_normalizes_bounded_repository_paths(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "product"
+    repository.mkdir()
+
+    assert normalize_workspace_argv(
+        (
+            "npm",
+            "--prefix",
+            str(repository),
+            "run",
+            "build",
+            f"--config={repository}/vite.config.ts",
+        ),
+        repository_path=repository,
+    ) == (
+        "npm",
+        "--prefix",
+        "/workspace",
+        "run",
+        "build",
+        "--config=/workspace/vite.config.ts",
+    )
+
+
+def test_workspace_argv_does_not_rewrite_inline_code(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "product"
+    repository.mkdir()
+    inline = f"import('{repository}/src/index.ts')"
+
+    assert normalize_workspace_argv(
+        ("node", "-e", inline),
+        repository_path=repository,
+    ) == ("node", "-e", inline)
+
+
+def test_workspace_argv_preserves_bound_project_executable(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "product"
+    repository.mkdir()
+    executable = repository / ".venv" / "bin" / "python"
+
+    assert normalize_workspace_argv(
+        (str(executable), str(repository / "app.py")),
+        repository_path=repository,
+    ) == (
+        str(executable),
+        "/workspace/app.py",
+    )

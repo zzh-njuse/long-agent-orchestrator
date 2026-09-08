@@ -34,7 +34,11 @@ from long_agent_orchestrator.handoff_docs import (
 # ══════════════════════════════════════════════════════════════════
 
 
-HumanInputType = Literal["stage_decision", "plan_revision"]
+HumanInputType = Literal[
+    "stage_decision",
+    "plan_revision",
+    "initial_plan_approval",
+]
 
 
 @dataclass(frozen=True)
@@ -111,7 +115,13 @@ class HumanResponse:
 _HUMAN_DECISION_FIELDS = ("Question", "Recommendation", "Fallback")
 _PENDING_SCHEMA_VERSION = 1
 _RESPONSE_SCHEMA_VERSION = 1
-_VALID_INPUT_TYPES = frozenset({"stage_decision", "plan_revision"})
+_VALID_INPUT_TYPES = frozenset(
+    {
+        "stage_decision",
+        "plan_revision",
+        "initial_plan_approval",
+    }
+)
 
 
 def _require_int_field(
@@ -326,9 +336,9 @@ def _pending_input_type(data: dict[str, object]) -> HumanInputType:
     value = data.get("input_type", "stage_decision")
     if value not in _VALID_INPUT_TYPES:
         raise ValueError(
-            "pending-human-input.json input_type must be "
-            "'stage_decision' or 'plan_revision', "
-            f"got {value!r}"
+            "pending-human-input.json input_type must be one of "
+            "'stage_decision', 'plan_revision' or "
+            f"'initial_plan_approval', got {value!r}"
         )
     return cast(HumanInputType, value)
 

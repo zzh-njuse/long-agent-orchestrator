@@ -1,12 +1,18 @@
 # long-agent-orchestrator
 
+See [the documentation map](docs/README.md) for current contracts and roadmap status.
+
 A durable wrapper for running long-lived Claude Code tasks with explicit state,
 stage handoff, recovery, and human-decision support.
 
 The design keeps authority boundaries explicit:
 
-- Development Claude owns planning, implementation, repository inspection, and
-  exploratory local checks inside the current development stage.
+- A planning-only model invocation proposes the initial persistent PLAN and
+  its unified Development turn fuse; it cannot edit implementation files.
+- The human approves the exact PLAN revision and content fingerprint before
+  Development may begin.
+- Development Claude owns implementation, repository inspection, and
+  exploratory local checks inside the current approved development stage.
 - The orchestrator-owned external verifier is authoritative for configured
   persistent-plan verification commands and their pass/fail evidence.
 - The persistent-plan structured finalizer independently judges current-stage
@@ -37,7 +43,7 @@ The package exposes both `long-agent` and `long-agent-orchestrator`.
 
 ## Quick start
 
-Start an autonomous task:
+Start a persistent-plan autonomous task:
 
 ```bash
 uv run long-agent autonomous-start \
@@ -46,24 +52,35 @@ uv run long-agent autonomous-start \
   --description "Implement the requested change and verify it." \
   --persistent-plan \
   --context-guard \
-  --continuous \
-  --max-stages 20 \
-  --max-turns 40
+  --max-stages 20
 ```
 
-Inspect status:
+This start is planning-only. It persists `docs/agent/PLAN.json`, including the
+model-recommended `execution_policy.development_max_turns`, and returns at the
+blocking initial PLAN approval gate without starting `stage-001`.
+
+Inspect the status and review the complete PLAN:
 
 ```bash
 uv run long-agent autonomous-status \
   --task-id example-task
 ```
 
-Resume a paused or waiting task:
+Approve the exact reviewed PLAN, then explicitly resume Development:
 
 ```bash
+uv run long-agent autonomous-answer \
+  --task-id example-task \
+  --message approve
+
 uv run long-agent autonomous-resume \
-  --task-id example-task
+  --task-id example-task \
+  --continuous
 ```
+
+Use `--message revise` with concrete feedback to run another planning-only
+round, or `--message reject` to block the task. Approval never starts
+Development by itself.
 
 One `autonomous-resume` continues across every mechanically-known phase
 boundary — Stage → Stage, plan exhaustion → Completion Audit, Audit →
@@ -71,33 +88,32 @@ committed repair stages, Repair → re-Audit, bounded recovery — until a
 true operator boundary (human decision, hard budget, nonrecoverable
 state, or completion). Passing `--continuous` additionally makes the
 invocation wait inline (up to `--human-wait-minutes`) for an unresolved
-human decision instead of returning to the operator immediately. See
+timeout-eligible human decision; it never auto-approves PLAN input.
+
+For legacy tasks, `--max-turns` remains the Development fuse. A current
+persistent PLAN instead uses its reviewed `execution_policy`; an explicit
+`autonomous-resume --max-turns N` is the narrow operator override. See
 `docs/autonomous-lifecycle.md` for the full contract.
-
-Answer a pending human decision:
-
-```bash
-uv run long-agent autonomous-answer \
-  --task-id example-task \
-  --message "Proceed with the recommended option."
-```
 
 Use `--state-root` on each command when task state should live somewhere other
 than the default user state directory.
 
 ## Persistent autonomous plan
 
-For large continuous tasks, pass `--persistent-plan`. The first Claude session
-creates `docs/agent/PLAN.json` before implementation and chooses the complete
-technical decomposition itself. The user does not manually split the task.
+For large continuous tasks, pass `--persistent-plan`. A dedicated read-only
+planning invocation proposes `docs/agent/PLAN.json` before implementation:
+the complete technical decomposition plus one unified
+`execution_policy.development_max_turns` runaway fuse. There is no arbitrary
+30-stage bootstrap cap; the technical PLAN namespace limit is 999 stages.
 
 The outer orchestrator then owns plan runtime state:
 
 ```text
-Claude creates ordered stage definitions
-→ orchestrator normalizes all stages to pending
-→ orchestrator selects the first dependency-ready stage
-→ one fresh Claude session executes that stage
+planning-only model proposes ordered stages + Development fuse
+→ Controller validates commands and normalizes runtime fields
+→ blocking human review freezes the exact revision + content fingerprint
+→ a later explicit autonomous-resume selects stage-001
+→ one fresh Development session executes that stage
 → verified STAGE_RESULT.json updates PLAN.json
 → repeat until every planned stage is complete
 ```
@@ -105,7 +121,11 @@ Claude creates ordered stage definitions
 Claude may read the plan but cannot pre-complete stages, alter retry counters,
 or silently rewrite future stage definitions during a development call. The
 orchestrator snapshots and restores the authoritative pre-call plan. A stage
-with failed verification is retried up to three times, then becomes blocked.
+has a hard three-attempt Development budget. Exact `max_turns` exhaustion
+first receives one bounded context-enriched retry; repeated exhaustion may
+apply one mechanically validated structural split of only that stage. Invalid
+or semantic split proposals fail closed for human review. Other eligible
+failed verification retries remain bounded by the same stage budget.
 A premature `task_complete` is downgraded to `stage_complete` while planned
 stages remain. When every plan stage is complete but the last development
 session returns only `stage_complete`, the orchestrator starts one independent
@@ -148,6 +168,21 @@ PLAN_COMPLETE
 A task without an explicitly activated revision keeps legacy semantics; the
 active revision is always read from the explicit pointer and is never
 inferred from revision numbers or file timestamps.
+
+## Task Audit Phase B correction sessions
+
+Normal Phase B turns are independent fresh sessions. After an accepted turn is
+committed, the Controller rebuilds authoritative context before the next fresh
+turn.
+
+One narrow exception prevents expensive audit work from being discarded: when
+Controller preflight rejects a candidate atomically before any PBTXN, Check,
+EXEC, Evidence, or Check Result write, the bounded protocol-correction attempt
+resumes that rejected Auditor session with structured validator feedback.
+Authoritative state is unchanged and the candidate remains rejected. The
+durable protocol-correction budget still applies; a rejected correction does
+not consume the separate committed-turn interaction limit. Invocation/protocol
+failures without a parsed candidate remain fresh-session corrections.
 
 ## Stage protocol
 
@@ -199,7 +234,10 @@ When Development Claude ends without a trustworthy result:
 - the structured finalizer reviews repository and verifier evidence;
 - the structured finalizer does not modify product implementation;
 - controller code persists accepted finalizer HANDOFF and STAGE_RESULT output;
-- finalizer failure does not recursively start another finalizer.
+- finalizer failure does not recursively start another finalizer;
+- for exact `max_turns` only, recovery exhaustion may authorize one
+  context-enriched Development retry and then one bounded structural split,
+  provided the hard stage-attempt budget still has room.
 
 idle_timeout and overall process timeout have one additional bounded option.
 When the interrupted Development Claude session is preserved and eligible, a
@@ -329,9 +367,17 @@ source is unavailable.
 
 ## External context guard
 
-For the NVIDIA shim route, pass `--context-guard` to observe the existing
-NDJSON request metrics file without changing Claude Code prompts, tools, or
-internal context behavior:
+Pass `--context-guard` to observe context pressure without changing prompts,
+tools, or the Harness's internal context behavior.
+
+By default the guard uses provider-reported per-request usage from the active
+model stream. Its token estimate is input + cache-read + cache-creation tokens;
+the defaults assume a 200,000-token context window, warn at 140,000 (70%), and
+stop at 170,000 (85%). Scale all three token settings together for a different
+model window.
+
+An explicitly configured `--context-metrics-file` switches to the optional
+shim-byte source:
 
 ```bash
 uv run long-agent autonomous-start \
@@ -343,23 +389,17 @@ uv run long-agent autonomous-start \
   --context-poll-seconds 2
 ```
 
-The values are serialized HTTP request-body bytes, not token counts. The guard
-ignores historical metrics that existed before the Claude process started. New
-requests above the warning threshold change task health to `context_warning`.
-At the hard limit, the outer runner terminates the current Claude process group
-and records `context_limit`. Persistent-plan handling uses the fresh structured
-finalizer recovery path rather than resuming the interrupted Development Claude
-session. A provider-side context-length error is classified into the same
-`context_limit` path even when it arrives before the metrics poll catches the
-request.
+Shim thresholds are serialized request-body bytes, not token counts, and the
+file should be dedicated to this task because its records have no per-client
+task identity. Both sources ignore historical data from before the active call.
+At the hard threshold the runner records `context_limit`; persistent-plan
+recovery uses a fresh structured finalizer rather than resuming the interrupted
+Development session. Provider context-length errors enter the same path.
 
 Settings persist in `autonomous-state.json`. `autonomous-resume` keeps them by
-default and accepts `--context-guard`, `--no-context-guard`, or explicit
-threshold overrides. `autonomous-status` reports the latest request size,
-model, guard level, and total automatic context rotations. The metrics file
-should be dedicated to this routed workload while the guard is enabled; a
-shared file cannot reliably distinguish unrelated concurrent requests that use
-the same model.
+default and accepts `--context-guard`, `--no-context-guard`, and explicit
+threshold overrides. `autonomous-status` reports the selected source and its
+matching token or byte telemetry.
 
 ## Important files
 

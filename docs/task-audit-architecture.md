@@ -1,7 +1,12 @@
 # Task Audit Architecture
 
 Version: 0.1
-Status: Design baseline
+Status: Historical design baseline
+
+Current contracts (2026-09-08): see `task-audit-runtime-foundation.md`,
+`audit-repair-loop.md`, and `human-autonomy-boundary.md`. Repair-plan contracts,
+human verification (`autonomous-verify`, HVRQ and incremental submissions), and
+repair budgets are implemented; older open-design statements below are historical.
 
 ## 1. Purpose
 
@@ -431,7 +436,7 @@ Example:
             ↓
     Full Task Audit again
 
-Detailed repair-plan contracts remain to be designed.
+Repair-plan contracts are implemented; see `audit-repair-loop.md`.
 
 ---
 
@@ -560,7 +565,7 @@ The Auditor may prepare:
 
 but cannot silently convert a human-verification requirement into an automated pass.
 
-The exact human-verification command and persistence format remain to be designed.
+Human verification uses `autonomous-verify` and immutable audit-bound HVRQ submissions.
 
 ---
 
@@ -582,7 +587,7 @@ Conceptually:
           ↓
        human attention
 
-The exact default limit and CLI surface remain to be designed.
+For implemented budgets and recovery entry points, see `autonomous-lifecycle.md` and `README.md`.
 
 ---
 

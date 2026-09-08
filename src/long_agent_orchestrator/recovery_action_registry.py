@@ -536,6 +536,92 @@ TERMINAL_PRODUCER_INVENTORY: tuple[TerminalProducerRecord, ...] = (
         disposition="external",
         action_ids=(),
     ),
+    # -- blocked: initial PLAN approval protocol ------------------------
+    TerminalProducerRecord(
+        producer=(
+            "cli._run_bootstrap_planning#previous_plan_unloadable"
+        ),
+        macro_state="blocked",
+        failure_kind="plan_bootstrap_failed",
+        last_stage_result="plan_bootstrap_failed",
+        root_artifact="docs/agent/PLAN.json",
+        disposition="external",
+        action_ids=(),
+    ),
+    TerminalProducerRecord(
+        producer="cli._run_bootstrap_planning#planning_failed",
+        macro_state="blocked",
+        failure_kind="plan_bootstrap_failed",
+        last_stage_result="plan_bootstrap_failed",
+        root_artifact="docs/agent/PLAN.json",
+        disposition="external",
+        action_ids=(),
+    ),
+    TerminalProducerRecord(
+        producer="initial_plan_approval._block_resolution",
+        macro_state="blocked",
+        failure_kind="initial_plan_approval_blocked",
+        last_stage_result=None,
+        root_artifact=(
+            "initial-plan-approval-request.json + "
+            "human-resolution.json"
+        ),
+        disposition="external",
+        action_ids=(),
+    ),
+    TerminalProducerRecord(
+        producer=(
+            "initial_plan_approval"
+            ".apply_initial_plan_approval_resolution#rejected"
+        ),
+        macro_state="blocked",
+        failure_kind="initial_plan_rejected",
+        last_stage_result="initial_plan_rejected",
+        root_artifact=(
+            "human-response.json + "
+            "initial-plan-approval-request.json"
+        ),
+        disposition="external",
+        action_ids=(),
+    ),
+    TerminalProducerRecord(
+        producer=(
+            "cli._run_autonomous_resume#initial_plan_not_approved"
+        ),
+        macro_state="blocked",
+        failure_kind="initial_plan_not_approved",
+        last_stage_result="initial_plan_not_approved",
+        root_artifact=(
+            "docs/agent/PLAN.json + "
+            "initial-plan-approval-request.json"
+        ),
+        disposition="external",
+        action_ids=(),
+    ),
+    TerminalProducerRecord(
+        producer=(
+            "autonomous_plan_runtime"
+            ".prepare_next_plan_stage#initial_plan_not_approved"
+        ),
+        macro_state="blocked",
+        failure_kind="initial_plan_not_approved",
+        last_stage_result="initial_plan_not_approved",
+        root_artifact="docs/agent/PLAN.json",
+        disposition="external",
+        action_ids=(),
+    ),
+    TerminalProducerRecord(
+        producer=(
+            "autonomous_plan_runtime"
+            ".apply_plan_progress#unapproved_bootstrap"
+        ),
+        macro_state="blocked",
+        failure_kind="initial_plan_not_approved",
+        last_stage_result="unapproved_bootstrap",
+        root_artifact="docs/agent/PLAN.json",
+        disposition="external",
+        action_ids=(),
+    ),
     # -- human_required: the eight escalation reasons -------------------
     TerminalProducerRecord(
         producer="task_audit_completion_runtime#repair_limit_reached",

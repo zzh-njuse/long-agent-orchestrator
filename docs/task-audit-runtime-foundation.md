@@ -3160,10 +3160,11 @@ Each call mechanically performs:
     authoritative Phase B prompt rendering
             ↓
     fresh structured Claude invocation
+    (or same-session bounded correction after atomic preflight rejection)
             ↓
     strict CandidatePhaseBTurn parsing
 
-The invocation uses:
+A normal invocation uses:
 
 - `resume_session_id=None`;
 - Claude safe mode;
@@ -3187,9 +3188,11 @@ It does not preflight or persist candidate actions, execute product commands,
 create Evidence or Check Results, interpret `phase_complete=true` as audit
 completion, produce Requirement verdicts, or decide `TASK_COMPLETE`.
 
-A future Phase B orchestration loop will consume the candidate turn, reconcile
-Controller-owned state, rebuild authoritative context, and invoke another
-independent turn when necessary.
+The Phase B orchestration loop consumes the candidate turn, reconciles
+Controller-owned state, rebuilds authoritative context, and invokes another
+independent fresh turn after every successful commit. The service also accepts
+a resume identity only for the bounded correction of a candidate that
+Controller preflight rejected atomically before any authoritative write.
 
 ### Phase 3D-3a — Phase B multi-turn orchestration loop
 
@@ -3216,6 +3219,11 @@ This keeps one serialization boundary across:
             ↓
     next fresh Auditor invocation
 
+A preflight-rejected candidate creates no transaction and is the sole
+exception: its bounded protocol correction resumes the same Auditor session
+with structured validator feedback. After a successful commit the resume
+identity is cleared and the next normal turn is fresh.
+
 On entry, the service first searches for the sole incomplete current-cycle
 PBTXN. If present, it reconciles that durable intent before any new model call.
 
@@ -3233,7 +3241,8 @@ Two separate limits are explicit:
         maximum Claude turns inside one Auditor invocation
 
     max_interactions
-        maximum fresh Auditor invocations in one Phase B orchestration run
+        maximum committed non-terminal Phase B interactions in one
+        orchestration run; rejected protocol corrections do not consume it
 
 Exhausting the interaction limit fails closed after preserving all already
 committed transactions.
@@ -4678,8 +4687,9 @@ This is deliberately separate from `max_turns`.
 
 `max_turns` limits one model invocation.
 
-The Phase B interaction limit bounds the number of independent fresh Auditor
-invocations in one Phase B orchestration run.
+The Phase B interaction limit bounds committed non-terminal turns in one
+orchestration run. Rejected protocol-correction attempts do not consume that
+counter; their separate durable correction budget provides the bound.
 
 The old direct call:
 
@@ -5679,9 +5689,15 @@ protocol correction. Other Controller/preflight integrity failures are not
 reclassified as model protocol corrections.
 
 A rejected Phase B candidate creates no PBTXN, Check, EXEC, Evidence, or Check
-Result. Correction feedback is supplied to a fresh Phase B Auditor invocation.
-Each correction invocation still consumes one Phase B interaction, so protocol
-correction cannot bypass the independent Phase B interaction limit.
+Result. When a parsed candidate reaches preflight and is atomically rejected,
+correction feedback is supplied by resuming that rejected Auditor session so
+its inspection work is retained against unchanged authoritative state.
+Invocation failures and structured-output/schema failures have no parsed
+candidate context and keep using fresh correction sessions. A successful
+commit clears the correction resume identity. Rejected correction attempts do
+not consume the committed-nonterminal Phase B interaction limit; they are
+independently bounded by the durable protocol-correction budget, so neither
+limit can replenish or bypass the other.
 
 Accounting is durable in:
 

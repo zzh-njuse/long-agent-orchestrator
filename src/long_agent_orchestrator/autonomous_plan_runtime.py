@@ -34,6 +34,9 @@ from long_agent_orchestrator.failure_provenance import (
 from long_agent_orchestrator.human_required_escalation import (
     enter_human_required,
 )
+from long_agent_orchestrator.initial_plan_approval import (
+    ensure_plan_approved_for_development,
+)
 from long_agent_orchestrator.stage_attempt_budget import (
     commit_pending_stage_attempt,
     enforce_exhausted_stage_attempt_boundary,
@@ -146,6 +149,28 @@ def prepare_next_plan_stage(
             repository_path,
             expected_task_id=state.task_id,
         )
+
+        # Initial PLAN approval gate: new persistent tasks may not
+        # commence or continue ANY Development attempt until an explicit
+        # human approval binds the exact PLAN revision + fingerprint.
+        # Legacy archives (gate not required) pass unchanged.
+        approval_failure = ensure_plan_approved_for_development(
+            state,
+            plan,
+        )
+        if approval_failure is not None:
+            declare_terminal_producer(
+                "autonomous_plan_runtime"
+                ".prepare_next_plan_stage#initial_plan_not_approved"
+            )
+            state.status = "blocked"
+            state.handoff_ready = False
+            state.failure_kind = "initial_plan_not_approved"
+            state.last_stage_result = "initial_plan_not_approved"
+            state.last_plan_error = approval_failure
+            state.last_error = approval_failure
+            save_autonomous_state(state, task_directory)
+            return None
 
         current_stage_id = state.current_plan_stage_id
         if current_stage_id is not None:
@@ -607,6 +632,31 @@ def apply_plan_progress(
             plan = plan_snapshot
             save_autonomous_plan(repository_path, plan)
         else:
+            # The snapshot-less bootstrap acceptance path belongs to
+            # legacy archives where the model authored PLAN.json inside
+            # the Development call. Under the planning-only bootstrap
+            # lifecycle the Controller persists the approved PLAN and
+            # its runtime snapshot BEFORE any Development attempt, so
+            # reaching this branch with an approval-required task is a
+            # protocol violation and fails closed.
+            if state.initial_plan_approval_required:
+                declare_terminal_producer(
+                    "autonomous_plan_runtime"
+                    ".apply_plan_progress#unapproved_bootstrap"
+                )
+                state.status = "blocked"
+                state.handoff_ready = False
+                state.failure_kind = "initial_plan_not_approved"
+                state.last_stage_result = "unapproved_bootstrap"
+                state.last_plan_error = (
+                    "persistent PLAN has no approved Controller "
+                    "snapshot; model-authored bootstrap acceptance is "
+                    "not permitted for approval-required tasks"
+                )
+                state.last_error = state.last_plan_error
+                save_autonomous_state(state, task_directory)
+                return stage_result
+
             plan = load_autonomous_plan(
                 repository_path,
                 expected_task_id=state.task_id,

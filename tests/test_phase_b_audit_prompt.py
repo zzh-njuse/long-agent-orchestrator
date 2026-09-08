@@ -771,6 +771,26 @@ def test_phase_b_prompt_requires_direct_structured_output_root(
     )
 
 
+def test_phase_b_prompt_declares_controlled_execution_workspace(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    prompt = build_phase_b_audit_prompt(
+        context=_context(),
+        product_view=repository,
+    )
+
+    assert "working directory is /workspace" in prompt
+    assert (
+        "use workspace-relative paths or /workspace paths"
+        in prompt
+    )
+    assert "never use the read-only inspection-view path" in prompt
+    assert "npm run build without --prefix" in prompt
+
+
 def test_phase_b_prompt_splits_incompatible_verification_provenance(
     tmp_path: Path,
 ) -> None:

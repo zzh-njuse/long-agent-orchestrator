@@ -31,7 +31,7 @@ whole operation so EXEC allocation and immutable persistence stay serialized.
 from __future__ import annotations
 
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -65,6 +65,7 @@ from long_agent_orchestrator.controlled_execution_policy import (
     ApprovedControlledExecutionCommand,
     approve_controlled_execution_argv,
     approve_environment_controlled_execution_argv,
+    normalize_workspace_argv,
 )
 from long_agent_orchestrator.controlled_execution_provenance import (
     ControlledExecutionProvenanceDocument,
@@ -592,8 +593,13 @@ def execute_candidate_controlled_request(
         snapshot=environment_snapshot,
     )
 
+    sandbox_argv = normalize_workspace_argv(
+        request.argv,
+        repository_path=repository_path,
+    )
+
     decision = classify_execution_environment(
-        argv=request.argv,
+        argv=sandbox_argv,
         snapshot=environment_snapshot,
         repository_path=repository_path,
     )
@@ -668,14 +674,14 @@ def execute_candidate_controlled_request(
 
             approved = (
                 approve_environment_controlled_execution_argv(
-                    request.argv,
+                    sandbox_argv,
                     verified_environment,
                 )
             )
         else:
             approved = (
                 approve_controlled_execution_argv(
-                    request.argv
+                    sandbox_argv
                 )
             )
     except Exception as exc:
@@ -725,6 +731,15 @@ def execute_candidate_controlled_request(
         assert blocked is not None
 
         return blocked
+
+    # Provenance distinguishes the Auditor's exact request from the
+    # Controller-approved sandbox argv. The approval functions received the
+    # normalized argv, so restore the original candidate only in the
+    # requested field; approved_argv remains the command actually executed.
+    approved = replace(
+        approved,
+        requested_argv=tuple(request.argv),
+    )
 
     try:
         workspace = materialize_audit_execution_workspace(

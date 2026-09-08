@@ -188,6 +188,10 @@ def _sync_state_to_plan(
     state.status = "paused"
     state.failure_kind = None
     state.last_error = None
+    # A human-approved revision may reset or replace the failed stage while
+    # KEEPING its stage ID; the one-shot context-enriched retry keyed by
+    # that ID must not leak into the revised incarnation.
+    state.context_enriched_retry_stage_id = None
 
     if all_plan_stages_completed(plan):
         state.handoff_ready = False

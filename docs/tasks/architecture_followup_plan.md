@@ -1,5 +1,10 @@
 # 架构缺口后续工作计划（长期维护）
 
+> Status synchronization (2026-09-08): the historical 3.9 entry below predates
+> A1–A4 completion. Backend A1–A4 are implemented with recorded validation in
+> `harness_backend_a1_a4_implementation_plan.md`; one real backend (Claude) and
+> one offline ScriptedBackend exist. Task Pack SDK and cross-Harness validation remain planned.
+
 Status: ACTIVE — 本文档是后续所有缺口决策与实施的唯一跟踪源
 创建日期: 2026-08-25
 基线分支: `refactor/vnext-architecture-compliance-qwen38` @ `1905b93`

@@ -41,30 +41,29 @@ not override authoritative machine evidence.
 
 ## 1.1 Persistent plan contract
 
-When `autonomous-start` uses `--persistent-plan`, Claude must create:
+When `autonomous-start` uses `--persistent-plan`, a dedicated read-only
+planning invocation proposes the complete `docs/agent/PLAN.json` content.
+The Controller validates and persists it, then blocks at initial human
+approval before any implementation stage can begin.
 
-```text
-docs/agent/PLAN.json
-```
-
-before editing implementation files in the first stage. Claude owns the
-technical decomposition: ordered stage IDs, objectives, dependencies,
-acceptance criteria, and verification commands. The user does not need to
-manually split the task.
+The planning model owns the proposed technical decomposition: ordered stage
+IDs, objectives, dependencies, acceptance criteria, verification commands,
+and the unified Development max-turn fuse. The human owns approval of the
+exact revision and content fingerprint; approval itself never starts
+Development.
 
 Stage IDs must be contiguous (`stage-001`, `stage-002`, ...), and dependencies
 may reference only earlier stages. The plan must include integration and final
 verification work.
 
-Two distinct capacity bounds apply. The initial model-authored bootstrap
-decomposition is limited to 30 stages (`MAX_BOOTSTRAP_PLAN_STAGES`); a larger
-bootstrap PLAN is rejected even though the PLAN document itself represents up
-to 999 stages (`MAX_PLAN_STAGES`, the exact size of the three-digit
-`stage-[0-9]{3}` ID namespace). The persistent PLAN may grow beyond the
-bootstrap bound over its lifetime only through Controller-mediated paths that
-require explicit human approval — human-approved PLAN revisions (including
-bounded multi-slice decomposition of an exhausted final stage) and Task Audit
-repair-stage appends — and never beyond the lifetime bound.
+One technical capacity bound applies: `MAX_PLAN_STAGES` = 999, the exact size
+of the three-digit `stage-[0-9]{3}` ID namespace. The initial model-authored
+bootstrap decomposition is NOT separately stage-capped: a bootstrap PLAN may
+use as many stages as the task genuinely needs, up to the namespace bound.
+Over the PLAN's lifetime the stage count may still grow only through
+Controller-mediated paths — human-approved PLAN revisions, Task Audit
+repair-stage appends, and bounded automatic structural stage splits (§8.6) —
+and never beyond the lifetime bound.
 
 Runtime fields are controlled exclusively by the orchestrator:
 
@@ -98,6 +97,66 @@ audits do not consume the normal development `max_stages` count.
 The persistent plan is opt-in for new tasks and remains enabled automatically
 on resume. Legacy tasks without it keep the existing stage protocol.
 
+### Planning-only bootstrap and initial PLAN approval
+
+When `--persistent-plan` is used, the bootstrap invocation is PLANNING-ONLY:
+the model authors `docs/agent/PLAN.json` (objective, stages, acceptance
+criteria, verification commands, and the proposed `execution_policy`) and the
+Controller persists it. The bootstrap never edits implementation files and
+never invokes Development; it runs with a read-only planning tool set under
+its own Controller-owned planning budget.
+
+After persistence the task enters a durable waiting state
+(`pending_input_type = initial_plan_approval`). The human reviewer answers:
+
+- `approve` — freezes exactly the reviewed PLAN identity on the state: the
+  approved revision number plus a content fingerprint (`sha256` over the
+  canonical stage decomposition). Approval NEVER invokes Development by
+  itself; a later explicit `autonomous-resume` starts `stage-001`.
+- `revise` (any other non-empty message) — the feedback re-enters the same
+  planning-only gate; Development still cannot start.
+- `reject` — the task terminates blocked.
+
+Every Development commencement re-checks the frozen binding
+(`ensure_plan_approved_for_development`): a PLAN whose revision or content
+fingerprint no longer matches the approved identity fails closed. Approval
+binds the exact reviewed content; PLAN changes later applied through
+Controller-mediated paths (human-approved revision, structural split, Task
+Audit repair) re-stamp the binding themselves. `--continuous` stops at the
+approval gate like any unresolved pending input. Legacy non-persistent tasks
+and pre-gate persistent checkpoints keep their historical behavior.
+
+### Development max-turn policy (`execution_policy`)
+
+One model-proposed, human-approved fuse governs the Development turn budget
+at the PLAN level:
+
+```text
+execution_policy:
+  development_max_turns: <positive integer>
+  rationale: <why this budget fits the task>
+```
+
+- The bootstrap proposes the value; the initial PLAN approval freezes it.
+  Invalid values (non-positive, wrong type) are rejected at validation.
+- A turn is one backend-accounted agentic iteration. It is not one tool
+  call, shell command, minute, message, or fixed token quantity, and its
+  cost can vary by model and Harness. The value is therefore a runaway
+  fuse, not an expected-use quota. The bootstrap first decomposes bounded
+  stages, then recommends one unified fuse wide enough for the largest
+  normally sized stage; it must not inflate the fuse to conceal a stage
+  that should be split.
+- Every normal Development invocation and every same-stage Development retry
+  runs under exactly this fuse.
+- It is NOT the budget for non-Development calls: bootstrap planning,
+  structured/recovery finalizers, completion audits, and the structural
+  split proposer each keep their own separate Controller-owned turn
+  budgets.
+- Retries, recovery, and structural splits never change the approved value.
+- A narrow operator `--max-turns` override remains available for explicit
+  invocations. Legacy persistent tasks without `execution_policy` resume
+  with the historical per-task `max_turns` behavior.
+
 ### Stage-local Development attempt budget
 
 A logical PLAN stage is NOT the same thing as a development attempt
@@ -120,12 +179,16 @@ pair on each PLAN stage:
   hard lifetime budget, not an epoch-renewable counter. A `stage_recovery`
   anchor reauthorizes only the bounded Recovery/finalizer window for the
   failure point, and operator guidance text is non-authoritative by
-  construction. `HUMAN_REQUIRED(development_blocked)` therefore always means
-  the logical stage's Controller-owned Development budget is exhausted.
-- The supported way to obtain more Development on an exhausted logical stage
-  is an explicit human-approved PLAN revision: the replacement stage is a
-  fresh incarnation reset to `attempts = 0` / `max_attempts = 3`, and no old
-  stage is mutated past its budget.
+  construction. `HUMAN_REQUIRED(development_blocked)` therefore means either
+  the logical stage's Controller-owned Development budget is exhausted, or
+  the bounded automatic split path below failed closed (§8.6); in both cases
+  the structured `failure_signal_provenance` identifies the producer domain.
+- Two bounded paths can continue work after a logical stage repeatedly
+  exhausts its Development fuse without a valid completion: the automatic
+  max-turn exhaustion chain below (one context-enriched retry, then one
+  bounded structural split), and an explicit human-approved PLAN revision.
+  Both produce fresh incarnations reset to `attempts = 0` /
+  `max_attempts = 3`; no old stage is ever mutated past its budget.
 - Moving to the next logical stage grants that stage a fresh budget.
 
 What consumes a stage attempt:
@@ -151,6 +214,31 @@ detail identifies the logical stage ID, `attempts/max_attempts`, and the last
 failure reason. Exhaustion never becomes `waiting_input(requirement_
 verification)` (nothing is awaiting a Requirement confirmation) and never
 silently consumes global stage budget.
+
+### Max-turn exhaustion chain
+
+When a Development attempt terminates with exactly `max_turns` without a
+valid structured completion, the continuation chain is:
+
+1. bounded recovery — the existing fresh-session finalizer recovery chain for
+   that failed attempt;
+2. on recovery exhaustion with stage-local budget remaining, exactly ONE
+   automatic context-enriched Development retry for the logical stage, keyed
+   durably by stage ID (`context_enriched_retry_stage_id`). The retry prompt
+   carries bounded failure context: the failure kind and termination reason,
+   the attempt count, the stage definition, concise prior progress (bounded
+   changed-file / diff-stat facts), the authoritative verification evidence
+   when present, and a pointer to the prior attempt's log — never unbounded
+   log content. The retry is committed and counted by the normal stage
+   attempt machinery and is subject to the persisted hard budget;
+3. if that authorized retry itself terminates with exactly `max_turns` and
+   spends its bounded recovery, ONE bounded automatic structural split
+   (§8.6) may replace the failed stage with smaller ordered stages;
+4. with no stage-local budget remaining, or when no valid split applies, the
+   existing `HUMAN_REQUIRED(development_blocked)` boundary wins.
+
+The chain never authorizes an attempt beyond `max_attempts`; a split can
+only fire while the stage-local budget still has room.
 
 ### Global `max_stages` semantics
 
@@ -427,7 +515,8 @@ Legacy non-persistent tasks may retain older recovery behavior.
 Before starting Claude, the orchestrator persists an active-call record. After
 the child process starts it records the Claude PID. `autonomous-status` exposes:
 
-- active call kind (`development` or `finalizer`);
+- exact active call kind (for example `development`, `finalizer`,
+  `plan_bootstrap`, or a Task Audit phase);
 - started call-attempt sequence;
 - child PID and liveness;
 - call start time and elapsed runtime;
@@ -595,6 +684,104 @@ The pre-finalizer document snapshot is mandatory whenever handoff validation is
 required. A missing snapshot is a control-plane error, not evidence of product
 verification failure.
 
+## 8.6 Bounded automatic structural stage splitting
+
+Repeated Development max-turn exhaustion of one persistent-PLAN stage is the
+ONLY trigger for automatic structural splitting (see the Max-turn exhaustion
+chain above). When the single authorized context-enriched retry has itself
+terminated with exactly `max_turns` and spent its bounded recovery, the
+lifecycle routes to ONE fresh-session structural split proposer.
+
+The proposer:
+
+- runs in a fresh session with a read-only tool allowlist (Read, Glob,
+  Grep); it never edits files, runs verification, or starts Development;
+- is guarded by mechanical git snapshots before and after the call: any
+  repository side effect fails the invocation closed;
+- runs under its own Controller-owned planning fuse, never the approved
+  Development max-turn fuse;
+- returns ONE structured candidate: a reason plus 2 to 8 ordered
+  replacement slices, each with at least one acceptance criterion and at
+  least one verification command.
+
+Authority boundary: the proposer may ONLY replace the failed stage. Its
+slices must preserve every failed-stage acceptance criterion and verification
+command VERBATIM at least once. Original criteria and commands may be repeated
+when multiple slices need the same proof. New acceptance criteria are forbidden;
+focused verification commands may be added, but the complete resulting PLAN
+must pass canonical verification-command admission before mutation. It has no
+authority over the PLAN objective, other stages, completed stages, stage IDs,
+dependencies, the Development max-turn policy, or any weakening or rewording.
+
+The Controller stamps identity and lineage (task ID, source PLAN revision,
+source stage ID, PLAN content fingerprint, prior attempt count, terminating
+result) from durable facts, then validates and applies the split
+deterministically:
+
+- the source stage must be the current in-progress stage over a
+  recorded `max_turns` trigger with matching attempt lineage;
+- the slices must preserve all source criteria and verification commands
+  verbatim; criteria may only duplicate original entries, while focused
+  commands may be added only if canonical command admission accepts the
+  resulting PLAN;
+- slice 1 keeps the source stage ID, dependencies, repair coverage, and
+  attempt policy as a fresh incarnation (`status = pending`,
+  `attempts = 0`); later slices are Controller-inserted with chained
+  dependencies and mechanically copied repair coverage; the pristine
+  suffix is renumbered with translated dependencies;
+- split-loop bounds: a stage ID that was already the source of an applied
+  split can never be split again, and one PLAN allows at most
+  `MAX_STAGE_SPLITS_PER_PLAN` applied splits in total;
+- capacity: the resulting PLAN never exceeds `MAX_PLAN_STAGES`.
+
+An applied split is one audit-before-mutation transaction: an immutable
+split audit record (proposal, current PLAN, resulting PLAN) is persisted
+first; the PLAN revision increments exactly once; completed stages survive
+byte-identically; the approved binding (revision + content fingerprint) is
+re-stamped by the split itself so Development continues without another
+human gate; and the state receives the exact continuation shape of an
+approved PLAN revision. Crash replay of an interrupted split is idempotent
+against the persisted audit. The approved `execution_policy`, the PLAN
+objective, and requirement provenance are never changed by a split.
+
+Deterministic checks reject reworded, invented, dropped, merged, or weakened
+criteria, dropped or reworded source commands, and any added command that
+fails canonical admission; stale revisions or fingerprints; a trigger other
+than exact `max_turns` or mismatched attempt lineage; malformed or replayed
+records against a diverged PLAN. Any rejection, proposer invocation error,
+protocol violation, unloadable PLAN, or missing source stage fails closed
+to the existing `HUMAN_REQUIRED(development_blocked)` boundary with
+`failure_signal_provenance` `producer_domain = plan_stage_split`,
+`cause = automatic_split_unavailable`. The split path never writes a
+blocked state of its own, never starts Development, and never changes the
+global Development max-turn value.
+
+## 8.7 Phase B protocol-correction session continuity
+
+Every normal Task Audit Phase B interaction begins in a fresh independent
+Auditor session. An accepted candidate is fully reconciled and committed
+before the Controller rebuilds authoritative context for the next fresh turn.
+
+A candidate rejected by `PhaseBPreflightValidationError` is different:
+preflight is atomic and occurs before any PBTXN, Check, EXEC, Evidence, or Check
+Result write. For the existing bounded protocol-correction window only, the
+Controller resumes that rejected candidate's Auditor session and supplies the
+structured validator feedback plus the rejected non-authoritative payload.
+This preserves inspection work without accepting any rejected action or
+changing authoritative state.
+
+The exception is deliberately narrow:
+
+- structured-output parsing and invocation failures have no accepted candidate
+  context and keep using fresh correction sessions;
+- a successful commit clears the correction resume identity, so the next
+  normal Phase B interaction is fresh;
+- the resumed correction consumes the same durable per-cycle Phase B
+  protocol-correction budget; rejected candidates do not consume the separate
+  committed-nonterminal interaction limit;
+- budget exhaustion still fails closed to
+  `HUMAN_REQUIRED(audit_protocol_failed)`.
+
 ## 9. State transition summary
 
 ```text
@@ -623,6 +810,15 @@ missing, stale, or invalid structured result
 
 max_turns without valid structured result
 → one fresh-session finalizer attempt
+
+persistent plan + repeated max_turns exhaustion of one stage
+→ exactly one context-enriched Development retry (bounded failure context)
+→ repeated exhaustion of the same stage: one bounded automatic
+  structural split (§8.6)
+→ valid split applied: lifecycle continues from the fresh slice-1
+  incarnation
+→ invalid / semantic / stale split, or proposer failure:
+  HUMAN_REQUIRED(development_blocked)
 
 persistent plan + premature task_complete
 → downgrade to stage_complete
@@ -658,3 +854,11 @@ Tests should cover:
 - Premature `task_complete` cannot skip pending plan stages.
 - Exhausted plans trigger a fresh completion audit in continuous and resume flows.
 - Completion audits restore the immutable plan snapshot and do not consume `max_stages`.
+- Bootstrap PLANs beyond 30 stages are accepted up to the 999-stage namespace bound.
+- Planning-only bootstrap never invokes Development; `--continuous` stops at the initial PLAN approval gate; a resume before approval cannot start `stage-001`.
+- Approval binds the exact PLAN revision and content fingerprint; PLAN mutation after review fails closed; approval alone never starts Development; a later resume starts `stage-001`.
+- Invalid `execution_policy` values are rejected; the approved Development max-turn fuse reaches every Development attempt and is untouched by retries, recovery, and splits; Planning/Finalizer/Audit keep separate Controller budgets.
+- The first max_turns-family recovery exhaustion authorizes exactly one context-enriched retry; a second exhaustion of the same stage routes to the structural split path, never a second reroute.
+- Repeated max_turns exhaustion can produce a valid automatic split; acceptance, verification, repair coverage, dependencies, provenance, and completed stages can never be weakened; semantic/rewording proposals fail closed to HUMAN_REQUIRED(development_blocked).
+- Stale, replayed, malformed, and crash-interrupted splits stay safe and idempotent; the three-attempt hard budget and the split-loop/lifetime bounds hold through the split path.
+- Normal Phase B interactions remain fresh; a preflight-rejected candidate may resume only its own unchanged-state session for bounded protocol correction, while parsing/invocation failures remain fresh and no rejected action becomes authoritative.

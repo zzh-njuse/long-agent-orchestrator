@@ -393,6 +393,39 @@ def test_node_modules_surface_detected(
     assert node_bindings[0].structural_digest is not None
 
 
+def test_npm_prefix_command_requires_node_modules_surface(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    bin_directory = tmp_path / "bin"
+    bin_directory.mkdir()
+    _make_executable(bin_directory / "npm")
+    _fake_sandbox_path(monkeypatch, bin_directory)
+
+    (repository / "node_modules" / "fixture").mkdir(parents=True)
+    snapshot = discover_verification_environment(repository)
+
+    decision = classify_execution_environment(
+        argv=[
+            "npm",
+            "--prefix",
+            "/workspace",
+            "run",
+            "build",
+        ],
+        snapshot=snapshot,
+        repository_path=repository,
+    )
+
+    assert decision.available
+    assert [binding.target_path for binding in decision.bindings] == [
+        "/workspace/node_modules"
+    ]
+
+
 # TEST 8: browser ready -> capability available (structured fixture).
 def test_browser_ready_capability_available(
     monkeypatch: pytest.MonkeyPatch,

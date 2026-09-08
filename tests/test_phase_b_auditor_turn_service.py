@@ -751,3 +751,30 @@ def test_snapshot_identity_mismatch_fails_before_model_and_cleans_view(
     assert events == [
         "cleanup",
     ]
+
+
+def test_protocol_correction_can_resume_rejected_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, task_directory, _ = _install_boundary(
+        monkeypatch=monkeypatch,
+        tmp_path=tmp_path,
+    )
+    service, fake = _service(
+        repository=repository,
+        task_directory=task_directory,
+        structured_output=_terminal_payload(),
+    )
+    service.run(
+        state=_state(repository),
+        audit_cycle=1,
+        max_turns=4,
+        protocol_correction_feedback=(
+            "empty_nonterminal_turn"
+        ),
+        resume_session_id="rejected-session",
+    )
+    assert fake.calls[0][
+        "resume_session_id"
+    ] == "rejected-session"

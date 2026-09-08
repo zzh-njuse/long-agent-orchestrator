@@ -1422,13 +1422,15 @@ def _npm_requires_dependency_surface(
         "exec",
     }
 
-    for argument in argv[1:]:
-        if argument.startswith("-"):
-            continue
-
-        return argument in surface_subcommands
-
-    return False
+    # npm accepts global options (notably ``--prefix PATH``) before its
+    # lifecycle subcommand. Looking only at the first non-option token treats
+    # the option value as the command and incorrectly omits node_modules from
+    # the sandbox. Conservatively bind the verified dependency surface when
+    # any lifecycle subcommand token is present; an unnecessary immutable/COW
+    # binding is safe, while a missing one makes verification impossible.
+    return any(
+        argument in surface_subcommands for argument in argv[1:]
+    )
 
 
 def classify_execution_environment(

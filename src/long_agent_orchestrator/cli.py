@@ -13,6 +13,9 @@ from pathlib import Path
 from long_agent_orchestrator.audit_protocol_recovery import (
     recover_audit_protocol_failure_to_fresh_cycle,
 )
+from long_agent_orchestrator.audit_runtime import (
+    stamp_plan_requirement_provenance,
+)
 from long_agent_orchestrator.autonomous_completion_audit import (
     CompletionAuditService,
 )
@@ -36,12 +39,19 @@ from long_agent_orchestrator.autonomous_lifecycle import (
 )
 from long_agent_orchestrator.autonomous_plan import (
     AutonomousPlanDocument,
+    AutonomousPlanError,
     AutonomousPlanStage,
     autonomous_plan_path,
     bootstrap_plan_contract,
     completed_plan_stage_count,
+    get_plan_stage,
     load_autonomous_plan,
     plan_stage_context,
+    save_autonomous_plan,
+)
+from long_agent_orchestrator.autonomous_plan_bootstrap import (
+    BootstrapPlanningError,
+    BootstrapPlanningService,
 )
 from long_agent_orchestrator.autonomous_plan_runtime import (
     apply_plan_progress as apply_plan_progress_runtime,
@@ -112,6 +122,9 @@ from long_agent_orchestrator.failure_classification import (
     FailureSignalSnapshot,
     classify_failure,
 )
+from long_agent_orchestrator.failure_provenance import (
+    FailureSignalProvenance,
+)
 from long_agent_orchestrator.graph_transition_history import (
     GraphTransitionRecord,
     load_graph_transitions,
@@ -153,6 +166,9 @@ from long_agent_orchestrator.human_recovery_status import (
 from long_agent_orchestrator.human_request_semantics import (
     project_human_request,
 )
+from long_agent_orchestrator.human_required_escalation import (
+    enter_human_required,
+)
 from long_agent_orchestrator.human_required_plan_revision_planning import (
     HumanRequiredPlanRevisionPlanningService,
 )
@@ -177,6 +193,12 @@ from long_agent_orchestrator.human_verification_response import (
 )
 from long_agent_orchestrator.human_verification_runtime import (
     handle_human_verification_waiting_input,
+)
+from long_agent_orchestrator.initial_plan_approval import (
+    apply_initial_plan_approval_resolution,
+    ensure_plan_approved_for_development,
+    prepare_initial_approval_recovery_state,
+    publish_initial_plan_approval,
 )
 from long_agent_orchestrator.operator_intervention_epoch_budget import (
     recovery_usage_in_epoch,
@@ -204,6 +226,10 @@ from long_agent_orchestrator.plan_revision_resolution import (
 )
 from long_agent_orchestrator.plan_revision_runtime import (
     process_plan_revision_request,
+)
+from long_agent_orchestrator.plan_stage_split import (
+    apply_structural_stage_split,
+    is_automatic_stage_split_trigger_result,
 )
 from long_agent_orchestrator.recovery_action_eligibility import (
     evaluate_recovery_actions_deep,
@@ -259,6 +285,10 @@ from long_agent_orchestrator.stage_runner import (
     new_stage_prompt,
     stage_guardrails,
 )
+from long_agent_orchestrator.stage_split_proposer import (
+    StageSplitProposerError,
+    StageSplitProposerService,
+)
 from long_agent_orchestrator.structured_finalizer import (
     StructuredFinalizerService,
 )
@@ -291,6 +321,10 @@ from long_agent_orchestrator.verification import (
     save_verification_result,
     verification_preflight_failure_path,
     verification_result_path,
+)
+from long_agent_orchestrator.verification_definition_admission import (
+    escalate_verification_definition_invalid,
+    preflight_plan_verification_definitions,
 )
 from long_agent_orchestrator.verification_failure_diagnoser import (
     SemanticVerificationFailureDiagnoser,
@@ -1864,6 +1898,132 @@ def _failure_evidence_tail(
     )
 
 
+_RETRY_GIT_TIMEOUT_SECONDS = 30
+_RETRY_DIFF_STAT_MAX_LINES = 40
+_RETRY_STATUS_MAX_LINES = 40
+
+
+def _retry_git_output(
+    repository_path: Path,
+    arguments: Sequence[str],
+) -> str | None:
+    """Run a bounded read-only git command; None on any failure."""
+
+    try:
+        completed = subprocess.run(
+            ["git", *arguments],
+            cwd=repository_path,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=_RETRY_GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if completed.returncode != 0:
+        return None
+
+    return completed.stdout
+
+
+def _retry_bound_lines(value: str, *, limit: int) -> str:
+    lines = value.splitlines()
+    if len(lines) <= limit:
+        return value
+    return "\n".join(lines[:limit]) + (
+        f"\n...[truncated; {len(lines) - limit} more lines]"
+    )
+
+
+def _retry_changed_files_section(
+    repository_path: Path | None,
+) -> str:
+    """Bounded changed-file/diff summary for a same-stage retry.
+
+    Mechanical read-only git facts only (working-tree status + diff
+    stat). Never injects unbounded log content. Returns "" when the
+    repository is unavailable or git inspection fails.
+    """
+
+    if repository_path is None:
+        return ""
+
+    status = _retry_git_output(
+        repository_path,
+        ["status", "--porcelain"],
+    )
+    diff_stat = _retry_git_output(
+        repository_path,
+        ["diff", "--stat", "HEAD"],
+    )
+
+    if status is None and diff_stat is None:
+        return ""
+
+    parts = [
+        "",
+        "## Changed Files Since Last Commit (prior attempt progress)",
+        "",
+        (
+            "These are the uncommitted working-tree changes the prior "
+            "attempt left behind. Preserve work that already passed; "
+            "do not discard it blindly."
+        ),
+    ]
+
+    if status is not None:
+        bounded_status = _retry_bound_lines(
+            status.strip(),
+            limit=_RETRY_STATUS_MAX_LINES,
+        )
+        parts.extend(
+            [
+                "",
+                "Working-tree status:",
+                bounded_status or "(clean)",
+            ]
+        )
+
+    if diff_stat is not None:
+        bounded_diff = _retry_bound_lines(
+            diff_stat.strip(),
+            limit=_RETRY_DIFF_STAT_MAX_LINES,
+        )
+        parts.extend(
+            [
+                "",
+                "Diff stat:",
+                bounded_diff or "(no tracked changes)",
+            ]
+        )
+
+    return "\n".join(parts)
+
+
+def _retry_log_reference_section(
+    state: AutonomousState,
+) -> str:
+    """Bounded pointer to the prior attempt's log — never the log itself."""
+
+    if not state.latest_log_path:
+        return ""
+
+    return "\n".join(
+        [
+            "",
+            "## Prior Attempt Log Reference",
+            "",
+            (
+                "The previous attempt's full transcript is on disk at "
+                "the path below. Read it only if you need more detail; "
+                "it is NOT injected here to keep this context bounded."
+            ),
+            state.latest_log_path,
+        ]
+    )
+
+
 def _human_diagnosis_section(
     human_diagnosis: str | None,
 ) -> str:
@@ -1891,8 +2051,16 @@ def _build_retry_failure_context(
     expected_stage_id: str,
     human_diagnosis: str | None,
     plan_stage: AutonomousPlanStage | None = None,
+    repository_path: Path | None = None,
 ) -> str:
-    """Build evidence-backed context for a failed PLAN-stage retry."""
+    """Build evidence-backed context for a failed PLAN-stage retry.
+
+    The context carries the termination reason, the hard stage-attempt
+    accounting, bounded prior-progress facts (changed files / diff stat),
+    the authoritative external verification evidence when present, and a
+    pointer to the prior attempt's log. It never injects unbounded log
+    content.
+    """
 
     parts = [
         "## Previous Stage Failure Context",
@@ -1917,6 +2085,14 @@ def _build_retry_failure_context(
                 ),
             ]
         )
+
+    changed_files = _retry_changed_files_section(repository_path)
+    if changed_files:
+        parts.append(changed_files)
+
+    log_reference = _retry_log_reference_section(state)
+    if log_reference:
+        parts.append(log_reference)
 
     if state.last_error:
         parts.extend(
@@ -2301,6 +2477,122 @@ def _run_single_stage(
         call_kind=call_kind,
         require_stage_result_update=require_stage_result_update,
     )
+
+
+def _run_bootstrap_planning(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+    revision_feedback: str | None = None,
+) -> AutonomousState:
+    """Run one planning-only bootstrap round and publish the approval gate.
+
+    On success the Controller (never the model) validates, normalizes and
+    persists PLAN.json, stamps requirement provenance, applies the
+    canonical no-execution admission, syncs the state and publishes the
+    durable ``initial_plan_approval`` waiting state. The returned state is
+    ``waiting_input`` — Development never starts here, not even under
+    ``--continuous``.
+
+    Any planning failure (context, invocation, protocol or repository
+    side-effect) fails closed to ``blocked``.
+    """
+
+    runtime = AutonomousInvocationContext(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+    )
+    invocation = AutonomousInvocationService(
+        runtime=runtime,
+        utc_now_iso=_utc_now_iso,
+        seconds_since=_seconds_since,
+        repository_latest_mtime=_repository_latest_mtime,
+    )
+    service = BootstrapPlanningService(invocation=invocation)
+
+    current_plan: AutonomousPlanDocument | None = None
+    if revision_feedback is not None:
+        try:
+            current_plan = load_autonomous_plan(
+                repository_path,
+                expected_task_id=state.task_id,
+            )
+        except (
+            FileNotFoundError,
+            AutonomousPlanError,
+        ) as exc:
+            declare_terminal_producer(
+                "cli._run_bootstrap_planning"
+                "#previous_plan_unloadable"
+            )
+            state.status = "blocked"
+            state.handoff_ready = False
+            state.failure_kind = "plan_bootstrap_failed"
+            state.last_stage_result = "plan_bootstrap_failed"
+            state.last_plan_error = str(exc)
+            state.last_error = (
+                "Planning-only bootstrap cannot load the previous "
+                f"PLAN for revision: {exc}"
+            )
+            save_autonomous_state(state, task_directory)
+            return state
+
+    try:
+        result = service.run(
+            state=state,
+            revision_feedback=revision_feedback,
+            current_plan=current_plan,
+        )
+    except BootstrapPlanningError as exc:
+        declare_terminal_producer(
+            "cli._run_bootstrap_planning#planning_failed"
+        )
+        state.status = "blocked"
+        state.handoff_ready = False
+        state.failure_kind = "plan_bootstrap_failed"
+        state.last_stage_result = "plan_bootstrap_failed"
+        state.last_plan_error = str(exc)
+        state.last_error = f"Planning-only bootstrap failed: {exc}"
+        save_autonomous_state(state, task_directory)
+        return state
+
+    plan = stamp_plan_requirement_provenance(
+        result.plan,
+        task_directory=task_directory,
+    )
+    save_autonomous_plan(repository_path, plan)
+
+    # Initial PLAN acceptance: the whole model-authored decomposition
+    # passes the canonical no-execution admission before it becomes
+    # authoritative for execution.
+    admission_failure = preflight_plan_verification_definitions(
+        plan,
+        repository_path=repository_path,
+    )
+    if admission_failure is not None:
+        escalate_verification_definition_invalid(
+            result.state,
+            task_directory,
+            failure=admission_failure,
+            plan_revision=plan.revision,
+            admission_scope="bootstrap_acceptance",
+        )
+        return result.state
+
+    sync_plan_state_runtime(result.state, plan, repository_path)
+    result.state.current_plan_stage_id = None
+    result.state.current_plan_stage_title = None
+
+    publish_initial_plan_approval(
+        state=result.state,
+        task_directory=task_directory,
+        plan=plan,
+        utc_now_iso=_utc_now_iso,
+    )
+    return result.state
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -2803,6 +3095,7 @@ def _create_development_stage_service(
             expected_stage_id=plan_stage.stage_id,
             human_diagnosis=None,
             plan_stage=plan_stage,
+            repository_path=repository_path,
         )
 
     return DevelopmentStageService(
@@ -2850,11 +3143,214 @@ def _run_development_stage_once(
     )
 
 
+def _escalate_stage_split_failed(
+    *,
+    target: AutonomousState,
+    source: AutonomousState,
+    task_directory: Path,
+    stage_id: str,
+    attempts_used: int,
+    max_attempts: int,
+    detail: str,
+) -> bool:
+    """Fail closed to the existing HUMAN_REQUIRED(development_blocked)
+    boundary when a bounded automatic structural split cannot be applied.
+
+    Derives the escalation from ``source`` (which may carry fresh model
+    invocation accounting) and mirrors every field onto the caller's live
+    ``target`` state, then persists. Returns ``False`` so callers return it
+    directly and break the lifecycle loop. The split NEVER writes a blocked
+    state of its own and NEVER starts Development.
+    """
+
+    escalated = enter_human_required(
+        source,
+        reason="development_blocked",
+        detail=detail,
+    )
+    escalated.failure_signal_provenance = FailureSignalProvenance(
+        signal="development_blocked",
+        producer_domain="plan_stage_split",
+        cause="automatic_split_unavailable",
+        stage_id=stage_id,
+        attempts_used=attempts_used,
+        max_attempts=max_attempts,
+    )
+
+    for field_name in AutonomousState.model_fields:
+        setattr(
+            target,
+            field_name,
+            getattr(escalated, field_name),
+        )
+
+    save_autonomous_state(
+        target,
+        task_directory,
+    )
+
+    return False
+
+
+def _attempt_automatic_stage_split(
+    *,
+    state: AutonomousState,
+    task_directory: Path,
+    repository_path: Path,
+    claude_executable: str,
+) -> bool:
+    """Bounded automatic structural split after repeated max-turn exhaustion.
+
+    Runs ONLY after the single authorized context-enriched Development
+    retry for the current logical stage has itself terminated with
+    exactly ``max_turns`` and spent its bounded recovery. A fresh-session,
+    read-only proposer produces a structured split candidate; the
+    Controller stamps its identity/lineage and applies it through
+    ``plan_stage_split.apply_structural_stage_split``, which re-proves
+    eligibility from durable facts (verbatim source-coverage preservation,
+    canonical admission of any focused commands, loop and lifetime bounds,
+    capacity, approval re-stamp).
+
+    The proposer has no Development authority: on ANY failure — an
+    unloadable PLAN, a missing/non-in-progress source stage, a proposer
+    invocation or protocol error, or a deterministically rejected proposal
+    (semantic edit, stale lineage, split-loop bound) — the task escalates
+    the existing HUMAN_REQUIRED(development_blocked) boundary instead of
+    starting Development.
+
+    Returns ``True`` when a split was applied (state already mirrors the
+    approved-revision continuation shape) and the caller must continue the
+    lifecycle loop; ``False`` after escalating.
+    """
+
+    stage_id = state.current_plan_stage_id
+
+    try:
+        plan = load_autonomous_plan(
+            repository_path,
+            expected_task_id=state.task_id,
+        )
+    except (FileNotFoundError, AutonomousPlanError) as exc:
+        return _escalate_stage_split_failed(
+            target=state,
+            source=state,
+            task_directory=task_directory,
+            stage_id=stage_id or "stage-000",
+            attempts_used=0,
+            max_attempts=1,
+            detail=(
+                "Automatic structural split cannot load the "
+                f"authoritative PLAN: {exc}"
+            ),
+        )
+
+    if stage_id is None:
+        return _escalate_stage_split_failed(
+            target=state,
+            source=state,
+            task_directory=task_directory,
+            stage_id="stage-000",
+            attempts_used=0,
+            max_attempts=1,
+            detail=(
+                "Automatic structural split requires a current "
+                "in-progress PLAN stage"
+            ),
+        )
+
+    try:
+        source_stage = get_plan_stage(plan, stage_id)
+    except AutonomousPlanError as exc:
+        return _escalate_stage_split_failed(
+            target=state,
+            source=state,
+            task_directory=task_directory,
+            stage_id=stage_id,
+            attempts_used=0,
+            max_attempts=1,
+            detail=(
+                f"Automatic structural split cannot resolve source "
+                f"stage {stage_id}: {exc}"
+            ),
+        )
+
+    attempts_used = source_stage.attempts
+    max_attempts = source_stage.max_attempts
+
+    runtime = AutonomousInvocationContext(
+        task_directory=task_directory,
+        repository_path=repository_path,
+        claude_executable=claude_executable,
+    )
+    invocation = AutonomousInvocationService(
+        runtime=runtime,
+        utc_now_iso=_utc_now_iso,
+        seconds_since=_seconds_since,
+        repository_latest_mtime=_repository_latest_mtime,
+    )
+    proposer = StageSplitProposerService(invocation=invocation)
+
+    try:
+        proposal_result = proposer.run(
+            state=state,
+            plan=plan,
+            source_stage=source_stage,
+        )
+    except StageSplitProposerError as exc:
+        return _escalate_stage_split_failed(
+            target=state,
+            source=state,
+            task_directory=task_directory,
+            stage_id=stage_id,
+            attempts_used=attempts_used,
+            max_attempts=max_attempts,
+            detail=(
+                f"Automatic structural split proposer failed for "
+                f"{stage_id}: {exc}"
+            ),
+        )
+
+    application = apply_structural_stage_split(
+        state=proposal_result.state,
+        repository_path=repository_path,
+        task_directory=task_directory,
+        proposal=proposal_result.proposal,
+    )
+
+    if application.action == "applied":
+        # apply_structural_stage_split mutated proposal_result.state into
+        # the approved-revision continuation shape and persisted it; mirror
+        # it onto the caller's live state so the lifecycle loop continues
+        # from the fresh slice-1 incarnation.
+        for field_name in AutonomousState.model_fields:
+            setattr(
+                state,
+                field_name,
+                getattr(proposal_result.state, field_name),
+            )
+        return True
+
+    return _escalate_stage_split_failed(
+        target=state,
+        source=proposal_result.state,
+        task_directory=task_directory,
+        stage_id=stage_id,
+        attempts_used=attempts_used,
+        max_attempts=max_attempts,
+        detail=(
+            f"Automatic structural split for {stage_id} was rejected by "
+            "deterministic validation: "
+            + "; ".join(application.reasons)
+        ),
+    )
+
+
 def _continue_development_after_recovery_exhaustion(
     *,
     state: AutonomousState,
     task_directory: Path,
     repository_path: Path,
+    claude_executable: str,
 ) -> bool:
     """Round 2 reroute: recovery exhaustion is not an operator boundary.
 
@@ -2881,8 +3377,15 @@ def _continue_development_after_recovery_exhaustion(
     (HUMAN_REQUIRED development_blocked), requirement drift — keeps
     its existing boundary.
 
-    Returns ``True`` when the reroute was applied and the caller must
-    continue the lifecycle loop.
+    Part D: the reroute authorizes exactly ONE context-enriched
+    Development retry per logical stage, durably keyed by stage ID in
+    ``context_enriched_retry_stage_id``. When recovery exhausts AGAIN on
+    the SAME stage (the authorized retry itself terminated with exactly
+    ``max_turns``), the lifecycle routes to the bounded automatic
+    structural split path instead of a second reroute.
+
+    Returns ``True`` when the reroute (or an applied split) was applied
+    and the caller must continue the lifecycle loop.
     """
 
     # Only continuable macro states reroute. A recovery attempt that
@@ -2900,9 +3403,44 @@ def _continue_development_after_recovery_exhaustion(
     ):
         return False
 
+    current_stage_id = state.current_plan_stage_id
+
+    # The single context-enriched retry for this logical stage was already
+    # authorized (and has itself terminated and spent its recovery): route
+    # to the bounded structural split path only for another exact max_turns.
+    # Other terminated-attempt results retain the existing generic retry
+    # path, bounded by the stage's hard Development-attempt budget; they
+    # are not evidence that the stage is oversized.
+    if (
+        state.plan_required
+        and current_stage_id is not None
+        and state.context_enriched_retry_stage_id == current_stage_id
+        and is_automatic_stage_split_trigger_result(
+            state.last_stage_result
+        )
+    ):
+        return _attempt_automatic_stage_split(
+            state=state,
+            task_directory=task_directory,
+            repository_path=repository_path,
+            claude_executable=claude_executable,
+        )
+
     retire_exhausted_recovery_epoch(state)
 
     state.stage_attempt_retry_pending = True
+
+    # Only exact max_turns starts the ONE context-enriched retry -> split
+    # chain. Generic terminated failures still receive their historical
+    # bounded retry, but can never stamp split eligibility.
+    if (
+        state.plan_required
+        and current_stage_id is not None
+        and is_automatic_stage_split_trigger_result(
+            state.last_stage_result
+        )
+    ):
+        state.context_enriched_retry_stage_id = current_stage_id
 
     save_autonomous_state(
         state,
@@ -3023,6 +3561,7 @@ def _run_recovery_once(
             state=state,
             task_directory=task_directory,
             repository_path=repository_path,
+            claude_executable=claude_executable,
         ):
             return state, "continue"
 
@@ -3088,6 +3627,7 @@ def _run_recovery_once(
             state=state,
             task_directory=task_directory,
             repository_path=repository_path,
+            claude_executable=claude_executable,
         ):
             return state, "continue"
 
@@ -3113,6 +3653,7 @@ def _continuous_loop(
     stages_started: int,
     human_wait_minutes: int = 15,
     wait_for_human_input: bool = True,
+    development_max_turns: int | None = None,
 ) -> AutonomousState:
     """自治生命周期循环（Round 2 起，也是默认 resume/start 的续跑循环）。
 
@@ -3143,6 +3684,7 @@ def _continuous_loop(
         recovery_handler=_run_recovery_once,
         claude_executable=claude_executable,
         max_turns=max_turns,
+        development_max_turns=development_max_turns,
         human_wait_minutes=human_wait_minutes,
         wait_for_human_input=(wait_for_human_input),
     )
@@ -3175,6 +3717,7 @@ def _continue_autonomous_lifecycle(
     stages_started: int,
     human_wait_minutes: int,
     wait_for_human_input: bool,
+    development_max_turns: int | None = None,
 ) -> AutonomousState:
     """Round 2 lifecycle tail shared by autonomous-start / autonomous-resume.
 
@@ -3207,6 +3750,7 @@ def _continue_autonomous_lifecycle(
         stages_started=stages_started,
         human_wait_minutes=human_wait_minutes,
         wait_for_human_input=(wait_for_human_input),
+        development_max_turns=development_max_turns,
     )
 
 
@@ -3378,10 +3922,12 @@ def _run_autonomous_start(
             ),
             plan_required=persistent_plan,
             plan_path=(str(autonomous_plan_path(repository_path)) if persistent_plan else None),
-            current_plan_stage_id=("stage-001" if persistent_plan else None),
-            current_plan_stage_title=(
-                "Bootstrap persistent plan and execute stage-001" if persistent_plan else None
-            ),
+            # Planning-only bootstrap lifecycle: no stage exists until an
+            # explicit human approval freezes the PLAN and a later resume
+            # begins stage-001. Development is gated on approval.
+            current_plan_stage_id=None,
+            current_plan_stage_title=None,
+            initial_plan_approval_required=persistent_plan,
             context_guard_enabled=context_config.enabled,
             context_metrics_file=context_config.metrics_file,
             context_warning_bytes=context_config.warning_bytes,
@@ -3419,6 +3965,26 @@ def _run_autonomous_start(
             task_directory=task_directory,
             state=initial_state,
         )
+
+        if persistent_plan:
+            # Planning-only bootstrap lifecycle (Part A): ONE read-only
+            # planning invocation proposes the PLAN; the Controller
+            # validates and persists it; the task then stops in the
+            # durable initial_plan_approval gate. Development NEVER
+            # starts here — even with --continuous — until an explicit
+            # human approval and a later explicit resume.
+            state = _run_bootstrap_planning(
+                state=initial_state,
+                task_directory=task_directory,
+                repository_path=repository_path,
+                claude_executable=claude_executable,
+            )
+            _print_autonomous_outcome(
+                state,
+                json_output=arguments.json_output,
+                task_directory=task_directory,
+            )
+            return _autonomous_exit_code(state)
 
         # 构建初始 prompt
         prompt = _autonomous_start_prompt(
@@ -3710,6 +4276,10 @@ def _run_autonomous_resume(
             state=existing,
             task_directory=task_directory,
         )
+        prepared_state = prepare_initial_approval_recovery_state(
+            state=prepared_state,
+            task_directory=task_directory,
+        )
         if prepared_state != existing:
             existing = prepared_state
             save_autonomous_state(
@@ -3732,7 +4302,41 @@ def _run_autonomous_resume(
             )
 
         claude_executable = _resolve_claude_executable(arguments.claude_executable)
-        max_turns = arguments.max_turns
+        max_turns = (
+            existing.max_turns
+            if arguments.max_turns is None
+            else arguments.max_turns
+        )
+        existing.max_turns = max_turns
+
+        # Unified PLAN-level Development fuse (Part C): when the
+        # persistent PLAN carries the human-approved execution_policy,
+        # its development_max_turns governs every normal Development
+        # invocation and same-stage retry. Legacy archives without the
+        # field keep their persisted state.max_turns fuse. An explicit
+        # --max-turns stays the narrow operator override path — it is
+        # explicit, so an ordinary resume never silently replaces the
+        # approved policy. Planning, Finalizer and Audit calls keep
+        # their own Controller-owned budgets and never read this value.
+        development_max_turns = max_turns
+        if arguments.max_turns is None and existing.plan_required:
+            try:
+                _policy_plan = load_autonomous_plan(
+                    repository_path,
+                    expected_task_id=existing.task_id,
+                )
+            except (FileNotFoundError, AutonomousPlanError):
+                _policy_plan = None
+            if (
+                _policy_plan is not None
+                and _policy_plan.execution_policy is not None
+            ):
+                development_max_turns = (
+                    _policy_plan
+                    .execution_policy
+                    .development_max_turns
+                )
+
         effort = _resolve_autonomous_effort(
             arguments.effort,
             existing.effort,
@@ -3995,6 +4599,7 @@ def _run_autonomous_resume(
                         repository_path=repository_path,
                         claude_executable=claude_executable,
                         max_turns=max_turns,
+                        development_max_turns=development_max_turns,
                         max_stages=max_stages,
                         lock_fd=lock_fd,
                         # 决策解决不消耗阶段额度
@@ -4008,6 +4613,62 @@ def _run_autonomous_resume(
                         task_directory=task_directory,
                     )
                     return _autonomous_exit_code(state)
+
+                if resolution.input_type == "initial_plan_approval":
+                    existing.last_decision_source = resolution.source
+
+                    approval_resolution = (
+                        apply_initial_plan_approval_resolution(
+                            state=existing,
+                            task_directory=task_directory,
+                            repository_path=repository_path,
+                            resolution=resolution,
+                        )
+                    )
+
+                    if approval_resolution.action == "blocked":
+                        _print_autonomous_outcome(
+                            existing,
+                            json_output=arguments.json_output,
+                            task_directory=task_directory,
+                        )
+                        return _autonomous_exit_code(existing)
+
+                    if (
+                        approval_resolution.action
+                        == "revision_requested"
+                    ):
+                        # Revision feedback re-enters the SAME
+                        # planning-only gate: one fresh read-only
+                        # planning invocation, Controller persists
+                        # revision N+1, gate republished. Development
+                        # never starts from a revision decision.
+                        state = _run_bootstrap_planning(
+                            state=existing,
+                            task_directory=task_directory,
+                            repository_path=repository_path,
+                            claude_executable=claude_executable,
+                            revision_feedback=(
+                                approval_resolution.revision_feedback
+                            ),
+                        )
+                        _print_autonomous_outcome(
+                            state,
+                            json_output=arguments.json_output,
+                            task_directory=task_directory,
+                        )
+                        return _autonomous_exit_code(state)
+
+                    # Approved: the frozen PLAN identity is recorded on
+                    # the state. Approval only records/freezes — it
+                    # NEVER invokes Development. stage-001 begins on a
+                    # later explicit resume.
+                    _print_autonomous_outcome(
+                        existing,
+                        json_output=arguments.json_output,
+                        task_directory=task_directory,
+                    )
+                    return _autonomous_exit_code(existing)
 
                 existing.last_decision_source = resolution.source
                 existing.status = "paused"
@@ -4037,6 +4698,7 @@ def _run_autonomous_resume(
                     repository_path=repository_path,
                     claude_executable=claude_executable,
                     max_turns=max_turns,
+                    development_max_turns=development_max_turns,
                     max_stages=max_stages,
                     lock_fd=lock_fd,
                     stages_started=0,
@@ -4098,6 +4760,7 @@ def _run_autonomous_resume(
                     repository_path=repository_path,
                     claude_executable=claude_executable,
                     max_turns=max_turns,
+                    development_max_turns=development_max_turns,
                     max_stages=max_stages,
                     lock_fd=lock_fd,
                     # 审计不消耗阶段额度
@@ -4135,9 +4798,25 @@ def _run_autonomous_resume(
         verification_retry_results = (
             _VERIFICATION_RETRY_RESULTS
         )
+        # Initial commencement after approval: a planning-only-bootstrap
+        # task with an approved PLAN identity and no stage ever started
+        # begins stage-001 through the normal commencement seam (fresh
+        # session, stage snapshot, attempt accounting) on an explicit
+        # resume.
+        initial_stage_commencement = (
+            existing.status == "paused"
+            and existing.plan_required
+            and existing.initial_plan_approval_required
+            and existing.approved_plan_revision is not None
+            and existing.current_plan_stage_id is None
+            and existing.completed_plan_stages == 0
+        )
         starts_fresh_plan_stage = (
             existing.handoff_ready and existing.last_stage_result == "stage_complete"
         ) or (existing.plan_required and existing.last_stage_result in verification_retry_results)
+        starts_fresh_plan_stage = (
+            starts_fresh_plan_stage or initial_stage_commencement
+        )
 
         if starts_fresh_plan_stage:
             # 下一阶段或同一阶段重试：全新 session
@@ -4175,6 +4854,7 @@ def _run_autonomous_resume(
                         expected_stage_id=plan_stage.stage_id,
                         human_diagnosis=human_diagnosis,
                         plan_stage=plan_stage,
+                        repository_path=repository_path,
                     )
                 )
 
@@ -4205,6 +4885,42 @@ def _run_autonomous_resume(
             existing.current_stage_session_id = None
         else:
             # 旧式 resume 或异常恢复
+            # Initial PLAN approval gate: this direct continuation path
+            # bypasses prepare_next_plan_stage, so the approval binding
+            # is enforced here too. Legacy archives pass mechanically.
+            if existing.plan_required:
+                try:
+                    gate_plan = load_autonomous_plan(
+                        repository_path,
+                        expected_task_id=existing.task_id,
+                    )
+                except (FileNotFoundError, AutonomousPlanError):
+                    gate_plan = None
+                gate_failure = ensure_plan_approved_for_development(
+                    existing,
+                    gate_plan,
+                )
+                if gate_failure is not None:
+                    declare_terminal_producer(
+                        "cli._run_autonomous_resume"
+                        "#initial_plan_not_approved"
+                    )
+                    existing.status = "blocked"
+                    existing.handoff_ready = False
+                    existing.failure_kind = "initial_plan_not_approved"
+                    existing.last_stage_result = (
+                        "initial_plan_not_approved"
+                    )
+                    existing.last_plan_error = gate_failure
+                    existing.last_error = gate_failure
+                    save_autonomous_state(existing, task_directory)
+                    _print_autonomous_outcome(
+                        existing,
+                        json_output=arguments.json_output,
+                        task_directory=task_directory,
+                    )
+                    return _autonomous_exit_code(existing)
+
             if (
                 existing.plan_required
                 and (
@@ -4245,6 +4961,7 @@ def _run_autonomous_resume(
                     repository_path=repository_path,
                     claude_executable=claude_executable,
                     max_turns=max_turns,
+                    development_max_turns=development_max_turns,
                     max_stages=max_stages,
                     lock_fd=lock_fd,
                     # 未授权边界不消耗阶段额度。
@@ -4300,7 +5017,7 @@ def _run_autonomous_resume(
                 repository_path=repository_path,
                 claude_executable=claude_executable,
             ),
-            max_turns=max_turns,
+            max_turns=development_max_turns,
             prompt=prompt,
             resume_session_id=resume_session_id,
             is_new_session=is_new_session,
@@ -4355,6 +5072,7 @@ def _run_autonomous_resume(
             repository_path=repository_path,
             claude_executable=claude_executable,
             max_turns=max_turns,
+            development_max_turns=development_max_turns,
             max_stages=max_stages,
             lock_fd=lock_fd,
             stages_started=(
@@ -7092,7 +7810,7 @@ def _add_context_guard_arguments(
         help=(
             "Per-request context tokens (input + cache read + cache "
             "creation) that change health to context_warning "
-            f"(start default: {DEFAULT_CONTEXT_WARNING_TOKENS} = 70% of "
+            f"(start default: {DEFAULT_CONTEXT_WARNING_TOKENS} = 70%% of "
             f"{DEFAULT_CONTEXT_WINDOW_TOKENS})"
         ),
     )
@@ -7103,7 +7821,7 @@ def _add_context_guard_arguments(
         help=(
             "Per-request context tokens that stop the current session and "
             "start a fresh finalizer "
-            f"(start default: {DEFAULT_CONTEXT_HARD_LIMIT_TOKENS} = 85% of "
+            f"(start default: {DEFAULT_CONTEXT_HARD_LIMIT_TOKENS} = 85%% of "
             f"{DEFAULT_CONTEXT_WINDOW_TOKENS})"
         ),
     )
@@ -7257,7 +7975,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-turns",
         type=_positive_int,
         default=40,
-        help="Maximum Claude turns per segment (default: 40, must be >= 1)",
+        help=(
+            "Legacy Development fuse and fallback for tasks without an "
+            "approved PLAN execution_policy (default: 40, must be >= 1). "
+            "A new persistent PLAN proposes its own reviewed Development "
+            "fuse; use autonomous-resume --max-turns for an explicit override"
+        ),
     )
     autonomous_start_parser.add_argument(
         "--effort",
@@ -7283,8 +8006,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help=(
-            "Require Claude to create docs/agent/PLAN.json and let the "
-            "orchestrator select and track one planned stage per session"
+            "Run a read-only planning invocation that proposes "
+            "docs/agent/PLAN.json and its Development fuse, then stop at "
+            "blocking human approval before any implementation stage"
         ),
     )
     _add_continuous_arguments(autonomous_start_parser)
@@ -7372,8 +8096,11 @@ def build_parser() -> argparse.ArgumentParser:
     autonomous_resume_parser.add_argument(
         "--max-turns",
         type=_positive_int,
-        default=40,
-        help="Maximum Claude turns per segment (default: 40, must be >= 1)",
+        default=None,
+        help=(
+            "Override the persisted maximum Claude turns per segment "
+            "(default: reuse task setting, must be >= 1)"
+        ),
     )
     autonomous_resume_parser.add_argument(
         "--effort",

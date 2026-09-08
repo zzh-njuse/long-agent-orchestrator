@@ -1304,38 +1304,55 @@ def _write_plan(
 def _stage_complete_fake(
     tmp_path: Path,
     *,
-    plan_task_id: str,
     plan_total: int,
-    writes_plan_once: bool,
     final_outcome: str = "stage_complete",
     audit_outcome: str | None = None,
     state_capture_directory: Path | None = None,
     state_capture_source: Path | None = None,
 ) -> Path:
-    """Fake Claude: completes each prompted stage with a valid handoff."""
+    """Fake Claude: completes each prompted stage with a valid handoff.
+
+    The first call of a fresh task is the read-only planning
+    invocation: it is answered ONLY with the structured PLAN candidate
+    envelope and touches NO files (the Controller persists PLAN.json),
+    so its branch goes BEFORE any counter increment / file write. Later
+    calls are Development / audit sessions.
+    """
 
     counter = tmp_path / "call-counter.txt"
     script = tmp_path / "fake-lifecycle-claude.sh"
 
-    plan_literal = json.dumps(
+    plan_envelope = json.dumps(
         {
-            "schema_version": 1,
-            "task_id": plan_task_id,
-            "objective": "Complete the planned work.",
-            "revision": 1,
-            "stages": [
-                {
-                    "stage_id": f"stage-{index:03d}",
-                    "title": f"Stage {index}",
-                    "objective": f"Objective {index}",
-                    "dependencies": []
-                    if index == 1
-                    else [f"stage-{index - 1:03d}"],
-                    "acceptance_criteria": ["Done."],
-                    "verification_commands": ["true"],
-                }
-                for index in range(1, plan_total + 1)
-            ],
+            "is_error": False,
+            "terminal_reason": "completed",
+            "subtype": "success",
+            "session_id": "plan-bootstrap-session",
+            "num_turns": 1,
+            "total_cost_usd": 0,
+            "usage": {},
+            "result": "planned",
+            "errors": [],
+            "structured_output": {
+                "objective": "Complete the planned work.",
+                "execution_policy": {
+                    "development_max_turns": 40,
+                    "rationale": "test fixture fuse",
+                },
+                "stages": [
+                    {
+                        "stage_id": f"stage-{index:03d}",
+                        "title": f"Stage {index}",
+                        "objective": f"Objective {index}",
+                        "dependencies": []
+                        if index == 1
+                        else [f"stage-{index - 1:03d}"],
+                        "acceptance_criteria": ["Done."],
+                        "verification_commands": ["true"],
+                    }
+                    for index in range(1, plan_total + 1)
+                ],
+            },
         }
     )
 
@@ -1354,17 +1371,17 @@ def _stage_complete_fake(
     script.write_text(
         f"""#!/usr/bin/env bash
 set -euo pipefail
+if printf '%s' " $* " | grep -q "read-only planning agent"; then
+cat <<'PLAN_ENVELOPE'
+{plan_envelope}
+PLAN_ENVELOPE
+exit 0
+fi
 COUNT=0
 if [ -f "{counter}" ]; then COUNT=$(cat "{counter}"); fi
 COUNT=$((COUNT + 1))
 echo "$COUNT" > "{counter}"
 {capture_lines}
-if [ "$COUNT" -eq 1 ] && [ "{int(writes_plan_once)}" -eq 1 ]; then
-cat > docs/agent/PLAN.json <<'PLAN'
-{plan_literal}
-PLAN
-fi
-
 STAGE_NUM=$(echo " $* " | grep -oP "Expected stage_number:\\s*\\K[0-9]+" || echo "$COUNT")
 OUTCOME="{final_outcome}"
 """
@@ -1434,6 +1451,32 @@ JSON
     )
     script.chmod(0o755)
     return script
+
+
+def _answer_plan_gate(
+    state_root: Path,
+    task_id: str,
+    message: str = "approve",
+) -> None:
+    """Write the human answer for the pending initial PLAN approval."""
+
+    task_directory = _task_directory(state_root, task_id)
+    pending = json.loads(
+        (task_directory / "pending-human-input.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    response = {
+        "schema_version": 1,
+        "request_id": pending["request_id"],
+        "task_id": pending["task_id"],
+        "message": message,
+        "created_at": "2026-08-30T00:00:00+00:00",
+    }
+    (task_directory / "human-response.json").write_text(
+        json.dumps(response),
+        encoding="utf-8",
+    )
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -1508,9 +1551,7 @@ def test_old_paused_stage_complete_checkpoint_resumes_and_finishes(
     # the 3rd call of this fake.
     fake = _stage_complete_fake(
         tmp_path,
-        plan_task_id=task_id,
         plan_total=3,
-        writes_plan_once=False,
         final_outcome="stage_complete",
         audit_outcome="task_complete",
     )
@@ -1636,9 +1677,7 @@ fi
     )
     inner = _stage_complete_fake(
         tmp_path,
-        plan_task_id=task_id,
         plan_total=2,
-        writes_plan_once=False,
         final_outcome="stage_complete",
         audit_outcome="task_complete",
     )
@@ -1693,17 +1732,18 @@ def test_durable_checkpoint_persisted_between_stages(
     state_root = tmp_path / "state"
     task_id = "durable-between"
 
-    # autonomous-start creates the dev docs itself; the fake writes the
-    # PLAN during the first bootstrap call.
+    # Planning-only bootstrap: the read-only planning invocation answers
+    # with ONLY the structured PLAN envelope; the Controller persists
+    # PLAN.json itself and stops at the durable initial-plan-approval
+    # gate. Development begins only after the approval handshake and a
+    # later explicit resume.
     task_directory = _task_directory(state_root, task_id)
 
     captures = tmp_path / "captures"
 
     fake = _stage_complete_fake(
         tmp_path,
-        plan_task_id=task_id,
         plan_total=2,
-        writes_plan_once=True,
         final_outcome="stage_complete",
         audit_outcome="task_complete",
         state_capture_directory=captures,
@@ -1712,24 +1752,58 @@ def test_durable_checkpoint_persisted_between_stages(
         ),
     )
 
-    exit_code = main(
+    common = [
+        "--task-id",
+        task_id,
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(fake),
+    ]
+
+    start_exit = main(
         [
             "autonomous-start",
-            "--task-id",
-            task_id,
+            *common,
             "--repository",
             str(repository),
             "--description",
             "Complete the planned work.",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(fake),
             "--persistent-plan",
         ]
     )
 
+    # The bootstrap stops at the durable approval gate, and the planning
+    # invocation touched no fake-side files (no counter, no captures).
+    assert start_exit == 1
+    gated = load_autonomous_state(task_directory)
+    assert gated is not None
+    assert gated.status == "waiting_input"
+    assert gated.pending_input_type == "initial_plan_approval"
+    assert gated.initial_plan_approval_required is True
+    assert not (tmp_path / "call-counter.txt").exists()
+    assert not captures.exists()
+
+    _answer_plan_gate(state_root, task_id)
+
+    # The approval resume records the approval; it NEVER runs
+    # Development.
+    assert main(["autonomous-resume", *common]) == 1
+    approved = load_autonomous_state(task_directory)
+    assert approved is not None
+    assert approved.status == "paused"
+    assert approved.last_stage_result == "initial_plan_approved"
+    assert not captures.exists()
+
+    # Development begins only on the later explicit resume:
     # stage-001 -> stage-002 -> audit, all durable-checkpointed.
+    exit_code = main(
+        [
+            "autonomous-resume",
+            *common,
+            "--continuous",
+        ]
+    )
     assert exit_code == 0
 
     before_stage_two = json.loads(
@@ -1754,6 +1828,11 @@ def test_durable_checkpoint_persisted_between_stages(
     saved = load_autonomous_state(task_directory)
     assert saved is not None
     assert saved.status == "completed"
+    # The planning invocation consumed no fake call number: Development
+    # ran stage-001, stage-002, then the audit = 3 counted calls.
+    assert (tmp_path / "call-counter.txt").read_text(
+        encoding="utf-8"
+    ).strip() == "3"
 
 
 # ══════════════════════════════════════════════════════════════════

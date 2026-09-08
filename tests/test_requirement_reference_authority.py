@@ -20,7 +20,7 @@ Reference Sources:
 - TEST 15  reference files freeze exact bytes; corruption fails closed
 - TEST 16  multi-contract semantics incl. duplicate IDs across contracts
 - TEST 17  legacy start with neither argument remains legacy
-- TEST 18  --requirement-file continues to imply persistent PLAN
+- TEST 18  --requirement-file implies persistent PLAN + approval gate
 - TEST 19  invalid Requirement Contract fails before model invocation
 - TEST 20  ordinary headings in references obey no Requirement format
 """
@@ -38,6 +38,9 @@ import pytest
 
 from long_agent_orchestrator.audit_runtime import (
     active_requirement_revision_path,
+)
+from long_agent_orchestrator.autonomous_plan import (
+    load_autonomous_plan,
 )
 from long_agent_orchestrator.autonomous_state import (
     AutonomousState,
@@ -322,11 +325,52 @@ def _fake_claude_recording_invocations(
     tmp_path: Path,
     marker: Path,
 ) -> Path:
-    """Fake Claude executable that leaves a marker if invoked."""
+    """Fake Claude executable that leaves a marker if invoked.
+
+    A read-only planning invocation (its prompt carries the
+    ``read-only planning agent`` marker) is answered with ONLY the
+    JSON envelope containing the structured PLAN candidate and must
+    touch no files; the planning branch therefore precedes every file
+    write. Any other invocation leaves the marker.
+    """
 
     script = tmp_path / "fake_claude.sh"
     script.write_text(
         f"""#!/usr/bin/env bash
+set -euo pipefail
+if printf '%s' " $* " | grep -q "read-only planning agent"; then
+cat <<'JSON'
+{{
+  "is_error": false,
+  "terminal_reason": "completed",
+  "subtype": "success",
+  "session_id": "plan-bootstrap-session",
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "usage": {{}},
+  "result": "planned",
+  "errors": [],
+  "structured_output": {{
+    "objective": "Implement the implied persistent PLAN",
+    "execution_policy": {{
+      "development_max_turns": 40,
+      "rationale": "test fixture fuse"
+    }},
+    "stages": [
+      {{
+        "stage_id": "stage-001",
+        "title": "Foundation",
+        "objective": "Implement the foundation",
+        "dependencies": [],
+        "acceptance_criteria": ["Foundation complete"],
+        "verification_commands": ["git status --short"]
+      }}
+    ]
+  }}
+}}
+JSON
+exit 0
+fi
 touch "{marker}"
 cat <<'JSON'
 {{
@@ -1454,6 +1498,32 @@ def test_legacy_start_without_arguments_remains_legacy(
 # ══════════════════════════════════════════════════════════════════
 
 
+def _answer_initial_plan_gate(
+    state_root: Path,
+    task_id: str,
+    message: str = "approve",
+) -> None:
+    """Write the human answer for the pending initial PLAN approval."""
+
+    task_dir = _task_directory(state_root, task_id)
+    pending = json.loads(
+        (
+            task_dir / "pending-human-input.json"
+        ).read_text(encoding="utf-8")
+    )
+    response = {
+        "schema_version": 1,
+        "request_id": pending["request_id"],
+        "task_id": pending["task_id"],
+        "message": message,
+        "created_at": "2026-08-30T00:00:00+00:00",
+    }
+    (task_dir / "human-response.json").write_text(
+        json.dumps(response),
+        encoding="utf-8",
+    )
+
+
 def test_requirement_file_implies_persistent_plan(
     tmp_path: Path,
 ) -> None:
@@ -1487,8 +1557,14 @@ def test_requirement_file_implies_persistent_plan(
         ]
     )
 
+    # Planning-only bootstrap lifecycle: start runs exactly ONE
+    # read-only planning invocation, the Controller persists PLAN.json
+    # itself, and the task stops at the durable initial_plan_approval
+    # gate — Development never starts here.
     assert exit_code == 1
-    assert marker.exists()
+    # The planning invocation touches no files, so the marker proves
+    # that no Development session ran during start.
+    assert not marker.exists()
 
     task_dir = _task_directory(state_root, "vnext-plan")
     saved = load_autonomous_state(task_dir)
@@ -1497,6 +1573,22 @@ def test_requirement_file_implies_persistent_plan(
     assert saved.plan_required is True
     assert saved.plan_path is not None
     assert saved.plan_path.endswith("PLAN.json")
+    assert saved.status == "waiting_input"
+    assert (
+        saved.pending_input_type == "initial_plan_approval"
+    )
+    # The single planning invocation increments segment_count but
+    # never stage_count.
+    assert saved.segment_count == 1
+    assert saved.stage_count == 0
+
+    # The Controller-persisted PLAN binds the Requirement provenance.
+    plan = load_autonomous_plan(
+        repo,
+        expected_task_id="vnext-plan",
+    )
+    assert plan.revision == 1
+    assert plan.requirement_revision_id == "REQREV-000001"
 
     # The revision exists and its single source is a contract.
     manifest = load_requirement_revision(
@@ -1506,6 +1598,33 @@ def test_requirement_file_implies_persistent_plan(
     assert [
         entry.source_role for entry in manifest.files
     ] == [ROLE_REQUIREMENT_CONTRACT]
+
+    # Approval handshake: recording the approval never runs
+    # Development.
+    _answer_initial_plan_gate(state_root, "vnext-plan")
+    approval_exit = main(
+        [
+            "autonomous-resume",
+            "--task-id",
+            "vnext-plan",
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(fake_claude),
+        ]
+    )
+    assert approval_exit == 1
+
+    approved = load_autonomous_state(task_dir)
+    assert approved is not None
+    assert approved.status == "paused"
+    assert (
+        approved.last_stage_result == "initial_plan_approved"
+    )
+    assert approved.approved_plan_revision == 1
+    assert approved.approved_plan_fingerprint is not None
+    # Still no Development invocation after approval.
+    assert not marker.exists()
 
 
 # ══════════════════════════════════════════════════════════════════

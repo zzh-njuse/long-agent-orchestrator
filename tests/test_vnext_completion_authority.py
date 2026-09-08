@@ -192,15 +192,67 @@ def _single_stage_plan(task_id: str) -> str:
     )
 
 
+def _planning_candidate_envelope() -> str:
+    """JSON result envelope for the read-only planning invocation.
+
+    ``structured_output`` mirrors the single-stage decomposition that the
+    pre-lifecycle fake used to write into PLAN.json during Development.
+    Under the planning-only bootstrap the Controller validates and
+    persists PLAN.json itself, so the candidate carries only the six
+    semantic stage fields — runtime fields stay Controller-owned.
+    """
+
+    plan_payload = json.loads(_single_stage_plan("planning-candidate"))
+    payload = {
+        "is_error": False,
+        "terminal_reason": "completed",
+        "subtype": "success",
+        "session_id": "vnext-plan-session",
+        "num_turns": 1,
+        "total_cost_usd": 0,
+        "usage": {},
+        "result": "planned",
+        "errors": [],
+        "structured_output": {
+            "objective": plan_payload["objective"],
+            "execution_policy": {
+                "development_max_turns": 40,
+                "rationale": "test fixture fuse",
+            },
+            "stages": [
+                {
+                    "stage_id": stage["stage_id"],
+                    "title": stage["title"],
+                    "objective": stage["objective"],
+                    "dependencies": stage["dependencies"],
+                    "acceptance_criteria": (
+                        stage["acceptance_criteria"]
+                    ),
+                    "verification_commands": (
+                        stage["verification_commands"]
+                    ),
+                }
+                for stage in plan_payload["stages"]
+            ],
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
 def _fake_plan_claude(
     tmp_path: Path,
     *,
-    task_id: str,
     outcome: str,
     marker_env: str | None = None,
     marker_file: Path | None = None,
 ) -> Path:
-    """Fake Claude: one PLAN stage plus a fixed STAGE_RESULT outcome."""
+    """Fake Claude: planning envelope first, then a fixed stage outcome.
+
+    Call 1 is the read-only planning invocation: it answers ONLY with
+    the structured PLAN candidate envelope, touches no repository file
+    and exits 0 (the Controller persists PLAN.json itself). Later calls
+    are Development / audit sessions for the single planned stage.
+    """
 
     script = tmp_path / "fake-vnext-claude.sh"
     counter = tmp_path / "calls.txt"
@@ -224,14 +276,18 @@ if [ -f "{counter}" ]; then COUNT=$(cat "{counter}"); fi
 COUNT=$((COUNT + 1))
 echo "$COUNT" > "{counter}"
 printf '%s\n---CALL---\n' "$*" >> "{prompts}"
-mkdir -p docs/agent
 {marker_section}
-if [ "$COUNT" -eq 1 ]; then
-cat > docs/agent/PLAN.json <<'PLAN'
-{_single_stage_plan(task_id)}
-PLAN
+# Planning-only bootstrap: the read-only planning invocation answers ONLY
+# with the structured PLAN candidate envelope and must not touch any
+# repository file — the Controller persists PLAN.json itself.
+if printf '%s' " $* " | grep -q "read-only planning agent"; then
+cat <<'PLANCANDIDATE'
+{_planning_candidate_envelope()}
+PLANCANDIDATE
+exit 0
 fi
 
+mkdir -p docs/agent
 STAGE_NUM=$(echo " $* " | grep -oP "Expected stage_number:\\s*\\K[0-9]+" || echo "$COUNT")
 
 cat > docs/agent/HANDOFF.md <<HANDOFF
@@ -295,6 +351,32 @@ def _start_arguments(
     for item in requirement_files:
         arguments.extend(["--requirement-file", item])
     return arguments
+
+
+def _answer_plan_gate(
+    state_root: Path,
+    task_id: str,
+    message: str = "approve",
+) -> None:
+    """Write the human answer for the pending initial PLAN approval."""
+
+    task_directory = _task_directory(state_root, task_id)
+    pending = json.loads(
+        (task_directory / "pending-human-input.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    response = {
+        "schema_version": 1,
+        "request_id": pending["request_id"],
+        "task_id": pending["task_id"],
+        "message": message,
+        "created_at": "2026-08-30T00:00:00+00:00",
+    }
+    (task_directory / "human-response.json").write_text(
+        json.dumps(response),
+        encoding="utf-8",
+    )
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -481,19 +563,31 @@ def test_vnext_development_task_complete_never_completes(
     )
 
     state_root = tmp_path / "state"
+    task_id = "vnext-dev-barrier"
     fake = _fake_plan_claude(
         tmp_path,
-        task_id="vnext-dev-barrier",
         outcome="task_complete",
     )
+    common = [
+        "--task-id",
+        task_id,
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(fake),
+    ]
 
-    exit_code = main(
+    # Planning-only bootstrap lifecycle: --requirement-file mechanically
+    # implies a persistent PLAN, so start runs exactly ONE read-only
+    # planning invocation, the Controller persists PLAN.json, and the
+    # task stops at the durable approval gate — never Development.
+    start_exit = main(
         _start_arguments(
             tmp_path=tmp_path,
             repository=repository,
             state_root=state_root,
             fake=fake,
-            task_id="vnext-dev-barrier",
+            task_id=task_id,
             requirement_files=("requirements/REQ.md",),
             persistent_plan=False,
         )
@@ -501,13 +595,32 @@ def test_vnext_development_task_complete_never_completes(
 
     task_directory = _task_directory(
         state_root,
-        "vnext-dev-barrier",
+        task_id,
     )
+    assert start_exit == 1
+    gated = load_autonomous_state(task_directory)
+    assert gated is not None
+    # --requirement-file mechanically implies a persistent PLAN.
+    assert gated.plan_required is True
+    assert gated.status == "waiting_input"
+    assert gated.pending_input_type == "initial_plan_approval"
+
+    # Human approval only records/freezes the PLAN identity; it NEVER
+    # invokes Development.
+    _answer_plan_gate(state_root, task_id, "approve")
+    assert main(["autonomous-resume", *common]) == 1
+    approved = load_autonomous_state(task_directory)
+    assert approved is not None
+    assert approved.status == "paused"
+    assert approved.last_stage_result == "initial_plan_approved"
+
+    # Development begins only on the later explicit resume — and the
+    # completion barrier fires exactly there.
+    exit_code = main(["autonomous-resume", *common])
+
     state = load_autonomous_state(task_directory)
 
     assert state is not None
-    # --requirement-file mechanically implies a persistent PLAN.
-    assert state.plan_required is True
     # The Development task_complete claim must not grant TASK_COMPLETE.
     assert state.status != "completed"
 
@@ -523,7 +636,7 @@ def test_vnext_development_task_complete_never_completes(
     # PLAN is fully complete: this is PLAN_COMPLETE, not TASK_COMPLETE.
     plan = load_autonomous_plan(
         repository,
-        expected_task_id="vnext-dev-barrier",
+        expected_task_id=task_id,
     )
     assert [stage.status for stage in plan.stages] == ["completed"]
 
@@ -762,7 +875,6 @@ def test_vnext_bootstrap_creates_and_activates_before_development(
 
     fake = _fake_plan_claude(
         tmp_path,
-        task_id=task_id,
         outcome="stage_complete",
         marker_env=marker_env,
         marker_file=marker_file,
@@ -783,11 +895,12 @@ def test_vnext_bootstrap_creates_and_activates_before_development(
         )
     )
 
-    # Round 2: the single planned stage exhausts the plan and the same
-    # invocation enters the Completion Audit; the protocol-incapable fake
-    # fails the audit closed (HUMAN_REQUIRED, exit 3) — after the
-    # requirement bootstrap below has already been proven.
-    assert exit_code == 3
+    # Planning-only bootstrap lifecycle: start runs exactly ONE read-only
+    # planning invocation and stops at the durable approval gate. The
+    # Controller creates and activates the Requirement Revision AND
+    # persists the PLAN during start itself — before any Development
+    # session exists.
+    assert exit_code == 1
 
     # REQREV-000001 exists and active.json points exactly at it.
     revision_root = requirement_revision_path(
@@ -830,14 +943,37 @@ def test_vnext_bootstrap_creates_and_activates_before_development(
         assert requirement.required is True
         assert requirement.verification == "auto"
 
-    # The revision already existed and was active before the first
-    # Development invocation.
+    # The revision already existed and was active at the only model
+    # invocation start performs (the read-only planning call): exactly
+    # one fake invocation happened, no Development session exists yet,
+    # and no Development artifact was written.
     markers = marker_file.read_text(encoding="utf-8")
     assert "ACTIVE_AT_CALL_1=yes" in markers
+    calls = (tmp_path / "calls.txt").read_text(encoding="utf-8")
+    assert calls.strip() == "1"
+    assert not (
+        repository / "docs" / "agent" / "STAGE_RESULT.json"
+    ).exists()
+
+    # The Controller persisted the PLAN itself during start, with the
+    # active Requirement Revision stamped as provenance and no stage
+    # started yet.
+    plan = load_autonomous_plan(
+        repository,
+        expected_task_id=task_id,
+    )
+    assert plan.revision == 1
+    assert plan.requirement_revision_id == "REQREV-000001"
+    assert plan.execution_policy is not None
+    assert [stage.status for stage in plan.stages] == ["pending"]
 
     state = load_autonomous_state(task_directory)
     assert state is not None
     assert state.plan_required is True
+    assert state.status == "waiting_input"
+    assert state.pending_input_type == "initial_plan_approval"
+    assert state.stage_count == 0
+    assert state.current_plan_stage_id is None
 
 
 def test_vnext_start_without_requirement_files_keeps_legacy(
@@ -849,7 +985,6 @@ def test_vnext_start_without_requirement_files_keeps_legacy(
     state_root = tmp_path / "state"
     fake = _fake_plan_claude(
         tmp_path,
-        task_id="legacy-start",
         outcome="stage_complete",
     )
 
@@ -864,13 +999,33 @@ def test_vnext_start_without_requirement_files_keeps_legacy(
         )
     )
 
+    # --persistent-plan (implied here without any --requirement-file)
+    # runs the same planning-only bootstrap lifecycle: ONE read-only
+    # planning invocation, Controller-persisted PLAN, durable approval
+    # gate — so start stops with the waiting_input exit code.
     assert exit_code == 1
 
     task_directory = _task_directory(state_root, "legacy-start")
+    # No --requirement-file: no Requirement Revision is ever created...
     assert not (task_directory / "requirements").exists()
     state = load_autonomous_state(task_directory)
     assert state is not None
     assert state.plan_required is True
+    assert state.status == "waiting_input"
+    assert state.pending_input_type == "initial_plan_approval"
+    assert state.stage_count == 0
+    # ...so the vNext completion barrier stays inactive: the task keeps
+    # the historical (legacy) completion authority semantics.
+    assert (
+        vnext_completion_barrier_active(
+            task_directory=task_directory,
+        )
+        is False
+    )
+
+    # The planning-only invocation was the only model call.
+    prompts = (tmp_path / "prompts.txt").read_text(encoding="utf-8")
+    assert "read-only planning agent" in prompts
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -899,7 +1054,6 @@ def test_invalid_requirement_contract_fails_closed_before_development(
     counter = tmp_path / "calls.txt"
     fake = _fake_plan_claude(
         tmp_path,
-        task_id="vnext-invalid",
         outcome="stage_complete",
     )
 
@@ -947,29 +1101,57 @@ class TestLegacyNonVNextCompletionSemantics:
         _repo(repository)
 
         state_root = tmp_path / "state"
+        task_id = "legacy-plan-complete"
         fake = _fake_plan_claude(
             tmp_path,
-            task_id="legacy-plan-complete",
             outcome="task_complete",
         )
+        common = [
+            "--task-id",
+            task_id,
+            "--state-root",
+            str(state_root),
+            "--claude-executable",
+            str(fake),
+        ]
+        task_directory = _task_directory(state_root, task_id)
 
-        exit_code = main(
+        # Planning-only bootstrap lifecycle: start stops at the durable
+        # initial PLAN approval gate — no Development.
+        start_exit = main(
             _start_arguments(
                 tmp_path=tmp_path,
                 repository=repository,
                 state_root=state_root,
                 fake=fake,
-                task_id="legacy-plan-complete",
+                task_id=task_id,
                 requirement_files=(),
             )
         )
+        assert start_exit == 1
+        gated = load_autonomous_state(task_directory)
+        assert gated is not None
+        assert gated.status == "waiting_input"
+        assert gated.pending_input_type == "initial_plan_approval"
+
+        # Human approval only records/freezes the PLAN identity.
+        _answer_plan_gate(state_root, task_id, "approve")
+        assert main(["autonomous-resume", *common]) == 1
+        approved = load_autonomous_state(task_directory)
+        assert approved is not None
+        assert approved.status == "paused"
+        assert approved.last_stage_result == "initial_plan_approved"
+
+        # Development begins only on the later explicit resume.
+        exit_code = main(["autonomous-resume", *common])
 
         assert exit_code == 0
 
-        state = load_autonomous_state(
-            _task_directory(state_root, "legacy-plan-complete")
-        )
+        state = load_autonomous_state(task_directory)
         assert state is not None
+        # LEGACY CONTEXT (no active Requirement Revision): Development
+        # task_complete still closes the whole task — the historical
+        # completion authority survives the planning-only bootstrap.
         assert state.status == "completed"
         assert state.last_stage_result == "task_complete"
         assert state.plan_required is True

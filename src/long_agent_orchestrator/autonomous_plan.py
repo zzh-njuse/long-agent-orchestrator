@@ -7,6 +7,7 @@ runtime status transitions (pending -> in_progress -> completed/blocked).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -29,20 +30,22 @@ _PLAN_SNAPSHOT_FILENAME = "autonomous-plan-snapshot.json"
 # discarded at bootstrap and restored from the pre-call snapshot.
 DEFAULT_MAX_STAGE_ATTEMPTS = 3
 
-# PLAN capacity is enforced at two distinct boundaries:
-#
-# - MAX_BOOTSTRAP_PLAN_STAGES bounds the INITIAL model-authored
-#   decomposition only (normalize_bootstrap_plan rejects larger plans,
-#   and the bootstrap prompt states the same bound). It is not a
-#   lifetime ceiling.
-# - MAX_PLAN_STAGES bounds the PLAN document for its whole lifetime:
-#   explicit human-approved PLAN revisions and Task Audit repair-stage
-#   appends may grow the plan beyond the bootstrap bound, up to this
-#   controller-owned cap. The bound is exactly the three-digit
-#   ``stage-[0-9]{3}`` contiguous ID namespace, so the plan can never
-#   outgrow its ID contract.
-MAX_BOOTSTRAP_PLAN_STAGES = 30
+# Technical PLAN capacity bound. MAX_PLAN_STAGES is NOT a sizing
+# recommendation and NOT a planning-policy limit: it is exactly the
+# three-digit ``stage-[0-9]{3}`` contiguous ID namespace, so a PLAN
+# document can never outgrow its stage-ID contract at any point in its
+# lifetime (bootstrap decomposition, human-approved revisions, Task
+# Audit repair-stage appends, or Controller-validated structural
+# splits). The model chooses the number of stages from the task's own
+# structure; the Controller enforces only this mechanical namespace
+# capacity.
 MAX_PLAN_STAGES = 999
+
+# Content-fingerprint prefix for approved PLAN revisions. Fingerprints
+# are canonical sha256 digests over the model-owned decomposition
+# (see plan_content_fingerprint) and follow the same shape used by the
+# human-authorization machinery.
+PLAN_FINGERPRINT_PATTERN = r"^sha256:[0-9a-f]{64}$"
 
 PlanStageStatus = Literal["pending", "in_progress", "completed", "blocked"]
 
@@ -118,6 +121,38 @@ class AutonomousPlanStage(BaseModel):
         return self
 
 
+class PlanExecutionPolicy(BaseModel):
+    """One model-proposed, human-approved Development max-turn fuse.
+
+    Exactly ONE value lives per PLAN (top-level, never per stage):
+    every normal Development invocation and every same-stage retry of
+    this PLAN runs with ``development_max_turns``. The value is
+    model-authored during the planning-only bootstrap invocation,
+    frozen by explicit human approval together with the PLAN revision
+    it belongs to, and never changed by structural splits, retries,
+    recovery, or resume. It is the Development fuse ONLY: Planning,
+    Finalizer, Completion Audit and Critic invocations keep their own
+    Controller-owned budgets.
+
+    Legacy plans (old archives) carry ``execution_policy=None``; those
+    tasks keep their persisted ``state.max_turns`` as the Development
+    fuse.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    development_max_turns: int = Field(ge=1)
+    rationale: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_policy(self) -> PlanExecutionPolicy:
+        if not self.rationale.strip():
+            raise ValueError(
+                "execution_policy.rationale must not be blank"
+            )
+        return self
+
+
 class AutonomousPlanDocument(BaseModel):
     """Strict, persisted autonomous plan document."""
 
@@ -127,6 +162,12 @@ class AutonomousPlanDocument(BaseModel):
     task_id: str = Field(min_length=1)
     objective: str = Field(min_length=1)
     revision: int = Field(default=1, ge=1)
+
+    # Unified PLAN-level Development max-turn fuse (one value per PLAN).
+    # Model-authored during planning, frozen by human approval. Absent
+    # on legacy plans persisted before this field existed; those tasks
+    # keep their persisted state.max_turns.
+    execution_policy: PlanExecutionPolicy | None = None
 
     # D3 sub-ruling ④: provenance only. The active Requirement Revision
     # when this PLAN revision was produced, stamped mechanically at PLAN
@@ -285,21 +326,11 @@ def normalize_bootstrap_plan(
     Claude owns decomposition fields, but cannot pre-complete stages or choose
     retry counters. The orchestrator initializes every runtime field.
 
-    The INITIAL decomposition is additionally bounded by
-    MAX_BOOTSTRAP_PLAN_STAGES: a bootstrap plan with more stages is rejected
-    even though the PLAN document schema itself permits up to MAX_PLAN_STAGES
-    over the task lifetime (human-approved revisions and repair-stage appends
-    may grow it later).
+    The only stage-count bound is the technical three-digit stage-ID
+    namespace capacity (MAX_PLAN_STAGES), already enforced by the PLAN
+    document schema. There is no separate bootstrap sizing policy: the
+    model sizes the decomposition from the task's own structure.
     """
-
-    if len(plan.stages) > MAX_BOOTSTRAP_PLAN_STAGES:
-        raise AutonomousPlanSchemaError(
-            "bootstrap PLAN must not exceed "
-            f"{MAX_BOOTSTRAP_PLAN_STAGES} stages, got "
-            f"{len(plan.stages)}; the lifetime bound of "
-            f"{MAX_PLAN_STAGES} stages only applies to later "
-            "human-approved revisions"
-        )
 
     normalized = plan.model_copy(deep=True)
     for stage in normalized.stages:
@@ -393,6 +424,78 @@ def restore_plan_runtime_snapshot(
         return None
     save_autonomous_plan(repository_path, snapshot)
     return snapshot
+
+
+def plan_decomposition_payload(
+    plan: AutonomousPlanDocument,
+) -> dict[str, object]:
+    """Return the canonical model-owned decomposition of a PLAN.
+
+    Every Controller-owned runtime field (status, attempts,
+    max_attempts, completed_stage_number, last_summary) is excluded,
+    so the payload — and any fingerprint derived from it — is stable
+    under runtime progress and binds only the content a human can
+    review and approve.
+    """
+
+    stages: list[dict[str, object]] = []
+    for stage in plan.stages:
+        stages.append(
+            {
+                "stage_id": stage.stage_id,
+                "title": stage.title,
+                "objective": stage.objective,
+                "dependencies": list(stage.dependencies),
+                "acceptance_criteria": list(
+                    stage.acceptance_criteria
+                ),
+                "verification_commands": list(
+                    stage.verification_commands
+                ),
+                "repair_for": list(stage.repair_for),
+            }
+        )
+
+    execution_policy: dict[str, object] | None = None
+    if plan.execution_policy is not None:
+        execution_policy = {
+            "development_max_turns": (
+                plan.execution_policy.development_max_turns
+            ),
+            "rationale": plan.execution_policy.rationale,
+        }
+
+    return {
+        "schema_version": plan.schema_version,
+        "task_id": plan.task_id,
+        "objective": plan.objective,
+        "revision": plan.revision,
+        "requirement_revision_id": plan.requirement_revision_id,
+        "execution_policy": execution_policy,
+        "stages": stages,
+    }
+
+
+def plan_content_fingerprint(
+    plan: AutonomousPlanDocument,
+) -> str:
+    """Compute the stable content fingerprint of a PLAN decomposition.
+
+    The fingerprint is ``sha256:<64 hex>`` over the canonical JSON
+    (sorted keys, compact separators) of the model-owned decomposition
+    payload, matching the digest shape used by the human-authorization
+    machinery. Human approval binds to this fingerprint: runtime
+    progress never changes it, while any semantic PLAN change does.
+    """
+
+    payload = plan_decomposition_payload(plan)
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def get_plan_stage(
@@ -563,7 +666,15 @@ def bootstrap_plan_contract(
     *,
     task_id: str,
 ) -> str:
-    """Prompt contract for Claude-owned technical decomposition on stage one."""
+    """Legacy bootstrap contract for archives started before planning-only
+    bootstrap existed.
+
+    New persistent tasks never receive this contract: they go through the
+    planning-only bootstrap invocation plus the initial human approval gate.
+    This text is retained only so an old persisted checkpoint that started
+    Development before PLAN.json existed can still complete its original
+    bootstrap unchanged.
+    """
 
     target = autonomous_plan_path(repository_path)
     return (
@@ -590,12 +701,12 @@ def bootstrap_plan_contract(
         "  ]\n"
         "}\n\n"
         "Rules:\n"
-        "1. Use 1-"
-        f"{MAX_BOOTSTRAP_PLAN_STAGES} ordered stages with contiguous IDs "
-        "stage-001, stage-002, ... for this initial decomposition. (The "
-        "persistent PLAN may only grow beyond this bound later through "
-        "explicit human-approved revisions, never through rewriting "
-        "PLAN.json yourself.)\n"
+        "1. Use ordered stages with contiguous IDs stage-001, stage-002, "
+        "... for this initial decomposition. Choose as many stages as the "
+        "task structure requires; there is no orchestrator sizing quota. "
+        "(The persistent PLAN may only grow later through explicit "
+        "human-approved revisions, never through rewriting PLAN.json "
+        "yourself.)\n"
         "2. Dependencies may reference only earlier stages.\n"
         "3. Each stage must be bounded, independently implementable, and verifiable.\n"
         "4. Include integration and final verification work in the plan.\n"

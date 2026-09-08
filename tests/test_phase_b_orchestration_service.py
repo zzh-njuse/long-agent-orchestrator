@@ -107,6 +107,7 @@ class _FakeAuditorTurnService:
         )
         self.events = events
         self.feedback: list[str | None] = []
+        self.resume_session_ids: list[str | None] = []
         self.calls: list[
             tuple[
                 int,
@@ -139,12 +140,16 @@ class _FakeAuditorTurnService:
         audit_cycle: int,
         max_turns: int,
         protocol_correction_feedback: str | None = None,
+        resume_session_id: str | None = None,
     ) -> object:
         self.events.append(
             "auditor"
         )
         self.feedback.append(
             protocol_correction_feedback
+        )
+        self.resume_session_ids.append(
+            resume_session_id
         )
 
         self.calls.append(
@@ -170,6 +175,15 @@ class _FakeAuditorTurnService:
         return SimpleNamespace(
             state=state,
             candidate_turn=item,
+            invocation=SimpleNamespace(
+                outcome=SimpleNamespace(
+                    result=SimpleNamespace(
+                        session_id=(
+                            f"session-{len(self.calls)}"
+                        ),
+                    ),
+                ),
+            ),
         )
 
 
@@ -984,6 +998,10 @@ def test_preflight_invalid_turn_uses_structured_protocol_correction(
 
     assert fake.feedback[0] is None
     assert fake.feedback[1] is not None
+    assert fake.resume_session_ids == [
+        None,
+        "session-1",
+    ]
     assert (
         "premature_phase_complete"
         in fake.feedback[1]
@@ -1087,6 +1105,11 @@ def test_phase_b_protocol_budget_exhaustion_is_structured(
         None,
         "invalid candidate 1",
         "invalid candidate 2",
+    ]
+    assert fake.resume_session_ids == [
+        None,
+        None,
+        None,
     ]
 
     # No candidate reached preflight or transaction persistence.

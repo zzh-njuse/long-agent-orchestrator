@@ -290,6 +290,21 @@ class PlanRuntimeBlock(_FrozenBlock):
     current_plan_stage_title: str | None = None
     last_plan_error: str | None = None
 
+    # Planning-only bootstrap / initial PLAN approval gate. Old archives
+    # lack these fields and load with the defaults: no approval gate,
+    # historical bootstrap semantics preserved.
+    initial_plan_approval_required: bool = False
+    approved_plan_revision: int | None = Field(default=None, ge=1)
+    approved_plan_fingerprint: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
+    approved_plan_at: str | None = None
+
+    # Bounded automatic structural splitting (Part D): stage ID for which
+    # the ONE automatic context-enriched Development retry was authorized.
+    context_enriched_retry_stage_id: str | None = None
+
 
 class ContextGuardBlock(_FrozenBlock):
     """外部上下文容量保护遥测。"""
@@ -579,6 +594,17 @@ def state_to_v2(state: AutonomousState) -> AutonomousStateV2:
             current_plan_stage_id=state.current_plan_stage_id,
             current_plan_stage_title=state.current_plan_stage_title,
             last_plan_error=state.last_plan_error,
+            initial_plan_approval_required=(
+                state.initial_plan_approval_required
+            ),
+            approved_plan_revision=state.approved_plan_revision,
+            approved_plan_fingerprint=(
+                state.approved_plan_fingerprint
+            ),
+            approved_plan_at=state.approved_plan_at,
+            context_enriched_retry_stage_id=(
+                state.context_enriched_retry_stage_id
+            ),
         ),
         context_guard=ContextGuardBlock(
             context_guard_enabled=state.context_guard_enabled,
@@ -797,6 +823,17 @@ def state_from_v2(v2: AutonomousStateV2) -> AutonomousState:
         current_plan_stage_id=v2.plan.current_plan_stage_id,
         current_plan_stage_title=v2.plan.current_plan_stage_title,
         last_plan_error=v2.plan.last_plan_error,
+        initial_plan_approval_required=(
+            v2.plan.initial_plan_approval_required
+        ),
+        approved_plan_revision=v2.plan.approved_plan_revision,
+        approved_plan_fingerprint=(
+            v2.plan.approved_plan_fingerprint
+        ),
+        approved_plan_at=v2.plan.approved_plan_at,
+        context_enriched_retry_stage_id=(
+            v2.plan.context_enriched_retry_stage_id
+        ),
         context_guard_enabled=v2.context_guard.context_guard_enabled,
         context_metrics_file=v2.context_guard.context_metrics_file,
         context_warning_bytes=v2.context_guard.context_warning_bytes,

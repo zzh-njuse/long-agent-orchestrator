@@ -20,8 +20,11 @@ through the development node). Those boundaries required the operator to
 call `autonomous-resume` again purely to trigger a transition the
 Controller had already computed.
 
-`autonomous-start` obeys the same contract: after the first development
-stage it continues through the lifecycle exactly like a resume.
+Legacy `autonomous-start` obeys the same contract after its first
+Development stage. Persistent-plan start first performs planning only and
+stops at the no-timeout `initial_plan_approval` boundary; approval itself
+does not run Development, and a later explicit resume enters the normal
+continuation loop at `stage-001`.
 
 Central principle:
 
@@ -196,7 +199,10 @@ Control returns to the operator exactly for:
    `human_required` macro state may represent Failure Escalation or a
    Requirement authorization stop; it is not uniformly a Human Decision.
    Unresolved pending input may represent a candidate stage Decision, PLAN
-   Revision, or Human Verification, each with the timeout contract in
+   Revision, Human Verification, or the initial PLAN approval gate
+   (`initial_plan_approval`: planning-only bootstrap persisted the PLAN and
+   waits for approve / revise / reject before any Development can start),
+   each with the timeout contract in
    `docs/human-autonomy-boundary.md`. Routing shapes classified
    `stop_unhandled` (for example `handoff_invalid`,
    `verification_timeout`, `verification_setup_error`, or
@@ -240,7 +246,12 @@ remains, the recovery happens inside the same invocation:
   `no_marker` / `stage_result_invalid` / `handoff_invalid`;
 - transient API retries are internal to one logical invocation and
   never consume a stage attempt;
-- audit protocol correction has its own bounded budgets.
+- audit protocol correction has its own bounded budgets. Normal Phase B
+  interactions are fresh sessions; when preflight atomically rejects a parsed
+  candidate before any authoritative write, only its bounded correction may
+  resume that same Auditor session with validator feedback. A successful
+  commit clears the resume identity, while invocation/schema failures remain
+  fresh.
 
 The 2-attempt recovery budget is NOT a single lifetime budget for the
 whole logical PLAN stage. It belongs to ONE failed Development
@@ -286,6 +297,45 @@ wins and attempt 4 never starts — including under an active Operator
 Intervention epoch, which reauthorizes Recovery windows but never the
 stage Development budget (the explicit human path for more Development
 on an exhausted stage is an approved PLAN revision).
+
+Persistent-PLAN tasks add ONE bounded structural continuation for the
+specific failure mode of repeated Development max-turn exhaustion. The
+reroute above authorizes exactly ONE context-enriched Development retry
+per logical stage, keyed durably by stage ID
+(`context_enriched_retry_stage_id`); its prompt carries bounded failure
+context (termination reason, attempt count, stage definition, bounded
+changed-file/diff-stat facts, verification evidence, and a log pointer
+— never unbounded logs). When that authorized retry itself terminates
+with exactly `max_turns` and spends its bounded recovery, the exhaustion
+seam routes to ONE bounded automatic structural split
+(`plan_stage_split`) instead of a second reroute:
+
+    repeated max_turns exhaustion of the same stage
+    -> one fresh-session read-only split proposer (Read/Glob/Grep only,
+       git-snapshot guarded, own Controller-owned planning fuse)
+    -> structured candidate: 2..8 ordered slices preserving every failed
+       stage criterion and command VERBATIM; original proof may repeat,
+       and focused commands may be added subject to canonical admission
+    -> Controller stamps identity/lineage from durable facts
+    -> deterministic validation + audit-before-mutation application
+       (revision +1; slice 1 keeps the source ID as a fresh incarnation
+       with attempts = 0 and its own single authorized retry)
+    -> lifecycle continues from the approved-revision continuation shape
+
+The proposer has no Development authority and no semantic authority:
+any rewording or invention of criteria, dropping of source coverage, or
+added command that fails canonical admission — and any stale, replayed,
+malformed, or crash-divergent proposal, proposer invocation
+error, unloadable PLAN, or missing source stage — fails closed to the
+existing `HUMAN_REQUIRED(development_blocked)` boundary with
+`failure_signal_provenance` (`producer_domain = plan_stage_split`,
+`cause = automatic_split_unavailable`). A split can only fire while the
+stage-local budget still has room (`attempts < max_attempts`), never
+authorizes an attempt beyond `max_attempts`, never changes the approved
+PLAN-level Development max-turn fuse (`execution_policy`), and is
+bounded per PLAN (a stage ID is split at most once; at most
+`MAX_STAGE_SPLITS_PER_PLAN` applied splits; never past the 999-stage
+capacity).
 
 This authorization chain owns EVERY Development continuation of a
 terminated attempt, including the legacy direct invocation of a plain
@@ -354,6 +404,15 @@ stages and bounded only by `max_stages`) never trips it.
   human decision is waited for inline (up to `--human-wait-minutes`,
   then fallback) instead of returning to the operator immediately.
   Multi-phase continuation is no longer gated by it.
+- EXECUTION POLICY AND RETRY MARKER — old checkpoints lacking
+  `execution_policy` resume under the historical per-task `max_turns`;
+  states persisted before the split chain load without
+  `context_enriched_retry_stage_id` (the one-shot retry authorization
+  simply starts unset). Existing recovery and human-approved PLAN
+  revision workflows are unchanged: a human-approved revision and an
+  applied structural split are the two authorized fresh-incarnation
+  sources, and both sync seams clear the one-shot retry marker so the
+  fresh incarnation owns its own single authorized retry.
 - CLI exit codes are unchanged: `completed` -> 0; `paused` /
   `waiting_input` -> 1; `blocked` -> 2; `human_required` -> 3. A
   successful internal transition (`stage_complete`, `plan_exhausted`)

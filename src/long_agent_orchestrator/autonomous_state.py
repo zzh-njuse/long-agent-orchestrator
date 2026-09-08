@@ -44,6 +44,7 @@ PendingInputType = Literal[
     "stage_decision",
     "plan_revision",
     "requirement_verification",
+    "initial_plan_approval",
 ]
 
 # HUMAN_REQUIRED 是 Controller 宏状态：自治循环无法在有限预算内可靠
@@ -328,6 +329,18 @@ class AutonomousState(BaseModel):
     # attempt（PLAN.json attempts += 1）并清除该标记；标记未置位时
     # crash/resume/replay 继续当前 attempt，绝不重复计数。
     stage_attempt_retry_pending: bool = False
+
+    # Bounded automatic structural splitting (Part D): the ONE automatic
+    # context-enriched Development retry authorized after a max_turns-family
+    # termination is keyed by PLAN stage ID. The recovery-exhaustion reroute
+    # stamps the current stage ID when it authorizes that single retry; a
+    # later recovery exhaustion over the SAME stage ID routes into the
+    # bounded structural split path instead of a second reroute. A fresh
+    # logical stage implicitly supersedes the marker; fresh incarnations
+    # that KEEP a stage ID (human-approved PLAN revision, structural
+    # split) clear it explicitly at their state-sync seams.
+    context_enriched_retry_stage_id: str | None = None
+
     plan_required: bool = False
     plan_path: str | None = None
     plan_revision: int = 0
@@ -336,6 +349,28 @@ class AutonomousState(BaseModel):
     current_plan_stage_id: str | None = None
     current_plan_stage_title: str | None = None
     last_plan_error: str | None = None
+
+    # ── Planning-only bootstrap / initial PLAN approval gate ──
+    # New persistent tasks (autonomous-start --persistent-plan under the
+    # planning-only bootstrap lifecycle) set initial_plan_approval_required.
+    # Development may never commence for such a task until an explicit
+    # human approval binds one exact PLAN revision + content fingerprint:
+    #
+    # - approved_plan_revision / approved_plan_fingerprint record the
+    #   frozen, human-approved PLAN identity. They are written ONLY by the
+    #   approval transaction (never by planning, recovery, splits, or
+    #   resume) and never authorize a model call by themselves.
+    # - approved_plan_at mirrors the human resolution timestamp.
+    #
+    # Old archives lack these fields (defaults below): they keep their
+    # historical bootstrap semantics and their persisted max_turns fuse.
+    initial_plan_approval_required: bool = False
+    approved_plan_revision: int | None = Field(default=None, ge=1)
+    approved_plan_fingerprint: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
+    approved_plan_at: str | None = None
 
 
 # ── 中性会话身份辅助（复核修正 F3，ADR-0001 §2.6）──

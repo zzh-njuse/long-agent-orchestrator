@@ -383,6 +383,29 @@ def _npm_test_turn() -> object:
     )
 
 
+def _npm_prefix_test_turn(repository: Path) -> object:
+    return parse_candidate_phase_b_turn(
+        {
+            "schema_version": 1,
+            "execution_requests": [
+                {
+                    "check_id": "CHK-000001",
+                    "requested_method": "test_execution",
+                    "executor": "command",
+                    "request": "Run the Node project test suite.",
+                    "argv": [
+                        "npm",
+                        "--prefix",
+                        str(repository),
+                        "test",
+                    ],
+                }
+            ],
+            "phase_complete": False,
+        }
+    )
+
+
 @pytest.mark.skipif(
     os.name != "posix",
     reason=("linux namespace sandbox requires POSIX"),
@@ -528,6 +551,50 @@ def test_live_npm_test_executes_with_verified_binding(
     )
 
     assert not workspace.exists()
+
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason=("linux namespace sandbox requires POSIX"),
+)
+def test_live_npm_prefix_host_path_maps_to_workspace(
+    tmp_path: Path,
+) -> None:
+    """A host repository prefix becomes /workspace with dependencies bound."""
+
+    _require_live_provider()
+
+    if shutil.which("npm") is None:
+        pytest.skip("npm is not installed on this host")
+
+    repository, task_directory = _setup_live_node_audit_cycle(tmp_path)
+
+    document = execute_candidate_controlled_request(
+        repository_path=repository,
+        task_directory=task_directory,
+        audit_cycle=1,
+        expected_task_id="node-task",
+        turn=_npm_prefix_test_turn(repository),
+        execution_request_index=1,
+        expected_execution_id="EXEC-000001",
+    )
+
+    assert document.status == "passed"
+    assert document.exit_code == 0
+    assert "GREET-OK" in document.stdout
+    assert document.requested_argv[1:3] == (
+        "--prefix",
+        str(repository),
+    )
+    assert document.actual_argv[1:3] == (
+        "--prefix",
+        "/workspace",
+    )
+    assert document.environment is not None
+    assert [
+        binding.target_path
+        for binding in document.environment.bindings
+    ] == ["/workspace/node_modules"]
 
 
 @pytest.mark.skipif(

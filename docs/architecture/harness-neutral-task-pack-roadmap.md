@@ -1,6 +1,6 @@
 # Harness-Neutral Task Pack 总体设计与演进路线
 
-Status: **DESIGN ARCHIVE — PROPOSED, NOT IMPLEMENTED**  
+Status: **Track A implemented and validated; Track B onward proposed**
 归档日期: 2026-08-27
 
 ## 0. 文档地位
@@ -10,9 +10,9 @@ Status: **DESIGN ARCHIVE — PROPOSED, NOT IMPLEMENTED**
 - 当前用户合同仍以 `README.md`、`PROTOCOL.md` 和现有实现为准。
 - 既有冻结裁决与禁区仍以 `docs/tasks/recovery_architecture_master_implementation.md`
   和 `docs/tasks/architecture_followup_plan.md` 为准；本文不得覆盖它们。
-- 截至归档日，项目仍以 Claude Code 为实际执行后端；尚未完成
-  `HarnessBackend`、第二个真实 Backend、Task Pack SDK 或跨 Harness
-  conformance 验证。
+- 当前已实现 HarnessBackend、ClaudeBackend 和离线 ScriptedBackend；
+  A1–A4 验收记录见 §0.1。唯一真实 Backend 仍是 Claude Code。
+  Task Pack SDK、第二个真实 Backend 和跨 Harness 验证尚未实现。
 - 对外描述必须区分 `implemented`、`validated`、`designed` 与 `planned`。
 
 ### 0.1 Track A0 产出（2026-08-27，design/inspection only）
@@ -422,6 +422,10 @@ Pack 不得：
 外部产品行为和许可证可能变化；正式面试材料发布前应再次核对官方来源。
 
 ## 15. 开工前仍需冻结的决定
+
+2026-09-08 clarification: Backend decisions 1–4 below were resolved in ADR-0001
+and A1–A4 (synchronous invoke, normalized incremental events, capability refusal,
+legacy resume compatibility). Only the later Task Pack/Harness decisions remain open.
 
 1. Backend v0 是 outcome-only，还是对 core 暴露少量规范化增量事件；
 2. `resume` 返回一次恢复结果，还是恢复后继续由 `execute` 驱动；

@@ -42,10 +42,13 @@ stage). Therefore:
   Stage Development attempts are not an epoch-renewable counter: a
   ``stage_recovery`` anchor reauthorizes only the bounded
   Recovery/finalizer window for the failure point, and operator
-  guidance is non-authoritative by construction. The ONLY supported way
-  to obtain more Development on an exhausted logical stage is the
-  existing explicit human-approved PLAN revision, whose replacement
-  stage is a fresh incarnation reset to ``attempts = 0``;
+  guidance is non-authoritative by construction. The only supported
+  ways to obtain more Development on an exhausted logical stage are
+  (1) the existing explicit human-approved PLAN revision and (2) the
+  bounded automatic structural split
+  (``plan_stage_split.apply_structural_stage_split``); both replace
+  the failed stage with fresh incarnations reset to ``attempts = 0``
+  and neither ever persists ``attempts > max_attempts``;
 - exhausted bounded recovery alone is NOT that boundary: while the
   stage-local Development budget remains,
   ``recovery_exhaustion_development_remaining`` authorizes rerouting

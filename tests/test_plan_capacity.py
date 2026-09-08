@@ -1,8 +1,11 @@
-"""Bootstrap stage bound vs lifetime PLAN capacity.
+"""PLAN stage capacity after the bootstrap quota removal.
 
-The initial model-authored decomposition is bounded by
-MAX_BOOTSTRAP_PLAN_STAGES, while the persistent PLAN document may grow up
-to MAX_PLAN_STAGES over its lifetime through explicit human-approved
+The arbitrary 30-stage bootstrap cap (``MAX_BOOTSTRAP_PLAN_STAGES``) has
+been removed. The only remaining capacity bound is the technical
+three-digit stage-ID namespace, ``MAX_PLAN_STAGES = 999``. The initial
+model-authored decomposition may use as many stages as the task structure
+requires (up to that technical bound), and the persistent PLAN document
+may then grow further over its lifetime through explicit human-approved
 revisions (including bounded multi-slice decomposition) and Task Audit
 repair-stage appends.
 """
@@ -13,16 +16,17 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+import long_agent_orchestrator.autonomous_plan as autonomous_plan_module
 from long_agent_orchestrator.autonomous_plan import (
-    MAX_BOOTSTRAP_PLAN_STAGES,
     MAX_PLAN_STAGES,
     AutonomousPlanDocument,
-    AutonomousPlanError,
     AutonomousPlanStage,
+    bootstrap_plan_contract,
     load_autonomous_plan,
     normalize_bootstrap_plan,
     save_autonomous_plan,
 )
+from long_agent_orchestrator.autonomous_state import AutonomousState
 from long_agent_orchestrator.plan_revision import (
     CurrentStagePlanRevisionCandidate,
     CurrentStagePlanRevisionSlice,
@@ -87,52 +91,42 @@ def _plan(
     )
 
 
-def test_constants_pin_the_two_bounds() -> None:
-    assert MAX_BOOTSTRAP_PLAN_STAGES == 30
+def test_constant_pins_the_technical_capacity() -> None:
     assert MAX_PLAN_STAGES == 999
 
 
-def test_bootstrap_plan_of_thirty_stages_is_accepted() -> None:
-    plan = _plan(30, completed=29)
+def test_no_bootstrap_stage_quota_constant_exists() -> None:
+    assert not hasattr(
+        autonomous_plan_module,
+        "MAX_BOOTSTRAP_PLAN_STAGES",
+    )
+
+
+def test_bootstrap_plan_above_the_old_quota_is_accepted() -> None:
+    # 45 stages exceed the removed 30-stage rule and normalize cleanly.
+    plan = _plan(45, completed=44)
 
     normalized = normalize_bootstrap_plan(plan)
 
-    assert len(normalized.stages) == 30
+    assert len(normalized.stages) == 45
     for stage in normalized.stages:
         assert stage.status == "pending"
         assert stage.attempts == 0
 
 
-def test_bootstrap_plan_of_thirty_one_stages_is_rejected() -> None:
-    plan = _plan(31, completed=29)
-
-    with pytest.raises(
-        AutonomousPlanError,
-        match="bootstrap PLAN must not exceed",
-    ):
-        normalize_bootstrap_plan(plan)
-
-
-def test_plan_document_represents_up_to_lifetime_capacity() -> None:
-    # A document at exactly the lifetime bound is representable and
-    # loadable; only bootstrap normalizes it away.
+def test_bootstrap_plan_at_technical_capacity_is_accepted() -> None:
+    # The initial decomposition may use the whole three-digit namespace.
     plan = _plan(MAX_PLAN_STAGES, completed=0)
 
-    normalized_plan = plan.model_copy(deep=True)
-    for stage in normalized_plan.stages:
-        stage.status = "pending"
-        stage.attempts = 0
-        stage.completed_stage_number = None
-        stage.last_summary = None
+    normalized = normalize_bootstrap_plan(plan)
 
-    validated = AutonomousPlanDocument.model_validate(
-        normalized_plan.model_dump(mode="json")
-    )
-
-    assert len(validated.stages) == MAX_PLAN_STAGES
+    assert len(normalized.stages) == MAX_PLAN_STAGES
+    for stage in normalized.stages:
+        assert stage.status == "pending"
+        assert stage.attempts == 0
 
 
-def test_lifetime_plan_above_capacity_is_rejected() -> None:
+def test_bootstrap_plan_above_technical_capacity_is_rejected() -> None:
     stages = [
         {
             "stage_id": f"stage-{index:03d}",
@@ -154,6 +148,25 @@ def test_lifetime_plan_above_capacity_is_rejected() -> None:
             revision=1,
             stages=stages,
         )
+
+
+def test_plan_document_represents_up_to_lifetime_capacity() -> None:
+    # A document at exactly the lifetime bound is representable and
+    # loadable.
+    plan = _plan(MAX_PLAN_STAGES, completed=0)
+
+    normalized_plan = plan.model_copy(deep=True)
+    for stage in normalized_plan.stages:
+        stage.status = "pending"
+        stage.attempts = 0
+        stage.completed_stage_number = None
+        stage.last_summary = None
+
+    validated = AutonomousPlanDocument.model_validate(
+        normalized_plan.model_dump(mode="json")
+    )
+
+    assert len(validated.stages) == MAX_PLAN_STAGES
 
 
 def _slice(title: str) -> CurrentStagePlanRevisionSlice:
@@ -242,15 +255,38 @@ def test_multi_slice_cannot_exceed_lifetime_capacity() -> None:
         )
 
 
-def test_bootstrap_prompt_states_bootstrap_bound_only() -> None:
-    from long_agent_orchestrator.autonomous_plan import (
-        bootstrap_plan_contract,
-    )
-
+def test_bootstrap_contract_contains_no_stage_count_quota() -> None:
     contract = bootstrap_plan_contract(
         Path("/repo"),
         task_id="capacity-task",
     )
 
-    assert f"1-{MAX_BOOTSTRAP_PLAN_STAGES}" in contract
-    assert "human-approved revisions" in contract
+    # The removed 30-stage rule must not appear anywhere in the legacy
+    # archive contract.
+    assert "1-30" not in contract
+    assert "30 stages" not in contract
+    assert "MAX_BOOTSTRAP_PLAN_STAGES" not in contract
+    assert "no orchestrator sizing quota" in contract
+
+
+def test_planning_prompt_contains_no_stage_count_quota() -> None:
+    from long_agent_orchestrator.autonomous_plan_bootstrap import (
+        build_bootstrap_planning_prompt,
+    )
+
+    state = AutonomousState(
+        task_id="capacity-task",
+        repository_path="/repo",
+        task_description="test task",
+        base_commit="abc123",
+        status="paused",
+        plan_required=True,
+    )
+
+    prompt = build_bootstrap_planning_prompt(state=state)
+
+    assert "1-30" not in prompt
+    assert "30 stages" not in prompt
+    assert "MAX_BOOTSTRAP_PLAN_STAGES" not in prompt
+    assert "no sizing quota" in prompt
+    assert "stage-999" in prompt

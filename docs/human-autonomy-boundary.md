@@ -15,10 +15,10 @@ This document defines five distinct human-facing authority systems:
 5. **Operator Intervention（操作员干预）** — a separate recovery protocol
    that records guidance and may open only its defined bounded epochs.
 
-PLAN Revision is another explicit, no-timeout approval/recovery protocol. It is
-not collapsed into Operator Intervention or automatically relabeled Human
-Authorization; a proposal that changes user-owned semantics additionally
-requires Human Authorization.
+PLAN Revision and initial PLAN approval are additional explicit, no-timeout
+PLAN-authority protocols. Neither is collapsed into Operator Intervention or
+automatically relabeled Human Authorization; a PLAN revision that changes
+user-owned semantics additionally requires Human Authorization.
 
 This document builds on `docs/failure-classification-map.md` and refines its
 separation into semantics, timeout policy, current mapping, authority, and
@@ -215,6 +215,7 @@ behavior and its **future semantic ownership** under this boundary.
 | `human_required_reason` | Eight-value Literal, uniform "stop" routing | **Split** by category (see 3.2) |
 | `stage_decision` | `waiting_input` pending with deadline + fallback (legacy 15-min default; typed requests normalized to a 30-min floor, §4.2) | **Human Decision Required** for typed capability-driven requests (closed registry + closed option set is the mechanical proof, §3.3); legacy free-text remains **Candidate** under `UNPROVEN_LEGACY` |
 | `plan_revision` | `waiting_input` pending, `deadline=None`, fallback refused | Independent no-timeout PLAN approval/recovery protocol; additionally Authorization when user-owned semantics change |
+| `initial_plan_approval` | `waiting_input` after planning-only bootstrap, `deadline=None`, no automatic fallback | Independent no-timeout approval of the exact initial PLAN revision + fingerprint; approve / revise / reject only |
 | `requirement_revision_required` | `human_required` reason from requirement-source drift | **Human Authorization Required** (authority event, not a failure) |
 | `requirement_verification` | `waiting_input` + immutable HVRQ, no deadline | **Human Verification** |
 | Operator Intervention | explicit INT record and Controller-derived anchor/epoch | Separate recovery protocol; never a request answer or product verdict |
@@ -374,6 +375,35 @@ history. When a revision proposes changes to Requirements, Acceptance Criteria,
 goals, product scope, or safety, the proposal also requires Human Authorization;
 the PLAN protocol alone cannot authorize those semantics. The implemented
 no-deadline, no-fallback, boundary-restoring behavior remains mandatory.
+
+### 3.4a `initial_plan_approval`
+
+**Current behavior.** A persistent-plan start runs one planning-only,
+read-only invocation, validates and persists `PLAN.json`, then creates a
+no-deadline pending input with
+`pending_input_type="initial_plan_approval"`. Development cannot start while
+the gate is unresolved, including under `--continuous`.
+
+The human resolves it through `autonomous-answer`:
+
+- `approve` freezes the reviewed PLAN revision and canonical content
+  fingerprint, including its `execution_policy`; approval itself performs no
+  Development call, and a later explicit `autonomous-resume` starts
+  `stage-001`;
+- `revise` plus feedback re-enters the same planning-only gate and publishes
+  a new revision for another review;
+- `reject` blocks the task.
+
+There is no deadline or fallback, and every Development commencement checks
+that the current PLAN still matches the approved identity. Later
+Controller-mediated PLAN revisions, audit repair appends, and validated
+structural splits re-stamp that binding as part of their own authorized
+transaction.
+
+**Semantic ownership.** Initial PLAN approval is a dedicated no-timeout
+PLAN-authority protocol, not a timeout-eligible Human Decision. It approves an
+execution decomposition under already-frozen task/Requirement semantics; it
+cannot delete or weaken requirements, and silence never approves it.
 
 ### 3.5 `requirement_revision_required`
 

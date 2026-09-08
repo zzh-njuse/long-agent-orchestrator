@@ -245,6 +245,10 @@ def _waiting_input_rich() -> AutonomousState:
         current_plan_stage_id="stage-004",
         current_plan_stage_title="Implement verification",
         last_plan_error="stage failed",
+        initial_plan_approval_required=True,
+        approved_plan_revision=2,
+        approved_plan_fingerprint="sha256:" + "ab" * 32,
+        approved_plan_at="2026-08-25T01:35:00+00:00",
     )
 
 
@@ -269,6 +273,7 @@ def _blocked_legacy_with_reason() -> AutonomousState:
         plan_stage_count=5,
         completed_plan_stages=4,
         current_plan_stage_title="Exhausted stage",
+        context_enriched_retry_stage_id="stage-005",
     )
 
 
@@ -515,6 +520,17 @@ V1_FIELD_HOMES: dict[str, tuple[str, str]] = {
     "current_plan_stage_id": ("plan", "current_plan_stage_id"),
     "current_plan_stage_title": ("plan", "current_plan_stage_title"),
     "last_plan_error": ("plan", "last_plan_error"),
+    "initial_plan_approval_required": (
+        "plan",
+        "initial_plan_approval_required",
+    ),
+    "approved_plan_revision": ("plan", "approved_plan_revision"),
+    "approved_plan_fingerprint": ("plan", "approved_plan_fingerprint"),
+    "approved_plan_at": ("plan", "approved_plan_at"),
+    "context_enriched_retry_stage_id": (
+        "plan",
+        "context_enriched_retry_stage_id",
+    ),
     # context guard
     "context_guard_enabled": (
         "context_guard",
@@ -770,6 +786,11 @@ def test_block_field_sets_are_frozen() -> None:
             "current_plan_stage_id",
             "current_plan_stage_title",
             "last_plan_error",
+            "initial_plan_approval_required",
+            "approved_plan_revision",
+            "approved_plan_fingerprint",
+            "approved_plan_at",
+            "context_enriched_retry_stage_id",
         },
         "context_guard": {
             "context_guard_enabled",

@@ -106,7 +106,26 @@ def _extract_h2_sections(markdown: str) -> dict[str, str]:
 _RESOLUTION_SCHEMA_VERSION = 1
 _RESOLUTION_FILENAME = "human-resolution.json"
 _VALID_SOURCES = frozenset({"human", "fallback"})
-_VALID_INPUT_TYPES = frozenset({"stage_decision", "plan_revision"})
+_VALID_INPUT_TYPES = frozenset(
+    {
+        "stage_decision",
+        "plan_revision",
+        "initial_plan_approval",
+    }
+)
+
+# Human-only input types: resolvable ONLY by an explicit human answer.
+# No deadline fallback, no deadline polling, immediate return even in
+# --continuous mode, and the persisted human-resolution.json is retained
+# until the dedicated transaction handler converges the whole
+# transaction. PLAN revision and initial PLAN approval share these
+# semantics exactly.
+_HUMAN_ONLY_INPUT_TYPES = frozenset(
+    {
+        "plan_revision",
+        "initial_plan_approval",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -146,8 +165,9 @@ def _validate_resolution_invariants(resolution: HumanResolution) -> None:
         raise ValueError("resolution.question must not be empty")
     if resolution.input_type not in _VALID_INPUT_TYPES:
         raise ValueError(
-            "resolution.input_type must be 'stage_decision' or "
-            f"'plan_revision', got: {resolution.input_type!r}"
+            "resolution.input_type must be one of 'stage_decision', "
+            "'plan_revision' or 'initial_plan_approval', "
+            f"got: {resolution.input_type!r}"
         )
 
 
@@ -273,9 +293,9 @@ def load_human_resolution(
     input_type_value = str(data.get("input_type", "stage_decision"))
     if input_type_value not in _VALID_INPUT_TYPES:
         raise ValueError(
-            "human-resolution.json input_type must be "
-            "'stage_decision' or 'plan_revision', "
-            f"got: {input_type_value!r}"
+            "human-resolution.json input_type must be one of "
+            "'stage_decision', 'plan_revision' or "
+            f"'initial_plan_approval', got: {input_type_value!r}"
         )
     input_type = cast(HumanInputType, input_type_value)
 
@@ -499,8 +519,12 @@ def resolve_pending_input(
     finally:
         release_human_input_lock(lock_fd)
 
-    # PLAN 修订只能由明确的人工回答解决，不受 deadline 限制。
-    if response is not None and pending.input_type == "plan_revision":
+    # Human-only types (PLAN revision, initial PLAN approval) can only be
+    # resolved by an explicit human answer and are never deadline-bound.
+    if (
+        response is not None
+        and pending.input_type in _HUMAN_ONLY_INPUT_TYPES
+    ):
         return HumanResolution(
             schema_version=_RESOLUTION_SCHEMA_VERSION,
             task_id=pending.task_id,
@@ -560,8 +584,9 @@ def resolve_pending_input(
             input_type=pending.input_type,
         )
 
-    # PLAN 修订没有 deadline fallback，只能继续等待明确人工回答。
-    if pending.input_type == "plan_revision":
+    # Human-only types have no deadline fallback: keep waiting for an
+    # explicit human answer.
+    if pending.input_type in _HUMAN_ONLY_INPUT_TYPES:
         return None
 
     # 普通阶段决策无回答时检查 deadline。
@@ -875,9 +900,10 @@ def handle_waiting_input(
         )
         return WaitingInputResult(action="resolved", resolution=resolution)
 
-    # 4. PLAN 修订必须显式等待人工处理。即使 continuous=True，
-    # 也立即返回，不轮询 deadline，不采用 fallback。
-    if pending.input_type == "plan_revision":
+    # 4. Human-only types (PLAN revision, initial PLAN approval) must wait
+    # for explicit human handling. Even with continuous=True, return
+    # immediately: no deadline polling, no fallback.
+    if pending.input_type in _HUMAN_ONLY_INPUT_TYPES:
         return WaitingInputResult(action="return", pending=pending)
 
     # 5. 普通阶段决策未解决

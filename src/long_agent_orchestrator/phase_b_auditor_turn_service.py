@@ -8,7 +8,8 @@ This service connects the already-established Phase B foundations:
         ->
     independent Phase B prompt
         ->
-    one fresh structured Claude invocation
+    one fresh structured Claude invocation, or a bounded resume of the
+    same rejected session for unchanged-state protocol correction
         ->
     strict CandidatePhaseBTurn parsing
 
@@ -118,7 +119,7 @@ class PhaseBAuditorTurnRunResult:
     frozen=True,
 )
 class PhaseBAuditorTurnService:
-    """Run one fresh independent structured Phase B Auditor invocation."""
+    """Run one normal fresh turn or one bounded correction resume."""
 
     invocation: AutonomousInvocationService
 
@@ -129,15 +130,20 @@ class PhaseBAuditorTurnService:
         audit_cycle: int,
         max_turns: int,
         protocol_correction_feedback: str | None = None,
+        resume_session_id: str | None = None,
     ) -> PhaseBAuditorTurnRunResult:
         """Return one non-authoritative candidate Phase B turn.
 
-        The call always starts a fresh Claude session. Future multi-turn Phase B
-        orchestration can repeatedly invoke this service after rebuilding
-        authoritative Controller context.
+        Normal multi-turn Phase B orchestration starts a fresh session after
+        rebuilding authoritative Controller context.
 
         ``phase_complete=true`` remains only a candidate Auditor statement.
         This service does not interpret it as audit completion.
+
+        The resume_session_id parameter is reserved for a bounded protocol
+        correction after Controller preflight rejected the preceding candidate
+        before any authoritative write. Normal Phase B turns pass None and
+        therefore remain fresh independent sessions.
         """
         runtime = (
             self.invocation.runtime
@@ -211,7 +217,9 @@ class PhaseBAuditorTurnService:
                     call_kind=(
                         "task_audit_phase_b"
                     ),
-                    resume_session_id=None,
+                    resume_session_id=(
+                        resume_session_id
+                    ),
                     json_schema=(
                         candidate_phase_b_turn_json_schema()
                     ),

@@ -28,11 +28,13 @@ from long_agent_orchestrator.handoff_docs import (
     load_stage_snapshot,
 )
 from long_agent_orchestrator.verification import (
-    load_verification_preflight_failure,
     load_verification_result,
 )
 from long_agent_orchestrator.verification import (
     run_verification_commands as real_run_verification_commands,
+)
+from long_agent_orchestrator.verification_definition_admission import (
+    load_verification_definition_failure,
 )
 from long_agent_orchestrator.verification_failure_diagnosis import (
     load_verification_failure_diagnoses,
@@ -90,6 +92,100 @@ def _task_dir(state_root: Path, task_id: str) -> Path:
     from long_agent_orchestrator.cli import _task_directory
 
     return _task_directory(state_root, task_id)
+
+
+def _plan_bootstrap_envelope(plan: dict) -> str:
+    """构造 read-only planning 调用的结构化 PLAN 候选 JSON 信封。
+
+    Planning-only bootstrap lifecycle：autonomous-start --persistent-plan
+    的第一次调用是只读规划，fake Claude 必须只回答一个带
+    ``structured_output`` 的 JSON 结果信封。候选阶段只允许六个语义字段
+    （extra="forbid"）；status/attempts/max_attempts 等运行时字段由
+    Controller 拥有（normalize_bootstrap_plan 会把 max_attempts 重置为
+    默认值 3，与这些夹具一致），因此从测试既有的 ``plan`` dict 派生时
+    必须剥掉它们。
+    """
+
+    stages = [
+        {
+            "stage_id": stage["stage_id"],
+            "title": stage["title"],
+            "objective": stage["objective"],
+            "dependencies": list(stage.get("dependencies", [])),
+            "acceptance_criteria": list(
+                stage["acceptance_criteria"]
+            ),
+            "verification_commands": list(
+                stage["verification_commands"]
+            ),
+        }
+        for stage in plan["stages"]
+    ]
+    envelope = {
+        "is_error": False,
+        "terminal_reason": "completed",
+        "subtype": "success",
+        "session_id": "plan-bootstrap-session",
+        "num_turns": 1,
+        "total_cost_usd": 0,
+        "usage": {},
+        "result": "planned",
+        "errors": [],
+        "structured_output": {
+            "objective": plan["objective"],
+            "execution_policy": {
+                "development_max_turns": 40,
+                "rationale": "test fixture fuse",
+            },
+            "stages": stages,
+        },
+    }
+    return json.dumps(envelope, ensure_ascii=False, indent=2)
+
+
+def _planning_branch(plan: dict) -> str:
+    """构造 fake 脚本最顶部的 read-only planning 分支。
+
+    该分支必须位于调用计数器逻辑和任何 mkdir 之前：规划调用只回答
+    结构化候选并立即退出，不触碰任何仓库文件，也绝不计入
+    Development 调用计数。
+    """
+
+    return (
+        'if printf \'%s\' " $* " '
+        '| grep -q "read-only planning agent"; then\n'
+        "cat <<'PLAN_BOOTSTRAP_JSON'\n"
+        f"{_plan_bootstrap_envelope(plan)}\n"
+        "PLAN_BOOTSTRAP_JSON\n"
+        "exit 0\n"
+        "fi\n"
+    )
+
+
+def _answer_plan_gate(
+    state_root: Path,
+    task_id: str,
+    message: str = "approve",
+) -> None:
+    """写入初始 PLAN 审批等待的人工回答（human-response.json）。"""
+
+    task_directory = _task_dir(state_root, task_id)
+    pending = json.loads(
+        (task_directory / "pending-human-input.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    response = {
+        "schema_version": 1,
+        "request_id": pending["request_id"],
+        "task_id": pending["task_id"],
+        "message": message,
+        "created_at": "2026-08-30T00:00:00+00:00",
+    }
+    (task_directory / "human-response.json").write_text(
+        json.dumps(response),
+        encoding="utf-8",
+    )
 
 
 def _make_fake_claude(
@@ -3389,29 +3485,46 @@ def test_development_call_writes_external_verification_report(
     fake_claude = _make_fake_claude(
         tmp_path,
         extra_lines=(
-            "mkdir -p docs/agent\n"
+            _planning_branch(plan)
+            + "\nmkdir -p docs/agent\n"
             "cat > docs/agent/PLAN.json <<'PLAN'\n"
             f"{json.dumps(plan)}\n"
             "PLAN"
         ),
     )
 
-    main(
+    common = [
+        "--task-id",
+        "external-verification-wiring",
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(fake_claude),
+    ]
+
+    # Planning-only bootstrap：start 只运行一次 read-only planning
+    # 调用，然后停在 initial PLAN approval 门槛。
+    start_exit = main(
         [
             "autonomous-start",
-            "--task-id",
-            "external-verification-wiring",
             "--repository",
             str(repository_path),
             "--description",
             "Test external verification wiring",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(fake_claude),
             "--persistent-plan",
+            *common,
         ]
     )
+    assert start_exit == 1
+
+    _answer_plan_gate(state_root, "external-verification-wiring")
+
+    # 批准只记录决定，绝不运行 Development。
+    approval_exit = main(["autonomous-resume", *common])
+    assert approval_exit == 1
+
+    # Development 只在其后的显式 resume 中运行。
+    main(["autonomous-resume", *common])
 
     result = load_verification_result(
         _task_dir(state_root, "external-verification-wiring")
@@ -3456,6 +3569,7 @@ def test_external_verification_failure_rejects_stage_completion(
     script = tmp_path / "fake_external_verification_failure.sh"
     script.write_text(
         f"""#!/usr/bin/env bash
+{_planning_branch(plan)}
 mkdir -p docs/agent
 
 cat > docs/agent/PLAN.json <<'PLAN'
@@ -3512,22 +3626,38 @@ JSON
     )
     script.chmod(0o755)
 
-    main(
+    common = [
+        "--task-id",
+        "external-verification-failure",
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(script),
+    ]
+
+    # Planning-only bootstrap：start 只运行一次 read-only planning
+    # 调用，然后停在 initial PLAN approval 门槛。
+    start_exit = main(
         [
             "autonomous-start",
-            "--task-id",
-            "external-verification-failure",
             "--repository",
             str(repository_path),
             "--description",
             "Test authoritative external verification failure",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(script),
             "--persistent-plan",
+            *common,
         ]
     )
+    assert start_exit == 1
+
+    _answer_plan_gate(state_root, "external-verification-failure")
+
+    # 批准只记录决定，绝不运行 Development。
+    approval_exit = main(["autonomous-resume", *common])
+    assert approval_exit == 1
+
+    # Development 只在其后的显式 resume 中运行。
+    main(["autonomous-resume", *common])
 
     task_directory = _task_dir(
         state_root,
@@ -3613,6 +3743,7 @@ def test_external_verification_pass_overrides_model_failure_claim(
     script = tmp_path / "fake_external_verification_pass.sh"
     script.write_text(
         f"""#!/usr/bin/env bash
+{_planning_branch(plan)}
 mkdir -p docs/agent
 
 cat > docs/agent/PLAN.json <<'PLAN'
@@ -3669,22 +3800,38 @@ JSON
     )
     script.chmod(0o755)
 
-    main(
+    common = [
+        "--task-id",
+        "external-verification-pass",
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(script),
+    ]
+
+    # Planning-only bootstrap：start 只运行一次 read-only planning
+    # 调用，然后停在 initial PLAN approval 门槛。
+    start_exit = main(
         [
             "autonomous-start",
-            "--task-id",
-            "external-verification-pass",
             "--repository",
             str(repository_path),
             "--description",
             "Test authoritative external verification success",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(script),
             "--persistent-plan",
+            *common,
         ]
     )
+    assert start_exit == 1
+
+    _answer_plan_gate(state_root, "external-verification-pass")
+
+    # 批准只记录决定，绝不运行 Development。
+    approval_exit = main(["autonomous-resume", *common])
+    assert approval_exit == 1
+
+    # Development 只在其后的显式 resume 中运行。
+    main(["autonomous-resume", *common])
 
     task_directory = _task_dir(
         state_root,
@@ -3747,6 +3894,7 @@ def test_continuous_verification_failure_retries_same_plan_stage(
     script = tmp_path / "fake_verification_retry.sh"
     script.write_text(
         f"""#!/usr/bin/env bash
+{_planning_branch(plan)}
 # The constrained semantic diagnostician invocation carries its protocol
 # marker in the prompt (argv or stdin). Answer it with one closed
 # attribution and touch nothing else: it is read-only and must not be
@@ -3853,23 +4001,47 @@ JSON
     )
     script.chmod(0o755)
 
-    exit_code = main(
+    common = [
+        "--task-id",
+        "verification-retry",
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(script),
+    ]
+
+    # Planning-only bootstrap：start 只运行一次 read-only planning
+    # 调用，然后停在 initial PLAN approval 门槛（--continuous 也停）。
+    start_exit = main(
         [
             "autonomous-start",
-            "--task-id",
-            "verification-retry",
             "--repository",
             str(repository_path),
             "--description",
             "Test automatic verification retry",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(script),
             "--persistent-plan",
             "--continuous",
             "--max-stages",
             "2",
+            *common,
+        ]
+    )
+    assert start_exit == 1
+
+    _answer_plan_gate(state_root, "verification-retry")
+
+    # 批准只记录决定，绝不运行 Development。
+    approval_exit = main(["autonomous-resume", *common])
+    assert approval_exit == 1
+
+    # Development 只在携带原执行标志的显式 resume 中运行。
+    exit_code = main(
+        [
+            "autonomous-resume",
+            "--continuous",
+            "--max-stages",
+            "2",
+            *common,
         ]
     )
 
@@ -3960,6 +4132,7 @@ def test_verification_infrastructure_failure_does_not_auto_retry(
     script = tmp_path / f"fake_{expected_status}.sh"
     script.write_text(
         f"""#!/usr/bin/env bash
+{_planning_branch(plan)}
 if [ ! -f "{call_count_file}" ]; then
     echo 0 > "{call_count_file}"
 fi
@@ -4034,23 +4207,47 @@ JSON
         run_with_short_timeout,
     )
 
-    main(
+    common = [
+        "--task-id",
+        f"verification-{expected_status}",
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(script),
+    ]
+
+    # Planning-only bootstrap：start 只运行一次 read-only planning
+    # 调用，然后停在 initial PLAN approval 门槛（--continuous 也停）。
+    start_exit = main(
         [
             "autonomous-start",
-            "--task-id",
-            f"verification-{expected_status}",
             "--repository",
             str(repository_path),
             "--description",
             "Test infrastructure verification handling",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(script),
             "--persistent-plan",
             "--continuous",
             "--max-stages",
             "2",
+            *common,
+        ]
+    )
+    assert start_exit == 1
+
+    _answer_plan_gate(state_root, f"verification-{expected_status}")
+
+    # 批准只记录决定，绝不运行 Development。
+    approval_exit = main(["autonomous-resume", *common])
+    assert approval_exit == 1
+
+    # Development 只在携带原执行标志的显式 resume 中运行。
+    main(
+        [
+            "autonomous-resume",
+            "--continuous",
+            "--max-stages",
+            "2",
+            *common,
         ]
     )
 
@@ -4088,8 +4285,10 @@ def test_verification_preflight_rejection_blocks_execution(
     """预检拒绝的验证命令绝不能进入执行，也不能变成产品验证失败。
 
     命令策略违规（例如 Shell 管道）在执行开始前是可确定性判定的：
-    预检必须拦截它，不执行任何验证命令，不写 verification-result.json，
-    只留下结构化预检失败记录。
+    planning-only bootstrap 阶段，PLAN 准入预检（bootstrap_acceptance
+    范围的 canonical no-execution admission）必须在 start 内拦截它，
+    不运行任何 Development 调用，不执行任何验证命令，不写
+    verification-result.json，只留下结构化定义失败记录。
     """
 
     repository_path = tmp_path / "repo"
@@ -4126,9 +4325,12 @@ def test_verification_preflight_rejection_blocks_execution(
         stage_number="PARSED",
     )
 
+    # Bootstrap PLAN admission 在 start 内拒绝该 PLAN：Development
+    # 分支永不被调用，只有 read-only planning 分支会被执行。
     script = tmp_path / "fake_preflight.sh"
     script.write_text(
         f"""#!/usr/bin/env bash
+{_planning_branch(plan)}
 if [ ! -f "{call_count_file}" ]; then
     echo 0 > "{call_count_file}"
 fi
@@ -4192,7 +4394,7 @@ JSON
     )
     script.chmod(0o755)
 
-    main(
+    start_exit = main(
         [
             "autonomous-start",
             "--task-id",
@@ -4218,15 +4420,20 @@ JSON
     )
     saved = load_autonomous_state(task_directory)
 
-    # 无执行证据：验证器从未运行。
+    # Bootstrap PLAN 准入在 start 内拒绝：退出码是结构化人工升级 3。
+    assert start_exit == 3
+
+    # 无执行证据：Development 与验证器从未运行。
     with pytest.raises(FileNotFoundError):
         load_verification_result(task_directory)
 
-    failure = load_verification_preflight_failure(
+    failure = load_verification_definition_failure(
         task_directory,
     )
 
     assert failure is not None
+    assert failure.source == "plan_admission"
+    assert failure.admission_scope == "bootstrap_acceptance"
     assert failure.category == "command_policy"
     assert failure.stage_id == "stage-001"
     assert failure.command_index == 1
@@ -4238,8 +4445,11 @@ JSON
     assert saved.status == "human_required"
     assert saved.handoff_ready is False
     assert saved.human_required_reason == "verification_infrastructure_unresolved"
-    assert saved.human_required_source_last_stage_result == "verification_preflight_failed"
-    assert call_count_file.read_text(encoding="utf-8").strip() == "1"
+    assert saved.human_required_source_last_stage_result == "verification_definition_invalid"
+    # Planning 调用只增加 segment_count；stage 与 Development 均未开始。
+    assert saved.segment_count == 1
+    assert saved.stage_count == 0
+    assert not call_count_file.exists()
 
 
 def test_manual_resume_after_verification_timeout_starts_fresh_stage(
@@ -4288,6 +4498,7 @@ def test_manual_resume_after_verification_timeout_starts_fresh_stage(
     first_script = tmp_path / "fake_initial_timeout.sh"
     first_script.write_text(
         f"""#!/usr/bin/env bash
+{_planning_branch(plan)}
 mkdir -p docs/agent
 
 cat > docs/agent/PLAN.json <<'PLAN'
@@ -4355,23 +4566,48 @@ JSON
         run_with_short_timeout,
     )
 
-    first_exit = main(
+    common = [
+        "--task-id",
+        task_id,
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(first_script),
+    ]
+
+    # Planning-only bootstrap：start 只运行一次 read-only planning
+    # 调用，然后停在 initial PLAN approval 门槛（--continuous 也停）。
+    start_exit = main(
         [
             "autonomous-start",
-            "--task-id",
-            task_id,
             "--repository",
             str(repository_path),
             "--description",
             "Test manual retry after verification timeout",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(first_script),
             "--persistent-plan",
             "--continuous",
             "--max-stages",
             "2",
+            *common,
+        ]
+    )
+    assert start_exit == 1
+
+    _answer_plan_gate(state_root, task_id)
+
+    # 批准只记录决定，绝不运行 Development。
+    approval_exit = main(["autonomous-resume", *common])
+    assert approval_exit == 1
+
+    # Development 只在携带原执行标志的显式 resume 中运行；
+    # 首次 Development 尝试的验证超时使任务停在 paused。
+    first_exit = main(
+        [
+            "autonomous-resume",
+            "--continuous",
+            "--max-stages",
+            "2",
+            *common,
         ]
     )
 
@@ -4580,6 +4816,7 @@ def test_manual_resume_rejects_plan_state_progress_mismatch(
     initial_script = tmp_path / "fake_plan_consistency_initial.sh"
     initial_script.write_text(
         f"""#!/usr/bin/env bash
+{_planning_branch(plan)}
 mkdir -p docs/agent
 
 cat > docs/agent/PLAN.json <<'PLAN'
@@ -4636,23 +4873,48 @@ JSON
     )
     initial_script.chmod(0o755)
 
-    first_exit = main(
+    common = [
+        "--task-id",
+        task_id,
+        "--state-root",
+        str(state_root),
+        "--claude-executable",
+        str(initial_script),
+    ]
+
+    # Planning-only bootstrap：start 只运行一次 read-only planning
+    # 调用，然后停在 initial PLAN approval 门槛（--continuous 也停）。
+    start_exit = main(
         [
             "autonomous-start",
-            "--task-id",
-            task_id,
             "--repository",
             str(repository_path),
             "--description",
             "Test state and PLAN progress consistency",
-            "--state-root",
-            str(state_root),
-            "--claude-executable",
-            str(initial_script),
             "--persistent-plan",
             "--continuous",
             "--max-stages",
             "1",
+            *common,
+        ]
+    )
+    assert start_exit == 1
+
+    _answer_plan_gate(state_root, task_id)
+
+    # 批准只记录决定，绝不运行 Development。
+    approval_exit = main(["autonomous-resume", *common])
+    assert approval_exit == 1
+
+    # Development 只在携带原执行标志的显式 resume 中运行：
+    # 完成第一个 stage 后，任务停在 paused。
+    first_exit = main(
+        [
+            "autonomous-resume",
+            "--continuous",
+            "--max-stages",
+            "1",
+            *common,
         ]
     )
 

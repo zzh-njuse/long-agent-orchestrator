@@ -185,15 +185,18 @@ JSON
 def _make_fake_claude_with_args_capture(
     tmp_path: Path,
     capture_file: Path,
+    *,
+    append: bool = False,
 ) -> Path:
     """创建一个把所有参数写入文件的 fake Claude 脚本。
 
     用于验证 --resume 参数是否被传递。
     """
     script = tmp_path / "fake_claude_args.sh"
+    redirect = ">>" if append else ">"
     script.write_text(
         f"""#!/usr/bin/env bash
-echo "$@" > "{capture_file}"
+echo "$@" {redirect} "{capture_file}"
 cat <<'JSON'
 {{
   "is_error": false,
@@ -330,8 +333,18 @@ def test_autonomous_start_max_turns_is_paused(
 # ── 测试 3: autonomous-resume 使用相同 session_id ──
 
 
+@pytest.mark.parametrize(
+    ("resume_arguments", "expected_max_turns"),
+    [
+        ([], 120),
+        (["--max-turns", "64"], 64),
+    ],
+    ids=["inherits-persisted-max-turns", "explicit-max-turns-override"],
+)
 def test_autonomous_resume_after_failed_finalizer_starts_fresh_session(
     tmp_path: Path,
+    resume_arguments: list[str],
+    expected_max_turns: int,
 ) -> None:
     """finalizer 失败后，手动 resume 不恢复旧开发或 finalizer session。
 
@@ -365,6 +378,8 @@ def test_autonomous_resume_after_failed_finalizer_starts_fresh_session(
             str(state_root),
             "--claude-executable",
             str(fake_start),
+            "--max-turns",
+            "120",
         ]
     )
 
@@ -388,6 +403,7 @@ def test_autonomous_resume_after_failed_finalizer_starts_fresh_session(
     fake_resume = _make_fake_claude_with_args_capture(
         tmp_path,
         capture_file=capture_file,
+        append=True,
     )
 
     main(
@@ -399,6 +415,7 @@ def test_autonomous_resume_after_failed_finalizer_starts_fresh_session(
             str(state_root),
             "--claude-executable",
             str(fake_resume),
+            *resume_arguments,
         ]
     )
 
@@ -407,6 +424,7 @@ def test_autonomous_resume_after_failed_finalizer_starts_fresh_session(
     captured_args = capture_file.read_text(encoding="utf-8")
     assert "--resume" not in captured_args
     assert "session-to-resume" not in captured_args
+    assert f"--max-turns {expected_max_turns}" in captured_args
 
     # 验证状态更新
     saved = load_autonomous_state(task_dir)
@@ -416,6 +434,7 @@ def test_autonomous_resume_after_failed_finalizer_starts_fresh_session(
     # start(dev+recovery=2) + resume(dev+recovery=2) → segment_count = 4。
     assert saved.segment_count == 4
     assert saved.recovery_attempted_stage is not None
+    assert saved.max_turns == expected_max_turns
 
 
 # ── 测试 4: 正常完成但无标记时仍为 paused ──
@@ -2153,3 +2172,23 @@ def test_autonomous_status_reports_active_process_health(
     assert payload["active_runtime_seconds"] is not None
     assert payload["active_call_kind"] == "development"
     assert payload["active_call_sequence"] == 4
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "autonomous-start",
+        "autonomous-resume",
+    ],
+)
+def test_autonomous_help_renders_context_percentages(
+    command: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main([command, "--help"])
+
+    assert exc_info.value.code == 0
+    output = capsys.readouterr().out
+    assert "70% of 200000" in output
+    assert "85% of 200000" in output

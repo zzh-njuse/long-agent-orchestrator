@@ -95,6 +95,12 @@ def create_autonomous_runtime_action_handlers(
     recovery_handler: RecoveryHandler | None = None,
     claude_executable: str | None = None,
     max_turns: int | None = None,
+    # Unified PLAN-level Development fuse. When supplied, ONLY the
+    # Development stage handler uses it; Completion Audit, recovery and
+    # every other role keep their own ``max_turns`` budget. When None,
+    # the Development handler falls back to ``max_turns`` (legacy
+    # single-budget semantics).
+    development_max_turns: int | None = None,
     human_wait_minutes: int = 15,
     # Round 2 lifecycle contract: an unresolved human input is a TRUE
     # operator boundary for invocations that do not opt into inline
@@ -412,7 +418,11 @@ def create_autonomous_runtime_action_handlers(
             raise ValueError("max_turns is required when development_stage_handler is provided")
 
         resolved_development_claude = claude_executable
-        resolved_development_max_turns = max_turns
+        resolved_development_max_turns = (
+            development_max_turns
+            if development_max_turns is not None
+            else max_turns
+        )
 
         def run_development_stage_node(
             state: AutonomousGraphState,
